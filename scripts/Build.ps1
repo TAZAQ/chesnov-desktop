@@ -1,0 +1,43 @@
+#Requires -Version 7.3
+param([string]$ReleaseTag)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+Push-Location "$PSScriptRoot/.."
+try {
+    cargo fmt --all -- --check
+    cargo clippy --locked --workspace --all-targets -- -D warnings
+    cargo test --locked --workspace
+    $metadata = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
+    $version = ($metadata.packages | Where-Object name -eq 'chesnov-desktop').version
+    if ($ReleaseTag -and $ReleaseTag -cne "v$version") {
+        throw "Expected tag v$version, got $ReleaseTag"
+    }
+    $target = 'x86_64-pc-windows-msvc'
+    cargo build --locked --release --target $target --bin chesnov-desktop
+    $exe = Join-Path $metadata.target_directory "$target/release/chesnov-desktop.exe"
+    $commit = git rev-parse --short=12 HEAD
+    $name = "chesnov-desktop-$version-windows-x64-$commit.zip"
+    $out = New-Item -ItemType Directory -Force -Path 'dist'
+    $zip = Join-Path $out.FullName $name
+    Compress-Archive -LiteralPath $exe -DestinationPath $zip -Force
+
+    $temp = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))
+    try {
+        Expand-Archive -LiteralPath $zip -DestinationPath $temp.FullName
+        $unpacked = Join-Path $temp.FullName 'chesnov-desktop.exe'
+        if ((Get-FileHash $unpacked).Hash -ne (Get-FileHash $exe).Hash) {
+            throw 'Packaged executable differs from the build'
+        }
+        if ((& $unpacked) -cne "chesnov-desktop $version") {
+            throw 'Unexpected version from packaged executable'
+        }
+    } finally {
+        Remove-Item -LiteralPath $temp.FullName -Recurse -Force
+    }
+    $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $name" | Set-Content -LiteralPath "$zip.sha256" -Encoding ascii
+    Write-Host "Verified $zip ($hash)"
+} finally {
+    Pop-Location
+}
