@@ -486,15 +486,23 @@ impl Reader {
 pub(crate) struct Face(pub bevy::text::FontSource);
 
 pub(super) fn install(app: &mut App) {
+    install_paper(app);
+    app.add_systems(Update, update.after(super::update).before(crate::present));
+}
+
+fn install_paper(app: &mut App) {
+    #[cfg(feature = "dev-assets")]
+    let shader = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/library/reader/reader.wesl"
+    ))
+    .expect("missing local reader.wesl");
+    #[cfg(not(feature = "dev-assets"))]
+    let shader = include_bytes!("reader/reader.wesl");
     app.world()
         .resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>()
-        .insert_asset(
-            "src/reader.wesl".into(),
-            "reader.wesl".as_ref(),
-            include_bytes!("reader/reader.wesl"),
-        );
-    app.add_plugins(UiMaterialPlugin::<ui::Spread>::default())
-        .add_systems(Update, update.after(super::update).before(crate::present));
+        .insert_asset("src/reader.wesl".into(), "reader.wesl".as_ref(), shader);
+    app.add_plugins(UiMaterialPlugin::<ui::Spread>::default());
 }
 
 #[derive(bevy::ecs::system::SystemParam)]

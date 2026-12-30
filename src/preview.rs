@@ -455,6 +455,20 @@ fn render_target(
     synchronous_pipeline_compilation: bool,
     size: UVec2,
 ) -> (App, Handle<Image>) {
+    render_with(
+        with_event_loop,
+        synchronous_pipeline_compilation,
+        size,
+        setup,
+    )
+}
+
+pub(crate) fn render_with(
+    with_event_loop: bool,
+    synchronous_pipeline_compilation: bool,
+    size: UVec2,
+    setup: impl FnOnce(&mut App),
+) -> (App, Handle<Image>) {
     let mut app = App::new();
     let plugins = DefaultPlugins
         .build()

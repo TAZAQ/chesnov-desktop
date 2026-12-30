@@ -32,41 +32,60 @@ fn fragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let extent=c+flex*(0.085-0.28*p.y*p.y);
     let reach=max(0.0001,abs(extent));
     let local=x/reach;
-    let forward=motion.y>0.0;
-    let wing=select(-1.0,1.0,extent*motion.y>=0.0);
     let arc=sin(clamp(local,0.0,1.0)*pi);
-    let sheet_h=h+flex*(0.019*arc+0.009*local);
-    let paper=turning && side==wing && local<1.0 && abs(p.y)<sheet_h;
+    let sheet_h=h+flex*(0.019*arc+0.009*min(local,1.0));
+
+    // Measure coverage in screen pixels before branching. The printed texture
+    // stays at its original resolution, including next to the gutter.
     let outside=max(x-1.0,(abs(p.y)-h)*1.45);
-    let under=(!opening || p.x>=0.0 || (wing<0.0 && x<=reach));
+    let px=max(0.000001,fwidth(outside));
+    let aa=0.90*px;
+    let wing=select(-1.0,1.0,extent*motion.y>=0.0);
+    let sheet_distance=max(x-reach,(abs(p.y)-sheet_h)*1.45);
+    let sheet_aa=max(0.000001,0.90*fwidth(sheet_distance));
+    let sheet=select(0.0,1.0-smoothstep(-sheet_aa,sheet_aa,sheet_distance),turning && side==wing);
+    let left_limit=select(0.0,reach,wing<0.0);
+    let under=select(1.0,smoothstep(-aa,aa,p.x+left_limit),opening);
+    let board=under*(1.0-smoothstep(0.018-aa,0.018+aa,outside));
+    let shadow_distance=max(x-1.018,(abs(p.y-0.012)-h)*1.45-0.018);
+    let shadow=under*0.55*exp(-max(shadow_distance,0.0)*115.0);
     var rgb=vec3<f32>(0.0);
-    if(paper) {
+    var alpha=board+(1.0-board)*shadow;
+    if(board>0.0 && sheet<1.0) {
+        let paper=1.0-smoothstep(-aa,aa,outside);
+        if(paper>0.0) {
+            let st=vec2<f32>(select(1.0-x,x,side>0.0),y);
+            rgb=select(page_color(left_page,st),page_color(right_page,st),side>0.0);
+            if((blank & select(1u,2u,side>0.0))!=0u) {
+                rgb=vec3<f32>(0.92,0.93,0.90);
+            }
+            let crease=0.37*exp(-x*34.0)+0.13*exp(-x*8.0);
+            let shade=select(0.0,0.33*flex*exp(-abs(x-reach)*11.0),side==wing);
+            rgb*=(1.0-crease-shade)*(1.0-0.026*x+0.018*sin(pi*x));
+        }
+        if(paper<1.0) {
+            // Fade fine grooves as their pitch approaches two pixels.
+            let grain=cos(2.0*pi*outside*380.0)*(1.0-smoothstep(0.20,0.50,px*380.0));
+            let edge=vec3<f32>(0.80,0.78,0.73)*(0.86-0.12*smoothstep(0.0,0.012,outside)+0.055*grain);
+            let cloth=vec3<f32>(0.026,0.094,0.088)*(0.73+0.37*smoothstep(0.0,0.0025,abs(outside-0.016)));
+            let layers=mix(edge,cloth,smoothstep(0.012-aa,0.012+aa,outside));
+            rgb=mix(layers,rgb,paper);
+        }
+        rgb*=board;
+    }
+    if(sheet>0.0) {
         let u=clamp(local+flex*arc*0.042,0.0,1.0);
         let st=vec2<f32>(select(1.0-u,u,wing>0.0),p.y/(2.0*sheet_h)+0.5);
         let first=extent>0.0;
         // Same front board as the physical volume, in its 1024 x 512 binding atlas.
         let face=select(st,vec2<f32>((112.5+399.0*st.x)/1024.0,st.y),opening);
-        rgb=select(page_color(reverse_page,st),page_color(front,face),first);
-        if((blank & select(8u,4u,first))!=0u) {rgb=vec3<f32>(0.92,0.93,0.90);}
+        var leaf=select(page_color(reverse_page,st),page_color(front,face),first);
+        if((blank & select(8u,4u,first))!=0u) {leaf=vec3<f32>(0.92,0.93,0.90);}
         let sheen=0.86+0.13*arc+0.10*cos(pi*local+angle);
-        rgb*=mix(1.0,sheen,flex)*(1.0-0.24*exp(-x*16.0));
-    } else if(under && outside<=0.0) {
-        let st=vec2<f32>(select(1.0-x,x,side>0.0),y);
-        rgb=select(page_color(left_page,st),page_color(right_page,st),side>0.0);
-        if((blank & select(1u,2u,side>0.0))!=0u) {
-            rgb=vec3<f32>(0.92,0.93,0.90);
-        }
-        let crease=0.37*exp(-x*34.0)+0.13*exp(-x*8.0);
-        let shadow=select(0.0,0.33*flex*exp(-abs(x-reach)*11.0),side==wing);
-        rgb*=(1.0-crease-shadow)*(1.0-0.026*x+0.018*sin(pi*x));
-    } else if(under && outside<0.012) {
-        let line=fract(outside*470.0);
-        rgb=vec3(0.80,0.78,0.73)*(0.65+0.29*line);
-    } else if(under && outside<0.018) {
-        rgb=vec3(0.026,0.094,0.088)*(1.1-0.47*exp(-abs(outside-0.016)*1200.0));
-    } else {
-        let d=max(x-1.018,(abs(p.y-0.012)-h)*1.45-0.018);
-        return vec4<f32>(0.0,0.0,0.0,select(0.0,opacity*0.55*exp(-max(d,0.0)*115.0),under));
+        leaf*=mix(1.0,sheen,flex)*(1.0-0.24*exp(-x*16.0));
+        rgb=mix(rgb,leaf,sheet);
+        alpha=mix(alpha,1.0,sheet);
     }
-    return vec4<f32>(rgb*vec3(1.0,0.996,0.981),opacity);
+    // Composite the paper, binding and shadow once before Bevy's alpha blend.
+    return vec4<f32>(rgb*vec3<f32>(1.0,0.996,0.981)/max(alpha,0.000001),opacity*alpha);
 }

@@ -24,6 +24,56 @@ impl UiMaterial for Spread {
     }
 }
 
+#[cfg(test)]
+#[test]
+#[ignore = "render only the book silhouette at 5120 x 2160"]
+fn reader_edge() {
+    let (mut app, handle) =
+        crate::preview::render_with(false, true, UVec2::new(5120, 2160), |app| {
+            super::install_paper(app);
+            let w = app.world_mut();
+            w.spawn((
+                Camera3d::default(),
+                IsDefaultUiCamera,
+                Camera {
+                    clear_color: ClearColorConfig::Custom(Color::BLACK),
+                    ..default()
+                },
+            ));
+            let white = w.resource_mut::<Assets<Image>>().add(Image::default());
+            let material = w.resource_mut::<Assets<Spread>>().add(Spread {
+                motion: Vec4::new(1., 1., 0., 0.),
+                l: white.clone(),
+                r: white.clone(),
+                front: white.clone(),
+                back: white,
+            });
+            w.spawn((node(area(1203., 84., 2714., 1992.)), MaterialNode(material)));
+        });
+    app.finish();
+    app.cleanup();
+    for _ in 0..10 {
+        app.update();
+    }
+    let frame = crate::preview::snapshot(&mut app, &handle)
+        .try_into_dynamic()
+        .unwrap()
+        .into_rgb8();
+    std::fs::create_dir_all("target/preview").unwrap();
+    image::imageops::crop_imm(&frame, 1232, 92, 2656, 104)
+        .to_image()
+        .save("target/preview/reader-edge.png")
+        .unwrap();
+    assert!(frame[(1910, 510)][1] > 220, "page interior missing");
+    // On black, a fully covered green binding is brighter than 60. A smooth
+    // curved boundary should have partial coverage in most columns.
+    let blended = (1310..3810)
+        .filter(|&x| (98..160).any(|y| (5..=60).contains(&frame[(x, y)][1])))
+        .count();
+    println!("Blended columns: {blended}/2500");
+    assert!(blended > 1250, "missing or aliased book outline");
+}
+
 #[derive(Default)]
 pub(super) struct View {
     root: Option<Entity>,
