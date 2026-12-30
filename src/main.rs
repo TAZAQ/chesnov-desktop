@@ -285,8 +285,10 @@ fn present(
         && time.elapsed() < profile.until
     {
         profile.message.as_str()
+    } else if hands.holding_ball() {
+        "Баскетбол    ·    G   Бросить    ·    Отпусти ЛКМ, чтобы уронить мяч"
     } else if hands.enabled {
-        "Предметы    ·    ЛКМ   Перетащить    ·    Q / E   Повернуть    ·    G   Бросить мяч    ·    F2   Готово"
+        "Предметы    ·    Удерживай ЛКМ   Взять    ·    Q / E   Повернуть    ·    F2   Готово"
     } else if walk.inspecting {
         "E    Отойти от ноутбука"
     } else if walk.can_read_screen() {

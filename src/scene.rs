@@ -598,7 +598,12 @@ pub fn loaded(
             }
             "Smoked oak" => {
                 if let Some(mut wood) = materials.get_mut(&mat.0) {
-                    wood.perceptual_roughness = 0.56;
+                    // The packed map multiplied oak roughness down to ~0.21.
+                    // Keep the normal and AO maps, but keep this satin finish
+                    // above the SSR cutoff so occlusions cannot mirror the sky.
+                    wood.metallic_roughness_texture = None;
+                    wood.perceptual_roughness = 0.69;
+                    wood.reflectance = 0.31;
                 }
             }
             "Lantern diffuser" => {

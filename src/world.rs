@@ -93,6 +93,7 @@ impl Part {
                     | "props/plant-broad"
                     | "props/plant-tall"
                     | "props/notebook"
+                    | "props/notebook-closed"
             )
     }
     fn outside(&self) -> bool {
@@ -190,14 +191,25 @@ pub struct Room {
     pub lamp: Vec3,
     pub display: Transform,
     pub bed: Transform,
+    rug: Transform,
     pub solids: Vec<(Body, Transform)>,
 }
 impl Room {
+    pub fn floor(&self, p: Vec2) -> f32 {
+        let local = self.rug.rotation.inverse() * (Vec3::new(p.x, 0., p.y) - self.rug.translation);
+        if local.x.abs() < 1.51 && local.z.abs() < 2.11 {
+            self.rug.translation.y + 0.024
+        } else {
+            crate::garden::level(p)
+        }
+    }
+
     fn record(&mut self, id: &str, pose: Transform, body: Option<Body>) {
         match id {
             "lamp" => self.lamp = pose.transform_point(Vec3::new(0., 0.692, -0.177)),
             "laptop" => self.display = pose * Transform::from_xyz(0., 0.137, -0.156),
             "bed" => self.bed = pose,
+            "rug" => self.rug = pose,
             _ => {}
         }
         if let Some(b) = body

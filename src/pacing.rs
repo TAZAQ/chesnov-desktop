@@ -56,17 +56,21 @@ fn choose(focused: bool, hidden: bool, quiet: Duration) -> Mode {
 
 pub fn adapt(
     _main_thread: NonSendMarker,
-    window: Single<(Entity, &Window)>,
-    time: Res<Time<Real>>,
+    (window, time): (Single<(Entity, &Window)>, Res<Time<Real>>),
     walk: Res<Walk>,
     bulb: Option<Res<Bulb>>,
+    moving_ball: Query<(), (With<crate::handling::Ball>, Changed<Transform>)>,
     mut last_action: Local<Option<Duration>>,
     mut config: ResMut<WinitSettings>,
 ) {
     let (entity, window) = *window;
     if !window.focused {
         *last_action = None;
-    } else if last_action.is_none() || walk.is_changed() || bulb.is_none_or(|b| b.is_added()) {
+    } else if last_action.is_none()
+        || walk.is_changed()
+        || !moving_ball.is_empty()
+        || bulb.is_none_or(|b| b.is_added())
+    {
         *last_action = Some(time.elapsed());
     }
     let hidden = !window.focused

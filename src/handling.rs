@@ -6,6 +6,9 @@ use crate::{
 };
 use bevy::prelude::*;
 
+mod ball;
+pub(crate) use ball::Ball;
+
 #[derive(Resource, Default)]
 pub struct Hands {
     pub enabled: bool,
@@ -16,26 +19,34 @@ struct Grip {
     entity: Entity,
     offset: Vec3,
     spin: f32,
+    ball: bool,
+    // Keep the last clear landing if the mouse is released over an obstacle.
+    landing: Option<(Transform, Option<Entity>)>,
+}
+
+impl Hands {
+    pub fn holding_ball(&self) -> bool {
+        self.held.as_ref().is_some_and(|g| g.ball)
+    }
 }
 
 pub fn install(app: &mut App) {
     app.init_resource::<Hands>()
+        .add_systems(Startup, ball::spawn)
         .add_systems(
             Update,
-            (toggle, drag, launch)
+            (toggle, drag)
                 .chain()
                 .after(crate::input)
                 .before(crate::present),
         )
-        .add_systems(FixedUpdate, step_ball);
+        .add_systems(FixedUpdate, ball::step_ball);
 }
 
 fn toggle(
     keys: Res<ButtonInput<KeyCode>>,
     (mut hands, walk): (ResMut<Hands>, Res<Walk>),
     window: Single<&Window>,
-    mut commands: Commands,
-    balls: Query<Entity, With<Ball>>,
 ) {
     if window.focused
         && keys.just_pressed(KeyCode::F2)
@@ -43,15 +54,25 @@ fn toggle(
         && walk.focus <= 0.
     {
         hands.enabled = !hands.enabled;
-        if !hands.enabled {
-            for id in &balls {
-                commands.entity(id).despawn();
-            }
-        }
     }
-    if !hands.enabled || !window.focused || keys.any_just_pressed([KeyCode::KeyR, KeyCode::F5]) {
-        hands.held = None;
+}
+
+// Use the same garden perimeter, two exits and terrace stairs as the walker.
+fn open_space(p: Vec2, r: f32) -> bool {
+    use crate::{
+        garden,
+        walk::{DECK, OPENING},
+    };
+    if p.x.abs() > HALF_WIDTH - r || p.y < DECK + r || p.y > BACK - r {
+        return garden::outside_clear(p);
     }
+    (p.y - WINDOWS).abs() > r + 0.03 || p.x.abs() < OPENING - r
+}
+
+// Endpoints can both be clear on opposite sides of a closed window.
+fn within_reach(from: Vec2, to: Vec2, radius: f32) -> bool {
+    let count = (from.distance(to) / 0.05).ceil().max(1.) as usize;
+    (1..=count).all(|i| open_space(from.lerp(to, i as f32 / count as f32), radius))
 }
 
 impl Body {
@@ -139,21 +160,146 @@ type Bodies<'w, 's> = Query<
     With<Object>,
 >;
 
+fn pick(ray: Ray3d, bodies: &Bodies, ball: Entity, center: Vec3) -> Option<Grip> {
+    let hit = bodies
+        .iter()
+        .filter_map(|(id, body, global, parent)| {
+            let pose = global.compute_transform();
+            let d = body.hit(pose, ray)?;
+            Some((d, id, body.mode, pose, parent.map(ChildOf::parent)))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    let to = center - ray.origin;
+    let along = to.dot(*ray.direction);
+    let chord = ball::RADIUS.powi(2) - (to - *ray.direction * along).length_squared();
+    if chord >= 0.
+        && (0.0..=3.0).contains(&along)
+        && hit.is_none_or(|h| along - chord.sqrt() < h.0)
+        && within_reach(ray.origin.xz(), center.xz(), ball::RADIUS)
+    {
+        return Some(Grip {
+            entity: ball,
+            ball: true,
+            offset: Vec3::ZERO,
+            spin: 0.,
+            landing: None,
+        });
+    }
+    let (d, entity, mode, pose, parent) = hit?;
+    (mode != Mode::Fixed && within_reach(ray.origin.xz(), ray.get_point(d).xz(), 0.05)).then_some(
+        Grip {
+            entity,
+            ball: false,
+            offset: ray.get_point(d) - pose.translation,
+            spin: 0.,
+            landing: (mode == Mode::Carry).then_some((pose, parent)),
+        },
+    )
+}
+
+fn free(id: Entity, b: Body, pose: Transform, support: Option<Entity>, bodies: &Bodies) -> bool {
+    bodies.iter().all(|(other, shape, g, parent)| {
+        other == id
+            || parent.is_some_and(|p| p.parent() == id)
+            || support == Some(other)
+            || !b.overlaps(pose, *shape, g.compute_transform())
+    })
+}
+
+fn landing(
+    id: Entity,
+    b: Body,
+    rotation: Quat,
+    ray: Ray3d,
+    offset: Vec3,
+    bodies: &Bodies,
+    room: &crate::world::Room,
+) -> Option<(Transform, Option<Entity>)> {
+    let aim = |y: f32| {
+        let t = if ray.direction.y < -0.01 {
+            (y + offset.y - ray.origin.y) / ray.direction.y
+        } else {
+            3.
+        };
+        let mut p = ray.get_point(t.clamp(0.35, 3.)) - offset;
+        p.y = y;
+        Transform::from_translation(p).with_rotation(rotation)
+    };
+    let mut best = None;
+    let mut top = f32::NEG_INFINITY;
+    for (base, other, g, _) in bodies {
+        if !other.surface || base == id {
+            continue;
+        }
+        let y = g.translation().y + other.size[1];
+        let target = aim(y);
+        if y > top && b.fits(target, *other, g.compute_transform()) {
+            top = y;
+            best = Some((target, Some(base)));
+        }
+    }
+    let (pose, support) = best.unwrap_or_else(|| {
+        let mut p = aim(room.floor(ray.origin.xz()));
+        p = aim(room.floor(p.translation.xz()));
+        p.translation.y = room.floor(p.translation.xz());
+        (p, None)
+    });
+    let r = b.extent(pose, Vec3::X).max(b.extent(pose, Vec3::Z));
+    if !open_space(pose.translation.xz(), r)
+        || !within_reach(ray.origin.xz(), pose.translation.xz(), r.min(0.18))
+        || !free(id, b, pose, support, bodies)
+    {
+        return None;
+    }
+    Some((pose, support))
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct DragInput<'w, 's> {
+    window: Single<'w, 's, &'static Window>,
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    buttons: Res<'w, ButtonInput<MouseButton>>,
+    time: Res<'w, Time>,
+}
+
 fn drag(
     mut commands: Commands,
-    window: Single<&Window>,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
-    (keys, buttons, time): (
-        Res<ButtonInput<KeyCode>>,
-        Res<ButtonInput<MouseButton>>,
-        Res<Time>,
-    ),
+    input: DragInput,
     (mut hands, walk): (ResMut<Hands>, Res<Walk>),
     bodies: Bodies,
     mut transforms: Query<&mut Transform, With<Object>>,
+    mut ball: Single<(Entity, &mut Ball, &mut Transform), Without<Object>>,
 ) {
-    if !hands.enabled || !window.focused || !walk.indoors() || !buttons.pressed(MouseButton::Left) {
-        hands.held = None;
+    let DragInput {
+        window,
+        keys,
+        buttons,
+        time,
+    } = input;
+    let (ball_id, physics, bt) = &mut *ball;
+    if window.focused && keys.just_pressed(KeyCode::F5) {
+        **physics = default();
+        bt.translation = ball::HOME;
+    }
+    if !hands.enabled
+        || !window.focused
+        || !buttons.pressed(MouseButton::Left)
+        || keys.any_just_pressed([KeyCode::KeyR, KeyCode::F5])
+    {
+        if let Some(grip) = hands.held.take()
+            && let Some((pose, support)) = grip.landing
+            && let Ok(mut t) = transforms.get_mut(grip.entity)
+        {
+            if let Some(base) = support
+                && let Ok((_, _, g, _)) = bodies.get(base)
+            {
+                *t = GlobalTransform::from(pose).reparented_to(g);
+                commands.entity(grip.entity).insert(ChildOf(base));
+            } else {
+                *t = pose;
+            }
+        }
         return;
     }
     let cursor = if buttons.pressed(MouseButton::Right) {
@@ -167,70 +313,77 @@ fn drag(
         return;
     };
     if buttons.just_pressed(MouseButton::Left) {
-        hands.held = bodies
-            .iter()
-            .filter_map(|(id, body, global, _)| {
-                let d = body.hit(global.compute_transform(), ray)?;
-                Some((d, id, body.mode, global))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .and_then(|(d, id, mode, pose)| {
-                (mode != Mode::Fixed).then(|| Grip {
-                    entity: id,
-                    offset: ray.get_point(d) - pose.translation(),
-                    spin: 0.,
-                })
-            });
+        hands.held = pick(ray, &bodies, *ball_id, bt.translation);
     }
     let Some(grip) = hands.held.as_mut() else {
         return;
     };
+    let dt = time.delta_secs().min(1. / 30.);
+    let turn = f32::from(keys.pressed(KeyCode::KeyQ)) - f32::from(keys.pressed(KeyCode::KeyE));
+    if grip.ball {
+        **physics = default();
+        let mut target = ray.get_point(0.85);
+        target.y = target.y.max(walk.room.floor(target.xz()) + ball::RADIUS);
+        let shift = (target - bt.translation).clamp_length_max(9. * dt);
+        if within_reach(
+            bt.translation.xz(),
+            (bt.translation + shift).xz(),
+            ball::RADIUS,
+        ) {
+            bt.translation += shift;
+        }
+        bt.rotate_y(turn * 2.35 * dt);
+        if keys.just_pressed(KeyCode::KeyG) {
+            physics.launch(*ray.direction);
+            hands.held = None;
+        }
+        return;
+    }
     let Ok((id, b, global, old_parent)) = bodies.get(grip.entity) else {
         hands.held = None;
         return;
     };
-    if ray.direction.y >= -0.01 {
+    let Ok(mut transform) = transforms.get_mut(id) else {
         return;
-    }
-    let dt = time.delta_secs().min(1. / 30.);
-    let turn = f32::from(keys.pressed(KeyCode::KeyQ)) - f32::from(keys.pressed(KeyCode::KeyE));
+    };
     let torque = if b.mode == Mode::Carry { 0.18 } else { 8. };
     let accel = (torque / b.yaw_inertia()).min(50.);
     grip.spin += (turn * 2.35 - grip.spin).clamp(-accel * dt, accel * dt);
     let mut desired = global.compute_transform();
     desired.rotate_y(grip.spin * dt);
-    let aim = |y: f32| {
-        let t = (y + grip.offset.y - ray.origin.y) / ray.direction.y;
-        ray.get_point(t) - grip.offset
-    };
-    let mut support = None;
     if b.mode == Mode::Carry {
-        let mut highest = -1.;
-        for (base, other, g, _) in &bodies {
-            if !other.surface || base == id {
-                continue;
-            }
-            let y = g.translation().y + other.size[1];
-            let target = Transform {
-                translation: aim(y),
-                ..desired
-            };
-            if y > highest && b.fits(target, *other, g.compute_transform()) {
-                highest = y;
-                support = Some((base, *g));
-                desired = target;
-            }
+        if old_parent.is_some() {
+            commands.entity(id).remove::<ChildOf>();
         }
-        // Keep handheld electronics on a valid tabletop.
-        if support.is_none() {
-            return;
+        if let Some(place) = landing(
+            id,
+            *b,
+            desired.rotation,
+            ray,
+            grip.offset,
+            &bodies,
+            &walk.room,
+        ) {
+            grip.landing = Some(place);
         }
-    } else {
-        let delta = aim(desired.translation.y) - desired.translation;
-        let speed = (8. / b.kg.sqrt()).min(2.5);
-        desired.translation += delta.clamp_length_max(speed * dt);
+        let mut target = ray.get_point(1.05) - grip.offset;
+        target.y = target.y.max(walk.room.floor(target.xz()) + 0.02);
+        let towards = desired.translation.lerp(target, 1. - (-17. * dt).exp());
+        if within_reach(desired.translation.xz(), towards.xz(), b.half().x.min(0.19)) {
+            desired.translation = towards;
+        }
+        transform.set_if_neq(desired);
+        return;
     }
+    if ray.direction.y >= -0.01 || !walk.indoors() {
+        return;
+    }
+    let t = (desired.translation.y + grip.offset.y - ray.origin.y) / ray.direction.y;
+    let delta = ray.get_point(t) - grip.offset - desired.translation;
+    let speed = (8. / b.kg.sqrt()).min(2.5);
+    desired.translation += delta.clamp_length_max(speed * dt);
     let pos = desired.translation;
+    desired.translation.y = walk.room.floor(pos.xz());
     let dx = b.extent(desired, Vec3::X);
     let dz = b.extent(desired, Vec3::Z);
     if pos.x.abs() + dx > HALF_WIDTH
@@ -238,166 +391,11 @@ fn drag(
         || pos.z + dz > BACK
         || pos.distance(ray.origin) > 3.2
         || b.blocks(desired, walk.position, RADIUS)
+        || !free(id, *b, desired, None, &bodies)
     {
         return;
     }
-    for (other, shape, g, parent) in &bodies {
-        if other == id
-            || parent.is_some_and(|p| p.parent() == id)
-            || support.is_some_and(|(s, _)| s == other)
-        {
-            continue;
-        }
-        if b.overlaps(desired, *shape, g.compute_transform()) {
-            return;
-        }
-    }
-    if let Some((parent, g)) = support {
-        desired = GlobalTransform::from(desired).reparented_to(&g);
-        if old_parent.is_none_or(|old| old.parent() != parent) {
-            commands.entity(id).insert(ChildOf(parent));
-        }
-    }
-    if let Ok(mut transform) = transforms.get_mut(id) {
-        transform.set_if_neq(desired);
-    }
-}
-
-const BALL_RADIUS: f32 = 0.07;
-const BALL_MASS: f32 = 0.16;
-
-#[derive(Component)]
-struct Ball {
-    velocity: Vec3,
-    spin: Vec3,
-    age: f32,
-}
-
-fn launch(
-    keys: Res<ButtonInput<KeyCode>>,
-    hands: Res<Hands>,
-    walk: Res<Walk>,
-    window: Single<&Window>,
-    mut commands: Commands,
-    balls: Query<Entity, With<Ball>>,
-    (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>),
-) {
-    if !hands.enabled || !window.focused || !keys.just_pressed(KeyCode::KeyG) || !walk.indoors() {
-        return;
-    }
-    let eye = walk.camera();
-    let dir = eye.forward().as_vec3();
-    let start = eye.translation + dir * 0.28;
-    if start.x.abs() > HALF_WIDTH - BALL_RADIUS
-        || start.z < WINDOWS + BALL_RADIUS
-        || start.z > BACK - BALL_RADIUS
-    {
-        return;
-    }
-    for id in &balls {
-        commands.entity(id).despawn();
-    }
-    let mut mesh = Sphere::new(BALL_RADIUS).mesh().uv(64, 64);
-    if let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
-        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-    {
-        let colors: Vec<_> = positions
-            .iter()
-            .map(|&[_, y, _]| {
-                let stripe = (y / BALL_RADIUS).abs();
-                if stripe < 0.125 || (0.18..0.23).contains(&stripe) {
-                    [0.98f32, 0.87, 0.59, 1.]
-                } else {
-                    [0.86, 0.124, 0.036, 1.]
-                }
-            })
-            .collect();
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    }
-    let impulse = dir * 0.96 + Vec3::Y * 0.30;
-    let inertia = 0.4 * BALL_MASS * BALL_RADIUS.powi(2);
-    commands.spawn((
-        Ball {
-            velocity: impulse / BALL_MASS,
-            spin: (Vec3::Y * 0.006).cross(impulse) / inertia,
-            age: 0.,
-        },
-        Mesh3d(meshes.add(mesh)),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            perceptual_roughness: 0.56,
-            ..default()
-        })),
-        Transform::from_translation(start).with_rotation(Quat::from_rotation_z(-0.49)),
-    ));
-}
-
-impl Ball {
-    fn contact(&mut self, pos: &mut Vec3, n: Vec3, depth: f32) {
-        if depth <= 0. {
-            return;
-        }
-        *pos += n * depth;
-        let speed = self.velocity.dot(n);
-        if speed >= 0. {
-            return;
-        }
-        let tangent = self.velocity - n * speed;
-        let bounce = if speed < -0.34 { 0.64 } else { 0. };
-        self.velocity = tangent * 0.977 - speed * n * bounce;
-        self.spin = self.spin.lerp(n.cross(tangent) / BALL_RADIUS, 0.12);
-    }
-
-    fn step(&mut self, t: &mut Transform, dt: f32, room: &crate::world::Room) {
-        // Keep substeps shorter than the radius even near the narrow door.
-        let steps =
-            ((self.velocity.length() * dt / (BALL_RADIUS * 0.45)).ceil() as usize).clamp(1, 12);
-        let h = dt / steps as f32;
-        let p = &mut t.translation;
-        for _ in 0..steps {
-            self.velocity.y -= 9.81 * h;
-            *p += self.velocity * h;
-            t.rotation = (Quat::from_scaled_axis(self.spin * h) * t.rotation).normalize();
-            self.contact(p, Vec3::Y, BALL_RADIUS - p.y);
-            self.contact(p, Vec3::NEG_Y, p.y + BALL_RADIUS - 3.4);
-            self.contact(p, Vec3::NEG_X, p.x + BALL_RADIUS - HALF_WIDTH);
-            self.contact(p, Vec3::X, BALL_RADIUS - HALF_WIDTH - p.x);
-            if p.x.abs() > crate::walk::OPENING - BALL_RADIUS || p.y > 2.65 {
-                self.contact(p, Vec3::Z, WINDOWS + BALL_RADIUS - p.z);
-            }
-            if (p.x - crate::garden::DOOR).abs() > 0.56 || p.y > 2.25 {
-                self.contact(p, Vec3::NEG_Z, p.z + BALL_RADIUS - BACK);
-            }
-            for &(body, base) in &room.solids {
-                let half = body.half();
-                let local = base.rotation.inverse() * (*p - base.translation) - Vec3::Y * half.y;
-                let closest = if body.round {
-                    let xz = local.xz().clamp_length_max(half.x);
-                    Vec3::new(xz.x, local.y.clamp(-half.y, half.y), xz.y)
-                } else {
-                    local.clamp(-half, half)
-                };
-                let delta = local - closest;
-                if let Some(n) = delta.try_normalize() {
-                    self.contact(p, base.rotation * n, BALL_RADIUS - delta.length());
-                }
-            }
-        }
-        self.age += dt;
-    }
-}
-
-fn step_ball(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    walk: Res<Walk>,
-    mut balls: Query<(Entity, &mut Ball, &mut Transform)>,
-) {
-    for (id, mut ball, mut t) in &mut balls {
-        ball.step(&mut t, time.delta_secs(), &walk.room);
-        if ball.age > 12. || t.translation.z < WINDOWS || t.translation.z > BACK {
-            commands.entity(id).despawn();
-        }
-    }
+    transform.set_if_neq(desired);
 }
 
 #[cfg(test)]
@@ -412,6 +410,16 @@ mod tests {
             round: false,
         }
     }
+    #[test]
+    fn reach_needs_a_door() {
+        for x in [0., 2.] {
+            assert_eq!(
+                within_reach(Vec2::new(x, -1.), Vec2::new(x, -3.), 0.12),
+                x == 0.
+            );
+        }
+    }
+
     #[test]
     fn mass_and_shape_affect_turning() {
         let one = object(1., [0.1, 0.2, 0.3]);
@@ -435,25 +443,6 @@ mod tests {
             Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
         ));
         assert!(!chair.fits(pose, table, Transform::IDENTITY));
-    }
-    #[test]
-    fn ball_bounces_and_settles_on_table() {
-        let mut t = Transform::from_xyz(2.10, 1.7, 1.3);
-        let mut ball = Ball {
-            velocity: Vec3::ZERO,
-            spin: Vec3::ZERO,
-            age: 0.,
-        };
-        let room = crate::world::Room::initial();
-        let mut bounced = false;
-        for _ in 0..300 {
-            ball.step(&mut t, 1. / 60., &room);
-            assert!(t.translation.y >= 0.49 + BALL_RADIUS - 0.001);
-            bounced |= ball.velocity.y > 1.;
-        }
-        assert!(bounced);
-        assert!(ball.velocity.length() < 0.01);
-        assert!((t.translation.y - 0.4901 - BALL_RADIUS).abs() < 0.001);
     }
 
     #[test]
@@ -550,19 +539,7 @@ mod tests {
         );
         w.resource_mut::<ButtonInput<MouseButton>>()
             .release(MouseButton::Left);
-        w.resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::KeyG);
-        w.run_system_once(launch).unwrap();
-        assert_eq!(w.query::<&Ball>().iter(w).count(), 1);
-        for _ in 0..5 {
-            app.update();
-        }
-        crate::preview::snapshot(&mut app, &handle)
-            .try_into_dynamic()
-            .unwrap()
-            .into_rgb8()
-            .save("target/preview/objects.png")
-            .unwrap();
+        app.update();
 
         // Move two actual pieces of furniture with the same cursor ray.
         for (id, position, yaw, pick, dx) in [
@@ -622,5 +599,168 @@ mod tests {
                 .release(MouseButton::Left);
             app.update();
         }
+
+        let frame = |app: &mut App, p: Vec2, yaw, pitch, name: &str| {
+            *app.world_mut().resource_mut::<Walk>() = Walk {
+                position: p,
+                yaw,
+                pitch,
+                hud: false,
+                wind: false,
+                ..default()
+            };
+            for _ in 0..32 {
+                app.update();
+            }
+            let im = crate::preview::snapshot(app, &handle)
+                .try_into_dynamic()
+                .unwrap()
+                .into_rgb8();
+            assert_eq!(im.dimensions(), (5120, 2160));
+            im.save(format!("target/preview/{name}.png")).unwrap();
+        };
+        // The small objects must intercept the ray before the tabletop.
+        for key in [
+            "planter",
+            "vase-c",
+            "notebook",
+            "notebook-closed",
+            "succulent",
+            "books",
+        ] {
+            let w = app.world_mut();
+            let at = pose(w, key).translation;
+            let ray = Ray3d::new(at + Vec3::Y * 1.25, Dir3::NEG_Y);
+            let held = w
+                .run_system_once(move |q: Bodies| pick(ray, &q, Entity::PLACEHOLDER, ball::HOME))
+                .unwrap()
+                .unwrap()
+                .entity;
+            assert_eq!(w.get::<Object>(held).unwrap().0, key);
+        }
+        let w = app.world_mut();
+        let office = w
+            .query::<(Entity, &Object)>()
+            .iter(w)
+            .find(|(_, id)| id.0 == "office-chair")
+            .unwrap()
+            .0;
+        w.entity_mut(office).insert(
+            Transform::from_xyz(-3.29, 0., 1.65).with_rotation(Quat::from_rotation_y(2.84)),
+        );
+        frame(&mut app, Vec2::new(-1.32, 2.1), 1.36, -0.49, "oak-chair");
+        frame(
+            &mut app,
+            Vec2::new(1.10, -0.46),
+            -2.85,
+            -0.62,
+            "table-props",
+        );
+        let w = app.world_mut();
+        let table = pose(w, "table");
+        let at = pose(w, "planter").translation + Vec3::Y * 0.16;
+        view(w, at);
+        w.resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        w.run_system_once(drag).unwrap();
+        let held = w.resource::<Hands>().held.as_ref().unwrap().entity;
+        assert_eq!(w.get::<Object>(held).unwrap().0, "planter");
+        view(w, Vec3::new(0.75, 0.16, 1.26));
+        for _ in 0..14 {
+            app.update();
+        }
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        app.update();
+        let w = app.world_mut();
+        assert_eq!(pose(w, "table"), table);
+        let landed = pose(w, "planter").translation;
+        assert!(landed.x < 1.1 && landed.y.abs() < 0.001, "pot {landed:?}");
+        assert!(w.get::<ChildOf>(held).is_none());
+
+        // Re-grab from the floor, walk to another table, and release.
+        view(w, landed + Vec3::Y * 0.1);
+        w.resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        w.run_system_once(drag).unwrap();
+        let grip = w.resource::<Hands>().held.as_ref().unwrap();
+        assert_eq!(grip.entity, held);
+        // Keep the grabbed point under the cursor, including the pot's near rim.
+        let offset = grip.offset;
+        let workbench = pose(w, "workbench");
+        let target = workbench.translation + Vec3::new(0.65, 0.806, 0.34);
+        *w.resource_mut::<Walk>() = Walk {
+            position: Vec2::new(-1.36, 1.67),
+            yaw: 0.35,
+            pitch: -0.55,
+            hud: false,
+            ..default()
+        };
+        for _ in 0..4 {
+            app.update();
+        }
+        view(app.world_mut(), target + offset);
+        for _ in 0..18 {
+            app.update();
+        }
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        app.update();
+        let w = app.world_mut();
+        let placed = pose(w, "planter").translation;
+        let base = w
+            .get::<ChildOf>(held)
+            .unwrap_or_else(|| panic!("pot at {placed:?}, desk target {target:?}, grip {offset:?}"))
+            .parent();
+        assert_eq!(w.get::<Object>(base).unwrap().0, "workbench");
+        assert_eq!(pose(w, "workbench"), workbench);
+        assert!(
+            placed.distance(target) < 0.01,
+            "pot {placed:?} vs {target:?}"
+        );
+        frame(&mut app, Vec2::new(2.3, -0.55), -0.98, -0.76, "basketball");
+        let w = app.world_mut();
+        let entity = w.query_filtered::<Entity, With<Ball>>().single(w).unwrap();
+        view(w, ball::HOME);
+        w.resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        w.run_system_once(drag).unwrap();
+        assert!(w.resource::<Hands>().holding_ball());
+        view(w, Vec3::new(3.55, 1.05, -0.95));
+        assert!(w.get::<Window>(win).unwrap().cursor_position().is_some());
+        for _ in 0..22 {
+            app.update();
+        }
+        let w = app.world_mut();
+        let picked = w.get::<Transform>(entity).unwrap().translation;
+        assert!(picked.y > 1., "basketball {picked:?}");
+        w.resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyG);
+        w.run_system_once(drag).unwrap();
+        assert!(!w.resource::<Hands>().holding_ball());
+        assert!(w.get::<Ball>(entity).is_some());
+        w.resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        w.resource_mut::<ButtonInput<KeyCode>>()
+            .reset(KeyCode::KeyG);
+        w.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F2);
+        w.run_system_once(toggle).unwrap();
+        for _ in 0..18 {
+            app.update();
+        }
+        let w = app.world_mut();
+        assert_eq!(
+            w.query_filtered::<Entity, With<Ball>>().single(w).unwrap(),
+            entity
+        );
+        assert!(
+            w.get::<Transform>(entity)
+                .unwrap()
+                .translation
+                .distance(ball::HOME)
+                > 0.1
+        );
     }
 }

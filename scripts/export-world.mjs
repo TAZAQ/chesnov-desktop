@@ -160,16 +160,20 @@ export function exportWorld(source, out, only) {
     }
     // Scanned objects already use a local pivot. Put their model scale
     // beneath the unscaled rigid body. Both lounge chairs use the same file.
-    function scan(id, asset, i, body, parent) {
+    function scan(id, asset, i, body, parent, pivot=[0,0,0]) {
         const n = g.nodes[i];
         const angle = 2*Math.atan2(n.rotation[1], n.rotation[3]);
-        place(id,asset,n.translation,angle,body,parent);
+        // A book scan may use the spine of the first book as its origin.
+        const [x,y,z] = pivot.map((v,k)=>v*n.scale[k]);
+        const c = Math.cos(angle), s = Math.sin(angle);
+        const at = [x*c+z*s,y,z*c-x*s].map((v,k)=>v+n.translation[k]);
+        place(id,asset,at,angle,body,parent);
         delete n.translation; delete n.rotation;
         if (n.scale[0]===n.scale[1] && n.scale[1]===n.scale[2]) {
             if(n.scale[0]!==1) layout.at(-1).scale=n.scale[0];
             delete n.scale;
         }
-        if (!models.has(asset)) model(asset, room, [i]);
+        if (!models.has(asset)) model(asset, room, [i], pivot);
         consume([i]);
     }
     scan('table','furniture/coffee-table',27,box([.94,.4641,1.64],'slide',24,true));
@@ -177,7 +181,7 @@ export function exportWorld(source, out, only) {
         (x,y,z)=>x < -1.36 && x > -4.1 && z > -.65 && z < .65 && y < 2.1));
     part('workbench','furniture/desk',[138,139,140,141,...hardware],[-2.665,0,.025],0,
         box([2.37,.806,1.05],'slide',43,true));
-    scan('lamp','props/lamp',1,undefined,'workbench');
+    scan('lamp','props/lamp',1,box([.24,.805,.63]),'workbench');
     scan('office-chair','furniture/office-chair',21,seat);
     scan('chair-a','furniture/armchair',23,seat);
     scan('chair-b','furniture/armchair',25,seat);
@@ -185,14 +189,24 @@ export function exportWorld(source, out, only) {
     for(const [k,i] of [31,33,35].entries())scan('sconce-'+k,'house/sconce',i);
     scan('cabinet','furniture/cabinet',72,box([2.56,.715,.64],'slide',48,true));
     for (const [k,i] of [40,45,50,54,58,62,66].entries()) scan('plant-'+k,'props/plant-'+(k<3?'broad':'tall'),i,pot);
-    scan('notebook','props/notebook',4,undefined,'workbench');
-    scan('succulent','props/succulent',9,undefined,'workbench');
-    scan('planter','props/succulent',14,undefined,'table');
-    scan('flowers','props/succulent',19,undefined,'cabinet');
-    scan('books','props/books',93,undefined,'cabinet');
-    scan('vase-a','props/vase',116,undefined,'cabinet');
-    scan('vase-b','props/vase',118,undefined,'cabinet');
-    scan('vase-c','props/vase',120,undefined,'table');
+    const small = (size,kg) => box(size,'carry',kg);
+    const round = (i,width,height,kg) => {
+        const d = g.nodes[i].scale[0]*width;
+        return {...small([d, height*g.nodes[i].scale[1], d],kg), round:true};
+    };
+    // Two separate notebooks were delivered as one scan.
+    const closed = g.nodes.push({...g.nodes[4], children:[3]})-1;
+    g.nodes[4].children=[2];
+    roots.add(closed);
+    scan('notebook','props/notebook',4,small([.300,.015,.164],.28),'workbench',[.0258,-.0021,0]);
+    scan('notebook-closed','props/notebook-closed',closed,small([.140,.021,.164],.32),'workbench',[.342,-.0021,0]);
+    scan('succulent','props/succulent',9,round(9,.17,.268,1.3),'workbench');
+    scan('planter','props/succulent',14,round(14,.17,.268,.7),'table');
+    scan('flowers','props/succulent',19,round(19,.17,.268,2.1),'cabinet');
+    scan('books','props/books',93,small([.679,.292,.201],8.4),'cabinet',[.2564,0,.01945]);
+    scan('vase-a','props/vase',116,round(116,.113,.415,.94),'cabinet');
+    scan('vase-b','props/vase',118,round(118,.113,.415,.48),'cabinet');
+    scan('vase-c','props/vase',120,round(120,.113,.415,.19),'table');
     function part(id, name, ids, origin, angle, body, parent) {
         consume(ids);
         model(name, room, ids, origin, angle);
