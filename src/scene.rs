@@ -1,5 +1,5 @@
 use crate::breeze;
-use crate::walk::{LAMP, Light, Sandals as SandalLocation, Walk};
+use crate::walk::{Light, Sandals as SandalLocation, Walk};
 use bevy::{
     anti_alias::taa::TemporalAntiAliasing,
     asset::io::embedded::EmbeddedAssetRegistry,
@@ -127,37 +127,14 @@ pub fn cache_reflections(app: &mut App) {
 pub fn furnish(
     mut commands: Commands,
     registry: Res<EmbeddedAssetRegistry>,
-    server: Res<AssetServer>,
     mut images: ResMut<Assets<Image>>,
     walk: Res<Walk>,
 ) {
-    registry.insert_asset(
-        "assets/studio.glb".into(),
-        "studio.glb".as_ref(),
-        include_bytes!("../assets/studio.glb"),
-    );
     registry.insert_asset(
         "assets/desktop.png".into(),
         "desktop.png".as_ref(),
         include_bytes!("../assets/desktop.png"),
     );
-    registry.insert_asset(
-        "assets/forest.glb".into(),
-        "forest.glb".as_ref(),
-        include_bytes!("../assets/forest.glb"),
-    );
-    commands
-        .spawn(WorldAssetRoot(server.load(
-            GltfAssetLabel::Scene(0).from_asset("embedded://studio.glb"),
-        )))
-        .observe(loaded)
-        .observe(crate::silhouette::prepare);
-    commands
-        .spawn(WorldAssetRoot(server.load(
-            GltfAssetLabel::Scene(0).from_asset("embedded://forest.glb"),
-        )))
-        .observe(forest_loaded)
-        .observe(crate::silhouette::prepare);
     // Six contiguous 1024px faces in WebGPU order (+X, -X, +Y, -Y, +Z, -Z).
     let mut cube = Image::new(
         Extent3d {
@@ -285,11 +262,6 @@ pub fn furnish(
 
     // Keep wall lights local. The trim already glows in the material.
     for (x, y, z, lumens, range) in [
-        (2.24, 2.53, 1.19, 8900., 4.3),
-        // Just below the two west shades, clear of the clerestory frames.
-        (-4.21, 1.70, -0.48, 4100., 2.25),
-        (-4.21, 1.70, 3.96, 4100., 2.25),
-        (4.18, 2.02, 3.55, 4100., 2.5),
         (0., 2.68, 4.83, 5200., 2.4),
         (-4.12, 1.87, 2.82, 1900., 1.5),
         (-2.75, 0.33, -5.59, 810., 1.94),
@@ -310,8 +282,37 @@ pub fn furnish(
             Transform::from_xyz(x, y, z),
         ));
     }
+}
+
+pub fn attach_lights(commands: &mut Commands, owner: Entity, id: &str) {
+    // All offsets are in the fixture's own frame, in metres.
+    let fill = match id {
+        "pendant" => Some((0., 0.435, 0., 8900., 4.3)),
+        "sconce-0" | "sconce-1" => Some((0., -0.02, 0.30, 4100., 2.25)),
+        "sconce-2" => Some((0., -0.02, 0.30, 4100., 2.50)),
+        _ => None,
+    };
+    if let Some((x, y, z, lumens, range)) = fill {
+        commands.spawn((
+            ChildOf(owner),
+            Fixture(lumens),
+            crate::silhouette::lights(),
+            PointLight {
+                color: Color::srgb(1., 0.74, 0.47),
+                intensity: 0.,
+                radius: 0.18,
+                range,
+                ..default()
+            },
+            Transform::from_xyz(x, y, z),
+        ));
+    }
+    if id != "lamp" {
+        return;
+    }
     // A little spill inside the shade makes the switch visible at eye level.
     commands.spawn((
+        ChildOf(owner),
         PointLight {
             color: Color::srgb(1., 0.72, 0.4),
             intensity: 0.,
@@ -319,9 +320,10 @@ pub fn furnish(
             range: 0.68,
             ..default()
         },
-        Transform::from_translation(LAMP + Vec3::new(-0.061, -0.122, 0.)),
+        Transform::from_xyz(0., 0.570, -0.238),
     ));
     commands.spawn((
+        ChildOf(owner),
         crate::silhouette::lights(),
         SpotLight {
             color: Color::srgb(1., 0.78, 0.49),
@@ -333,8 +335,8 @@ pub fn furnish(
             shadow_maps_enabled: true,
             ..default()
         },
-        Transform::from_translation(LAMP + Vec3::new(-0.055, -0.125, 0.))
-            .looking_at(Vec3::new(-2.04, 0.79, 0.25), Vec3::Z),
+        Transform::from_xyz(0., 0.567, -0.232)
+            .looking_at(Vec3::new(-0.12, -0.018, -0.537), Vec3::NEG_X),
     ));
 }
 
@@ -460,9 +462,26 @@ pub fn anchor_shadows(
 #[derive(Resource)]
 pub struct ForestReady;
 
+#[derive(Resource, Default)]
+pub struct Loading {
+    room: usize,
+    forest: usize,
+    bulbs: Bulb,
+}
+impl Loading {
+    pub fn new(room: usize, forest: usize) -> Self {
+        Self {
+            room,
+            forest,
+            ..default()
+        }
+    }
+}
+
 // Young trees dapple the path. Skip high crowns and small plants in shadow maps.
-fn forest_loaded(
+pub fn forest_loaded(
     event: On<WorldInstanceReady>,
+    mut loading: ResMut<Loading>,
     children: Query<&Children>,
     mut commands: Commands,
     meshes: Query<(Entity, &GltfMaterialName, &MeshMaterial3d<StandardMaterial>)>,
@@ -520,50 +539,49 @@ fn forest_loaded(
                 },
             ));
     }
-    commands.insert_resource(ForestReady);
+    loading.forest -= 1;
+    if loading.forest == 0 {
+        commands.insert_resource(ForestReady);
+    }
 }
 
 #[derive(Component)]
-pub struct Sandals;
+pub struct Sandals(pub Transform);
 
 pub fn show_sandals(
     walk: Res<Walk>,
-    mut pairs: Query<(&mut Visibility, &mut Transform), With<Sandals>>,
+    mut pairs: Query<(&Sandals, &mut Visibility, &mut Transform)>,
 ) {
-    for (mut visible, mut pose) in &mut pairs {
+    for (home, mut visible, mut pose) in &mut pairs {
         visible.set_if_neq(if walk.sandals == SandalLocation::Worn {
             Visibility::Hidden
         } else {
             Visibility::Inherited
         });
-        if walk.sandals == SandalLocation::Terrace {
-            // The one model in studio.glb has its origin at the room origin.
-            // Rotate the soles about their centre and face the garden.
-            let pivot = Vec3::new(2.058, 0.0167, 4.528);
-            let rotation = Quat::from_rotation_y(std::f32::consts::PI - 0.11);
-            let centre = Vec3::new(1.79, 0.001, -2.536);
-            pose.set_if_neq(
-                Transform::from_translation(centre - rotation * pivot).with_rotation(rotation),
-            );
+        pose.set_if_neq(if walk.sandals == SandalLocation::Terrace {
+            Transform::from_xyz(1.79, 0.001, -2.536)
+                .with_rotation(Quat::from_rotation_y(std::f32::consts::PI - 0.11))
         } else {
-            pose.set_if_neq(Transform::IDENTITY);
-        }
+            home.0
+        });
     }
 }
 
-fn loaded(
-    _: On<WorldInstanceReady>,
+pub fn loaded(
+    event: On<WorldInstanceReady>,
+    children: Query<&Children>,
+    mut loading: ResMut<Loading>,
     mut commands: Commands,
     server: Res<AssetServer>,
-    meshes: Query<(Entity, &MeshMaterial3d<StandardMaterial>, &GltfMaterialName)>,
+    meshes: Query<(&MeshMaterial3d<StandardMaterial>, &GltfMaterialName)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let mut lights = Bulb::default();
-    for (entity, mat, name) in meshes.iter() {
+    let lights = &mut loading.bulbs;
+    for entity in children.iter_descendants(event.entity) {
+        let Ok((mat, name)) = meshes.get(entity) else {
+            continue;
+        };
         match name.0.as_str() {
-            "Flip flops" => {
-                commands.entity(entity).insert(Sandals);
-            }
             "Desktop display" => {
                 if let Some(mut screen) = materials.get_mut(&mat.0) {
                     use bevy::math::Affine2;
@@ -640,7 +658,12 @@ fn loaded(
             lights.covers.push((mat.0.clone(), material.emissive));
         }
     }
-    commands.insert_resource(lights);
+    if loading.room > 0 {
+        loading.room -= 1;
+        if loading.room == 0 {
+            commands.insert_resource(std::mem::take(&mut loading.bulbs));
+        }
+    }
 }
 
 pub fn switch_light(

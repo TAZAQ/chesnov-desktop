@@ -3,6 +3,7 @@
 mod ambience;
 mod breeze;
 mod garden;
+mod handling;
 mod pacing;
 mod portal;
 #[cfg(test)]
@@ -10,6 +11,7 @@ mod preview;
 mod scene;
 mod silhouette;
 mod walk;
+mod world;
 
 use bevy::{
     input::mouse::AccumulatedMouseMotion,
@@ -19,16 +21,45 @@ use bevy::{
 use walk::Walk;
 
 fn main() -> AppExit {
-    if let Some(arg) = std::env::args_os().nth(1) {
+    let mut args = std::env::args_os().skip(1);
+    let mut app = App::new();
+    let mut profile = world::Live::default();
+    profile.mods = std::env::current_exe()
+        .ok()
+        .and_then(|path| Some(path.parent()?.join("mods")))
+        .filter(|p| p.join("load-order.json").is_file());
+    while let Some(arg) = args.next() {
         if arg == "--version" {
             println!("chesnov-desktop {}", env!("CARGO_PKG_VERSION"));
             return AppExit::Success;
         }
-        eprintln!("Usage: chesnov-desktop [--version]");
+        if arg == "--no-mods" {
+            profile.mods = None;
+            continue;
+        }
+        if let Some(value) = args.next() {
+            if arg == "--layout" {
+                profile.path = Some(value.into());
+                continue;
+            }
+            if arg == "--mods" {
+                profile.mods = Some(value.into());
+                continue;
+            }
+            if arg == "--check-mods" {
+                if let Err(e) = world::Live::check(std::path::Path::new(&value)) {
+                    eprintln!("{e}");
+                    return AppExit::error();
+                }
+                return AppExit::Success;
+            }
+        }
+        eprintln!(
+            "Usage: chesnov-desktop [--version | --check-mods DIR | [--layout FILE] [--mods DIR | --no-mods]]"
+        );
         return AppExit::error();
     }
-
-    let mut app = App::new();
+    app.insert_resource(profile);
     app.insert_resource(pacing::settings(pacing::Mode::Active));
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {
@@ -58,6 +89,8 @@ fn setup(app: &mut App) {
     app.add_plugins(MaterialPlugin::<breeze::Moving>::default());
     scene::cache_reflections(app);
     portal::install(app);
+    world::install(app);
+    handling::install(app);
     app.add_systems(
         PostUpdate,
         scene::anchor_shadows
@@ -87,7 +120,7 @@ fn input(
     motion: Res<AccumulatedMouseMotion>,
     mut window: Single<(&mut Window, &mut CursorOptions)>,
     mut walk: ResMut<Walk>,
-    mut exit: MessageWriter<AppExit>,
+    (mut exit, hands): (MessageWriter<AppExit>, Option<Res<handling::Hands>>),
 ) {
     let (window, cursor) = &mut *window;
     let looking = window.focused && !time.delta().is_zero() && buttons.pressed(MouseButton::Right);
@@ -105,6 +138,7 @@ fn input(
     }
     if keys.just_pressed(KeyCode::KeyR) {
         *walk = Walk {
+            room: walk.room.clone(),
             muted: walk.muted,
             sandals: match walk.sandals {
                 walk::Sandals::Worn => walk::Sandals::Hall,
@@ -161,7 +195,7 @@ fn input(
     if movement != Vec2::ZERO {
         walk.walk(movement, dt);
     }
-    if keys.just_pressed(KeyCode::KeyE) {
+    if keys.just_pressed(KeyCode::KeyE) && !hands.is_some_and(|h| h.enabled) {
         walk.interact();
     }
     if walk.inspecting && walk.focus < 1. || !walk.inspecting && walk.focus > 0. {
@@ -227,6 +261,11 @@ fn present(
     mut hud: Single<&mut Visibility, With<Hud>>,
     bulb: Option<Res<scene::Bulb>>,
     forest: Option<Res<scene::ForestReady>>,
+    (live, time, hands): (
+        Option<Res<world::Live>>,
+        Res<Time<Real>>,
+        Res<handling::Hands>,
+    ),
 ) {
     camera.0.set_if_neq(walk.camera());
     if camera.1.is_active != bulb.is_some() {
@@ -242,6 +281,12 @@ fn present(
     );
     let label = if loading {
         "Загружаем дом и лес…"
+    } else if let Some(ref profile) = live
+        && time.elapsed() < profile.until
+    {
+        profile.message.as_str()
+    } else if hands.enabled {
+        "Предметы    ·    ЛКМ   Перетащить    ·    Q / E   Повернуть    ·    G   Бросить мяч    ·    F2   Готово"
     } else if walk.inspecting {
         "E    Отойти от ноутбука"
     } else if walk.can_read_screen() {
@@ -267,7 +312,7 @@ fn present(
             "Терраса   ·   Лестница слева у стены      /      B   Включить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
         }
     } else {
-        "WASD   Ходить    ·    ПКМ или стрелки   Осмотр    ·    E   Лампа    ·    M   Звук    ·    T   Время суток    ·    F1   Подсказки    ·    F11   Полный экран    ·    Esc   Выход"
+        "WASD   Ходить    ·    ПКМ или стрелки   Осмотр    ·    E   Лампа    ·    M   Звук    ·    T   Время суток    ·    F2   Предметы    ·    F11   Полный экран    ·    Esc   Выход"
     };
     if hint.0 != label {
         hint.0 = label.into();

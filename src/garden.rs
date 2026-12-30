@@ -1,5 +1,5 @@
 //! Metres in the GLB coordinate system (x east, z toward the porch).
-//! garden.bin is baked with forest.glb. Each 50 mm sample holds signed
+//! garden.bin is baked alongside the nature modules. Each 50 mm sample holds signed
 //! elevation in mm and two bits for paving and solid woodland, respectively.
 use crate::walk::{BACK, DECK, HALF_WIDTH, RADIUS, WINDOWS};
 use bevy::prelude::*;

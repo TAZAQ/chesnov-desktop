@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "reading",
+  "props": [
+    {
+      "id": "die", "file": "die", "parent": "table",
+      "at": [0.312, 0.4641, 0.2], "yaw": 22,
+      "body": {"mode": "carry", "size": [0.057, 0.057, 0.057], "kg": 0.085}
+    }
+  ],
+  "add": [
+    { "id": "notes", "from": "notebook", "parent": "table", "at": [-0.28, 0.465, -0.23], "yaw": 74 },
+    { "id": "plant", "from": "succulent", "parent": "table", "at": [-0.29, 0.465, 0.59], "yaw": 32 }
+  ],
+  "edit": [
+    { "target": "chair-a", "yaw": -36 },
+    { "target": "phone", "at": [0.19, 0.4641, -0.15], "yaw": 45 },
+    { "target": "laptop", "yaw": 49 }
+  ]
+}
