@@ -1,0 +1,134 @@
+//! Metres in the GLB coordinate system (x east, z toward the porch).
+//! garden.bin is baked with forest.glb. Each 50 mm sample holds signed
+//! elevation in mm and two bits for paving and solid woodland, respectively.
+use crate::walk::{BACK, DECK, HALF_WIDTH, RADIUS, WINDOWS};
+use bevy::prelude::*;
+
+const NX: usize = 481;
+const NZ: usize = 701;
+const GRID: &[u8; 3 * NX * NZ] = include_bytes!("../assets/garden.bin");
+pub const DOOR: f32 = 2.46;
+pub const WEST: f32 = -2.735;
+const GAZEBO: Vec2 = Vec2::new(6.7, -13.42);
+
+pub fn indoors(p: Vec2) -> bool {
+    p.x.abs() < HALF_WIDTH && (WINDOWS..=BACK).contains(&p.y)
+}
+
+fn cell(p: Vec2) -> Vec2 {
+    (p + Vec2::new(12., 23.)) * 20.
+}
+fn flags(p: Vec2) -> u8 {
+    let pos = cell(p).round();
+    if pos.x < 0. || pos.y < 0. || pos.x >= NX as f32 || pos.y >= NZ as f32 {
+        return 2;
+    }
+    GRID[3 * (NX * pos.y as usize + pos.x as usize) + 2]
+}
+
+fn soil(p: Vec2) -> f32 {
+    let g = cell(p).clamp(Vec2::ZERO, Vec2::new((NX - 2) as f32, (NZ - 2) as f32));
+    let start = g.x as usize + NX * g.y as usize;
+    let h = |i: usize| {
+        let a = 3 * (start + i);
+        i16::from_le_bytes([GRID[a], GRID[a + 1]]) as f32 * 0.001
+    };
+    h(0).lerp(h(1), g.x.fract())
+        .lerp(h(NX).lerp(h(NX + 1), g.x.fract()), g.y.fract())
+}
+fn gazebo(p: Vec2) -> Vec2 {
+    Mat2::from_angle(-0.56) * (p - GAZEBO)
+}
+pub fn shelter(p: Vec2) -> bool {
+    let q = gazebo(p).abs();
+    q.x < 1.32 && q.y < 1.2
+}
+
+fn west_stair(p: Vec2) -> bool {
+    (-5.49..=-4.1).contains(&p.x) && (p.y - WEST).abs() < 0.65
+}
+fn porch(p: Vec2) -> bool {
+    (p.x - DOOR).abs() < 1.47 && (BACK..7.59).contains(&p.y)
+}
+
+// Feet move along the walking line over stair nosings instead of teleporting
+// up each riser. Blend both flights into their own local landing.
+pub fn level(p: Vec2) -> f32 {
+    if p.x.abs() <= HALF_WIDTH && (DECK..=BACK).contains(&p.y) {
+        return 0.;
+    }
+    if west_stair(p) {
+        return soil(p) * ((-p.x - 4.50) / 0.99).clamp(0., 1.);
+    }
+    if porch(p) {
+        return soil(p) * ((p.y - 6.526) / 1.064).clamp(0., 1.);
+    }
+    let q = gazebo(p);
+    if q.x.abs() < 1.33 && q.y.abs() <= 1.56 {
+        return soil(p).lerp(-0.132, ((1.56 - q.y) / 0.504).clamp(0., 1.));
+    }
+    soil(p)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Footing {
+    Silent,
+    Stone,
+    Grass,
+}
+pub fn footing(p: Vec2) -> Footing {
+    if (p.x.abs() <= HALF_WIDTH && (DECK..=BACK).contains(&p.y))
+        || west_stair(p)
+        || porch(p)
+        || shelter(p)
+    {
+        Footing::Silent
+    } else if flags(p) & 1 != 0 {
+        Footing::Stone
+    } else {
+        Footing::Grass
+    }
+}
+
+pub fn outside_clear(p: Vec2) -> bool {
+    // Stair side cheeks, porch posts, open leaf and a shoe bench define
+    // single continuous routes. No step from the ground through a railing.
+    let dx = (p.x - DOOR).abs();
+    if (p.y - WEST).abs() < 0.335 && (-5.49..=-4.1).contains(&p.x) {
+        return true;
+    }
+    if west_stair(p) {
+        return false;
+    }
+    if dx < 0.344 && (BACK - RADIUS..=6.01).contains(&p.y) {
+        return true;
+    }
+    if dx < 0.68 && (5.99..7.59).contains(&p.y) {
+        return true;
+    }
+    if p.x.abs() < 4.84 && p.y > DECK - RADIUS && p.y < BACK - 0.01 {
+        return false;
+    }
+    if p.x.abs() < 5.135 && (-2.32..6.07).contains(&p.y) {
+        return false;
+    }
+    if p.y > BACK && p.y < 6.85 && dx < 1.833 {
+        return false;
+    }
+    if (6.85..7.59).contains(&p.y) && dx < 1.191 {
+        return false;
+    }
+    if (5.04..5.72).contains(&p.x) && (0.85..3.74).contains(&p.y) {
+        return false;
+    }
+    if flags(p) & 2 != 0 {
+        return false;
+    }
+    let q = gazebo(p);
+    let x = q.x.abs();
+    // Open front, two benches, posts, table and timber back.
+    let back = x < 1.53 && (q.y + 1.045).abs() < 0.344;
+    let sides = (0.45..1.54).contains(&x) && (-1.37..1.36).contains(&q.y);
+    let table = x < 0.845 && q.y.abs() < 0.669;
+    !(back || sides || table)
+}

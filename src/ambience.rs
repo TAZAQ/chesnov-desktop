@@ -35,6 +35,7 @@ struct Listener {
     z: AtomicU32,
     yaw: AtomicU32,
     night: AtomicBool,
+    footfall: AtomicU32,
 }
 
 impl Listener {
@@ -49,6 +50,7 @@ impl Listener {
             walk.yaw
         };
         self.yaw.store(yaw.to_bits(), Relaxed);
+        self.footfall.store(walk.footfall, Relaxed);
         self.night.store(walk.light == Light::Dusk, Relaxed);
         self.audible.store(focused && !walk.muted, Relaxed);
     }
@@ -111,7 +113,49 @@ fn trees(t: usize, ch: usize) -> f32 {
     a * angle.cos() + b * angle.sin()
 }
 
+// Five separate, short, faded contacts on each surface. Time between
+// attacks at 1.96 m/s exceeds the length of one sample.
+const CONTACT: usize = 8400;
+const STEPS: [&[u8; CONTACT * 2 * 5]; 2] = [
+    include_bytes!("../assets/audio/stone.pcm"),
+    include_bytes!("../assets/audio/grass.pcm"),
+];
+#[derive(Default)]
+struct Steps {
+    last: u32,
+    variant: usize,
+    offset: usize,
+    remaining: usize,
+}
+impl Steps {
+    fn mix(&mut self, serial: u32, audible: bool, frame: &mut [f32; 2]) {
+        if !audible {
+            self.remaining = 0;
+            self.last = serial;
+            return;
+        }
+        if serial != self.last {
+            self.last = serial;
+            if serial == 0 {
+                self.remaining = 0;
+                return;
+            }
+            self.variant = (self.variant + 1 + ((serial >> 3) as usize % 4)) % 5;
+            self.offset = self.variant * CONTACT;
+            self.remaining = CONTACT;
+        }
+        if self.remaining > 0 {
+            let dry = sample(STEPS[serial as usize & 1], self.offset);
+            let pan = if serial & 2 == 0 { 0.12 } else { -0.12 };
+            frame[0] += dry * (1. - pan);
+            frame[1] += dry * (1. + pan);
+            self.offset += 1;
+            self.remaining -= 1;
+        }
+    }
+}
 struct Mixer {
+    steps: Steps,
     ears: Arc<Listener>,
     seed: u32,
     phase: usize,
@@ -134,6 +178,7 @@ impl Mixer {
     fn new(ears: Arc<Listener>, seed: u32) -> Self {
         Self {
             ears,
+            steps: default(),
             seed,
             phase: 0,
             wait: 8 * RATE,
@@ -187,7 +232,10 @@ impl Mixer {
 
     fn stereo(&mut self) -> [f32; 2] {
         let playing = self.ears.audible.load(Relaxed);
+        let step = self.ears.footfall.load(Relaxed);
         if !playing && self.level < 0.00001 {
+            self.steps.last = step;
+            self.steps.remaining = 0;
             self.level = 0.;
             return [0.; 2];
         }
@@ -237,10 +285,9 @@ impl Mixer {
                 bed[1] + 0.23 * song * (1. + pan),
             ]
         };
-        let frame = self
-            .room
-            .process(mix(self.world_pan), mix(self.pan))
-            .map(|s| s * self.level);
+        let mut frame = self.room.process(mix(self.world_pan), mix(self.pan));
+        self.steps.mix(step, playing, &mut frame);
+        let frame = frame.map(|s| s * self.level);
         self.phase += 1;
         if self.phase == LOOP + CROSS {
             self.phase = CROSS;

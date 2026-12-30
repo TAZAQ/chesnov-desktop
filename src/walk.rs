@@ -1,3 +1,4 @@
+use crate::garden::{self, Footing};
 use bevy::prelude::*;
 
 pub const HALF_WIDTH: f32 = 4.5;
@@ -7,7 +8,7 @@ pub const WINDOWS: f32 = -2.0;
 pub const OPENING: f32 = 1.55;
 pub const LAMP: Vec3 = Vec3::new(-1.68, 1.50, 0.13);
 const EYE: f32 = 1.55;
-const RADIUS: f32 = 0.26;
+pub const RADIUS: f32 = 0.26;
 // Screen front points at the leather armchair by the bookcase.
 pub const LAPTOP_YAW: f32 = 1.086;
 const DISPLAY: Vec3 = Vec3::new(1.982, 0.627, 1.487);
@@ -66,6 +67,8 @@ pub struct Walk {
     pub hud: bool,
     pub wind: bool,
     pub muted: bool,
+    pub stride: f32,
+    pub footfall: u32,
     pub light: Light,
 }
 
@@ -84,6 +87,8 @@ impl Default for Walk {
             hud: true,
             wind: true,
             muted: false,
+            stride: 0.,
+            footfall: 0,
             light: Light::Day,
         }
     }
@@ -176,10 +181,17 @@ impl Walk {
     }
 
     pub fn camera(&self) -> Transform {
-        let mut view =
-            Transform::from_xyz(self.position.x, self.eye, self.position.y).with_rotation(
-                Quat::from_euler(EulerRot::YXZ, self.yaw, self.pitch, self.roll),
-            );
+        let mut view = Transform::from_xyz(
+            self.position.x,
+            self.eye + garden::level(self.position),
+            self.position.y,
+        )
+        .with_rotation(Quat::from_euler(
+            EulerRot::YXZ,
+            self.yaw,
+            self.pitch,
+            self.roll,
+        ));
         if self.focus > 0. {
             let t = self.focus * self.focus * (3. - 2. * self.focus);
             view.translation = view
@@ -216,14 +228,32 @@ impl Walk {
         if axes == Vec2::ZERO {
             return;
         }
-        let delta = Mat2::from_angle(-self.yaw) * axes.clamp_length_max(1.0) * (3.0 * seconds);
+        let speed = if self.indoors() || self.on_deck() {
+            3.
+        } else {
+            1.96
+        };
+        let delta = Mat2::from_angle(-self.yaw) * axes.clamp_length_max(1.0) * (speed * seconds);
         let steps = (delta.length() / (RADIUS * 0.5)).ceil().max(1.0) as u32;
         let step = delta / steps as f32;
         for _ in 0..steps {
+            let start = self.position;
             for axis in [Vec2::X, Vec2::Y] {
                 let next = self.position + step * axis;
                 if clear(next) {
                     self.position = next;
+                }
+            }
+            self.stride += start.distance(self.position);
+            if self.stride >= 0.789 {
+                self.stride -= 0.789;
+                // Pack the contact serial and surface in one atomic word.
+                match garden::footing(self.position) {
+                    Footing::Silent => {}
+                    ground => {
+                        self.footfall = ((self.footfall & !1).wrapping_add(2))
+                            | u32::from(ground == Footing::Grass)
+                    }
                 }
             }
         }
@@ -232,9 +262,7 @@ impl Walk {
     pub fn can_reach_lamp(&self) -> bool {
         let eye = self.camera();
         let to_lamp = LAMP - eye.translation;
-        self.position.y > WINDOWS
-            && to_lamp.length() <= 2.25
-            && eye.forward().dot(to_lamp.normalize()) > 0.955
+        self.indoors() && to_lamp.length() <= 2.25 && eye.forward().dot(to_lamp.normalize()) > 0.955
     }
 
     pub fn interact(&mut self) {
@@ -246,18 +274,24 @@ impl Walk {
     }
 
     pub fn on_deck(&self) -> bool {
-        self.position.y < WINDOWS
+        self.position.y < WINDOWS && self.position.y >= DECK && self.position.x.abs() <= HALF_WIDTH
+    }
+
+    pub fn indoors(&self) -> bool {
+        garden::indoors(self.position)
     }
 }
 
 fn clear(p: Vec2) -> bool {
     if p.x.abs() > HALF_WIDTH - RADIUS || p.y < DECK + RADIUS || p.y > BACK - RADIUS {
-        return false;
+        return garden::outside_clear(p);
     }
     if (p.y - WINDOWS).abs() < RADIUS + 0.055 && p.x.abs() > OPENING - RADIUS {
         return false;
     }
-    ![DESK, TABLE, SHELF, BED]
+    let bench = Rect::new(1.26, 3.862, 1.77, 5.44);
+    let door = Rect::new(3.022, 4.123, 3.18, 5.45);
+    ![DESK, TABLE, SHELF, BED, bench, door]
         .iter()
         .any(|r| r.inflate(RADIUS).contains(p))
         && !PLANTS_AND_LANTERNS
@@ -392,4 +426,114 @@ mod tests {
         assert!(visitor.position.y > Walk::default().position.y);
         assert!(visitor.position.y <= SHELF.min.y - RADIUS);
     }
+}
+#[cfg(test)]
+fn go_to(walk: &mut Walk, x: f32, z: f32) {
+    let dst = Vec2::new(x, z);
+    for _ in 0..800 {
+        let delta = dst - walk.position;
+        if delta.length() < 0.019 {
+            return;
+        }
+        let last = walk.camera().translation;
+        walk.walk(Mat2::from_angle(walk.yaw) * delta.normalize(), 1. / 90.);
+        let now = walk.camera().translation;
+        assert!((now.y - last.y).abs() < 0.049, "jump {last} {now}");
+        assert_ne!(last, now, "stuck at {last} going to {dst}");
+    }
+    panic!("didn't reach {dst} from {}", walk.position)
+}
+
+#[test]
+fn garden_loop_both_ways() {
+    use crate::garden::{DOOR, WEST};
+    let route = [
+        (0., 3.12),
+        (DOOR, 3.12),
+        (DOOR, 4.92),
+        (DOOR, 6.12),
+        (DOOR, 7.77),
+        (1.72, 7.94),
+        (-3.4, 7.41),
+        (-5.65, 5.8),
+        (-5.97, 2.),
+        (-5.86, WEST),
+        (-5.87, -5.64),
+        (-4.67, -7.9),
+        (-1.95, -9.55),
+        (-1.30, -10.15),
+        (-1.65, -12.17),
+        (-2.65, -13.97),
+        (-2.31, -15.43),
+        (-0.76, -16.98),
+        (-0.48, -18.31),
+        (-3.36, -20.4),
+        (-0.48, -18.31),
+        (-0.76, -16.98),
+        (-2.31, -15.43),
+        (-2.65, -13.97),
+        (-1.65, -12.17),
+        (-1.30, -10.15),
+        (0.17, -10.34),
+        (1.84, -10.02),
+        (3.36, -10.14),
+        (4.92, -11.08),
+        (5.98, -12.27),
+        (6.19, -12.61),
+        (5.98, -12.27),
+        (4.92, -11.08),
+        (3.36, -10.14),
+        (1.84, -10.02),
+        (0.17, -10.34),
+        (-1.30, -10.15),
+        (-1.95, -9.55),
+        (-4.67, -7.9),
+        (-5.87, -5.64),
+        (-5.86, WEST),
+        (-4.07, WEST),
+        (0., WEST),
+        (0., 0.),
+        (0., 3.12),
+    ];
+    let mut walk = Walk::default();
+    for &(x, z) in route.iter().chain(route.iter().rev()) {
+        go_to(&mut walk, x, z);
+        assert_eq!(
+            walk.indoors(),
+            (WINDOWS..=BACK).contains(&z) && x.abs() < HALF_WIDTH
+        );
+        if x == 6.19 {
+            assert!(garden::shelter(walk.position))
+        }
+    }
+    assert!(walk.indoors());
+    assert!(walk.footfall > 150);
+}
+#[test]
+fn foot_contacts_follow_ground_not_time() {
+    let mut p = Walk {
+        position: Vec2::new(-5.96, 2.),
+        ..default()
+    };
+    p.walk(Vec2::NEG_Y, 0.42);
+    assert_eq!(p.footfall, 2);
+    p.position = Vec2::new(0., -7.);
+    p.walk(Vec2::NEG_Y, 0.42);
+    assert_eq!(p.footfall, 2);
+    p.position = Vec2::new(1., -7.);
+    p.walk(Vec2::NEG_Y, 0.42);
+    assert_eq!(p.footfall, 5);
+    p.walk(Vec2::ZERO, 10.);
+    assert_eq!(p.footfall, 5);
+    p.position = Vec2::new(-3.36, -20.4);
+    p.walk(Vec2::NEG_Y, 7.);
+    assert!(p.position.y > -22.4);
+    let before = p.footfall;
+    p.walk(Vec2::NEG_Y, 1.);
+    assert_eq!(p.footfall, before);
+    assert!(!clear(Vec2::new(6.7, -13.42)));
+    assert!(!clear(Vec2::new(4.4, -5.3)));
+    assert!(!clear(Vec2::new(-4.48, -3.49)));
+    assert!(!clear(Vec2::new(-4.48, 1.75)));
+    assert!(!clear(Vec2::new(0., 5.46)));
 }

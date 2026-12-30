@@ -150,12 +150,14 @@ pub fn furnish(
         .spawn(WorldAssetRoot(server.load(
             GltfAssetLabel::Scene(0).from_asset("embedded://studio.glb"),
         )))
-        .observe(loaded);
+        .observe(loaded)
+        .observe(crate::silhouette::prepare);
     commands
         .spawn(WorldAssetRoot(server.load(
             GltfAssetLabel::Scene(0).from_asset("embedded://forest.glb"),
         )))
-        .observe(forest_loaded);
+        .observe(forest_loaded)
+        .observe(crate::silhouette::prepare);
     // Six contiguous 1024px faces in WebGPU order (+X, -X, +Y, -Y, +Z, -Z).
     let mut cube = Image::new(
         Extent3d {
@@ -254,6 +256,9 @@ pub fn furnish(
         },
         Transform::from_xyz(0., 1.75, 1.75).with_scale(Vec3::new(9., 3.5, 7.5)),
     ));
+    // The local light covers a four-metre sitting area. Limit its six
+    // cube faces independently of the large outdoor cascade maps.
+    commands.insert_resource(bevy::light::PointLightShadowMap { size: 768 });
     commands.insert_resource(GlobalAmbientLight {
         color: Color::srgb(1., 0.945, 0.872),
         brightness: 765.,
@@ -261,6 +266,7 @@ pub fn furnish(
     });
     commands.spawn((
         VolumetricLight,
+        crate::silhouette::lights(),
         DirectionalLight {
             color: Color::srgb(1.0, 0.953, 0.91),
             illuminance: SUNLIGHT,
@@ -287,9 +293,11 @@ pub fn furnish(
         (-4.12, 1.87, 2.82, 1900., 1.5),
         (-2.75, 0.33, -5.59, 810., 1.94),
         (2.75, 0.33, -5.59, 810., 1.94),
+        (2.46, 2.16, 6.48, 1820., 3.12),
     ] {
         commands.spawn((
             Fixture(lumens),
+            crate::silhouette::lights(),
             PointLight {
                 color: Color::srgb(1., 0.74, 0.47),
                 intensity: 0.,
@@ -313,6 +321,7 @@ pub fn furnish(
         Transform::from_translation(LAMP + Vec3::new(-0.061, -0.122, 0.)),
     ));
     commands.spawn((
+        crate::silhouette::lights(),
         SpotLight {
             color: Color::srgb(1., 0.78, 0.49),
             intensity: 0.,
@@ -437,7 +446,7 @@ pub fn anchor_shadows(
     let world = Mat4::from_rotation_translation(rotation, center + rotation * Vec3::Z * 48.);
     let view = world.inverse();
     for layers in layers.cascades.values_mut() {
-        for (c, extent) in layers.iter_mut().skip(2).zip([25., 46.]) {
+        for (c, extent) in layers.iter_mut().skip(2).zip([33., 55.]) {
             let clip = bevy::math::proj::orthographic(-extent, extent, -extent, extent, 96., 0.);
             c.world_from_cascade = world;
             c.clip_from_cascade = clip;
@@ -513,6 +522,19 @@ fn forest_loaded(
     commands.insert_resource(ForestReady);
 }
 
+#[derive(Component)]
+pub struct Sandals;
+
+pub fn show_sandals(walk: Res<Walk>, mut pairs: Query<&mut Visibility, With<Sandals>>) {
+    for mut item in &mut pairs {
+        item.set_if_neq(if walk.indoors() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
 fn loaded(
     _: On<WorldInstanceReady>,
     mut commands: Commands,
@@ -523,6 +545,9 @@ fn loaded(
     let mut lights = Bulb::default();
     for (entity, mat, name) in meshes.iter() {
         match name.0.as_str() {
+            "Flip flops" => {
+                commands.entity(entity).insert(Sandals);
+            }
             "Desktop display" => {
                 if let Some(mut screen) = materials.get_mut(&mat.0) {
                     use bevy::math::Affine2;

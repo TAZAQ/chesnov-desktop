@@ -171,3 +171,28 @@ fn listen_through_the_door_and_check_the_night_transition() {
         .collect();
     record("target/forest-sampler.pcm", &cameras, true);
 }
+#[test]
+fn footsteps_are_short_quiet_and_do_not_queue_while_muted() {
+    let mut feet = Steps::default();
+    for event in [2, 5, 6, 9, 10, 13, 14, 17, 18, 21] {
+        let mut energy = 0.;
+        for _ in 0..CONTACT {
+            let mut frame = [0.; 2];
+            feet.mix(event, true, &mut frame);
+            for v in frame {
+                assert!(v.abs() < 0.14);
+                energy += v * v;
+            }
+        }
+        assert!((0.08..0.9).contains(&energy), "energy {energy}");
+        let mut frame = [0.; 2];
+        feet.mix(event, true, &mut frame);
+        assert_eq!(frame, [0.; 2]);
+    }
+    let mut frame = [0.; 2];
+    feet.mix(24, false, &mut frame);
+    for _ in 0..CONTACT {
+        feet.mix(24, true, &mut frame);
+    }
+    assert_eq!(frame, [0.; 2]);
+}
