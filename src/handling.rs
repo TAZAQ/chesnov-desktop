@@ -22,8 +22,30 @@ struct Grip {
     offset: Vec3,
     spin: f32,
     ball: bool,
-    // Keep the last clear landing if the mouse is released over an obstacle.
-    landing: Option<(Transform, Option<Entity>)>,
+    // The preview and release share the same horizontal position.
+    support: Option<Entity>,
+}
+
+// Local height on a support, world height on the floor. Parenting first
+// keeps a settling prop aligned even if the table is moved immediately.
+#[derive(Component)]
+pub(crate) struct Falling {
+    bottom: f32,
+    speed: f32,
+}
+
+fn settle(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    mut items: Query<(Entity, &mut Transform, &mut Falling)>,
+) {
+    for (entity, mut pose, mut fall) in &mut items {
+        fall.speed += 9.81 * time.delta_secs();
+        pose.translation.y = (pose.translation.y - fall.speed * time.delta_secs()).max(fall.bottom);
+        if pose.translation.y <= fall.bottom {
+            commands.entity(entity).remove::<Falling>();
+        }
+    }
 }
 
 impl Hands {
@@ -42,7 +64,7 @@ pub fn install(app: &mut App) {
                 .after(crate::input)
                 .before(crate::present),
         )
-        .add_systems(FixedUpdate, ball::step_ball);
+        .add_systems(FixedUpdate, (settle, ball::step_ball));
 }
 
 fn toggle(
@@ -120,12 +142,12 @@ impl Body {
         axes.into_iter()
             .all(|n| delta.dot(n).abs() < self.extent(a, n) + other.extent(b, n))
     }
-    fn fits(self, pose: Transform, support: Self, base: Transform) -> bool {
-        [Vec3::X, Vec3::Z].into_iter().all(|axis| {
-            let n = base.rotation * axis;
-            (pose.translation - base.translation).dot(n).abs() + self.extent(pose, n)
-                <= support.extent(base, n)
-        })
+    fn limits(self, pose: Transform, support: Self, base: Transform) -> Vec2 {
+        support.half().xz()
+            - Vec2::new(
+                self.extent(pose, base.rotation * Vec3::X),
+                self.extent(pose, base.rotation * Vec3::Z),
+            )
     }
     fn hit(self, t: Transform, ray: Ray3d) -> Option<f32> {
         let local = t.rotation.inverse() * (ray.origin - t.translation);
@@ -183,7 +205,7 @@ fn pick(ray: Ray3d, bodies: &Bodies, ball: Entity, center: Vec3) -> Option<Grip>
             ball: true,
             offset: Vec3::ZERO,
             spin: 0.,
-            landing: None,
+            support: None,
         });
     }
     let (d, entity, mode, pose, parent) = hit?;
@@ -193,20 +215,21 @@ fn pick(ray: Ray3d, bodies: &Bodies, ball: Entity, center: Vec3) -> Option<Grip>
             ball: false,
             offset: ray.get_point(d) - pose.translation,
             spin: 0.,
-            landing: (mode == Mode::Carry).then_some((pose, parent)),
+            support: parent,
         },
     )
 }
 
-fn free(id: Entity, b: Body, pose: Transform, support: Option<Entity>, bodies: &Bodies) -> bool {
+fn free(id: Entity, b: Body, pose: Transform, bodies: &Bodies) -> bool {
     bodies.iter().all(|(other, shape, g, parent)| {
         other == id
             || parent.is_some_and(|p| p.parent() == id)
-            || support == Some(other)
             || !b.overlaps(pose, *shape, g.compute_transform())
     })
 }
 
+// The cursor can be on the edge, or above the desk when the player aims
+// straight ahead. In either case keep the whole footprint on the surface.
 fn landing(
     id: Entity,
     b: Body,
@@ -216,43 +239,97 @@ fn landing(
     bodies: &Bodies,
     room: &crate::world::Room,
 ) -> Option<(Transform, Option<Entity>)> {
-    let aim = |y: f32| {
-        let t = if ray.direction.y < -0.01 {
-            (y + offset.y - ray.origin.y) / ray.direction.y
-        } else {
-            3.
-        };
-        let mut p = ray.get_point(t.clamp(0.35, 3.)) - offset;
-        p.y = y;
-        Transform::from_translation(p).with_rotation(rotation)
-    };
-    let mut best = None;
-    let mut top = f32::NEG_INFINITY;
+    let hand = ray.get_point(1.05) - offset;
+    let mut pose = Transform::from_translation(hand).with_rotation(rotation);
+    let mut surface = None;
+    let mut nearest = f32::INFINITY;
     for (base, other, g, _) in bodies {
         if !other.surface || base == id {
             continue;
         }
-        let y = g.translation().y + other.size[1];
-        let target = aim(y);
-        if y > top && b.fits(target, *other, g.compute_transform()) {
-            top = y;
-            best = Some((target, Some(base)));
+        let desk = g.compute_transform();
+        let top = desk.translation.y + other.size[1];
+        let local = |point: Vec3| (desk.rotation.inverse() * (point - desk.translation)).xz();
+        let inside = |point: Vec3| local(point).abs().cmple(other.half().xz()).all();
+        let project = |height| {
+            let t = (height - ray.origin.y) / ray.direction.y;
+            (ray.direction.y < -0.01 && (0.0..=3.0).contains(&t)).then(|| ray.get_point(t))
+        };
+        let aimed = project(top + offset.y).map(|p| p - offset);
+        let cursor = project(top);
+        let point = if let Some(p) = aimed.filter(|&p| inside(p)) {
+            p
+        } else if let Some(p) = cursor.filter(|&p| inside(p)) {
+            p
+        } else if hand.y >= top
+            && (local(hand).abs() - other.half().xz())
+                .max(Vec2::ZERO)
+                .length()
+                < b.half().xz().min_element().min(0.12)
+        {
+            hand
+        } else {
+            continue;
+        };
+        let distance = point.distance_squared(ray.origin);
+        if distance < nearest {
+            nearest = distance;
+            surface = Some((base, desk, *other, local(point), top));
         }
     }
-    let (pose, support) = best.unwrap_or_else(|| {
-        let mut p = aim(room.floor(ray.origin.xz()));
-        p = aim(room.floor(p.translation.xz()));
-        p.translation.y = room.floor(p.translation.xz());
-        (p, None)
-    });
-    let r = b.extent(pose, Vec3::X).max(b.extent(pose, Vec3::Z));
-    if !open_space(pose.translation.xz(), r)
-        || !within_reach(ray.origin.xz(), pose.translation.xz(), r.min(0.18))
-        || !free(id, b, pose, support, bodies)
-    {
+
+    let radius = b.extent(pose, Vec3::X).max(b.extent(pose, Vec3::Z));
+    let clear = |p: Vec3| {
+        open_space(p.xz(), radius) && within_reach(ray.origin.xz(), p.xz(), radius.min(0.18))
+    };
+    let Some((base, desk, table, center, top)) = surface else {
+        pose.translation.y = room.floor(hand.xz());
+        return (clear(pose.translation) && free(id, b, pose, bodies)).then_some((pose, None));
+    };
+
+    let bounds = b.limits(pose, table, desk);
+    if bounds.min_element() < 0. {
         return None;
     }
-    Some((pose, support))
+    let center = center.clamp(-bounds, bounds);
+    let obstacles = bodies
+        .iter()
+        .filter(|(e, _, _, _)| *e != id && *e != base)
+        .map(|(_, shape, g, _)| (*shape, g.compute_transform()))
+        .chain(room.desk_parts.iter().copied())
+        .filter(|(shape, t)| {
+            t.translation.y + shape.size[1] > top + 0.001 && t.translation.y < top + b.size[1]
+        })
+        .collect::<Vec<_>>();
+    let place = |p: Vec2| {
+        let mut candidate = pose;
+        candidate.translation = desk.transform_point(Vec3::new(p.x, table.size[1], p.y));
+        if obstacles
+            .iter()
+            .any(|&(shape, t)| b.overlaps(candidate, shape, t))
+            || !clear(candidate.translation)
+        {
+            return None;
+        }
+        Some((candidate, Some(base)))
+    };
+    if let Some(spot) = place(center) {
+        return Some(spot);
+    }
+    // A clamp, mouse or neighbouring prop can block the exact drop. Search
+    // the same tabletop locally, never the floor behind it.
+    for ring in 1..=12 {
+        for i in 0..16 {
+            let step = Vec2::from_angle(i as f32 * std::f32::consts::TAU / 16.);
+            let p = center + step * (ring as f32 * 0.025);
+            if p.abs().cmple(bounds).all()
+                && let Some(spot) = place(p)
+            {
+                return Some(spot);
+            }
+        }
+    }
+    None
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -296,17 +373,22 @@ fn drag(
         || keys.any_just_pressed([KeyCode::KeyR, KeyCode::F5])
     {
         if let Some(grip) = hands.held.take()
-            && let Some((pose, support)) = grip.landing
+            && let Ok((_, body, _, _)) = bodies.get(grip.entity)
+            && body.mode == Mode::Carry
             && let Ok(mut t) = transforms.get_mut(grip.entity)
         {
-            if let Some(base) = support
-                && let Ok((_, _, g, _)) = bodies.get(base)
+            let bottom = if let Some(base) = grip.support
+                && let Ok((_, table, g, _)) = bodies.get(base)
             {
-                *t = GlobalTransform::from(pose).reparented_to(g);
+                *t = GlobalTransform::from(*t).reparented_to(g);
                 commands.entity(grip.entity).insert(ChildOf(base));
+                table.size[1]
             } else {
-                *t = pose;
-            }
+                walk.room.floor(t.translation.xz())
+            };
+            commands
+                .entity(grip.entity)
+                .insert(Falling { bottom, speed: 0. });
         }
         return;
     }
@@ -322,6 +404,11 @@ fn drag(
     };
     if buttons.just_pressed(MouseButton::Left) {
         hands.held = pick(ray, &bodies, *ball_id, bt.translation);
+        if let Some(held) = &hands.held
+            && !held.ball
+        {
+            commands.entity(held.entity).remove::<Falling>();
+        }
     }
     let Some(grip) = hands.held.as_mut() else {
         return;
@@ -353,24 +440,18 @@ fn drag(
         if old_parent.is_some() {
             commands.entity(id).remove::<ChildOf>();
         }
-        if let Some(place) = landing(
-            id,
-            *b,
-            desired.rotation,
-            ray,
-            grip.offset,
-            &bodies,
-            &walk.room,
-        ) {
-            grip.landing = Some(place);
+        let offset = Quat::from_rotation_y(grip.spin * dt) * grip.offset;
+        if let Some((mut place, support)) =
+            landing(id, *b, desired.rotation, ray, offset, &bodies, &walk.room)
+        {
+            grip.offset = offset;
+            grip.support = support;
+            let hand_height = ray.get_point(1.05).y - offset.y;
+            place.translation.y = (place.translation.y + 0.045).max(hand_height);
+            transform.set_if_neq(place);
+        } else if old_parent.is_some() {
+            *transform = global.compute_transform();
         }
-        let mut target = ray.get_point(1.05) - grip.offset;
-        target.y = target.y.max(walk.room.floor(target.xz()) + 0.02);
-        let towards = desired.translation.lerp(target, 1. - (-17. * dt).exp());
-        if within_reach(desired.translation.xz(), towards.xz(), b.half().x.min(0.19)) {
-            desired.translation = towards;
-        }
-        transform.set_if_neq(desired);
         return;
     }
     if ray.direction.y >= -0.01 || !walk.indoors() {
@@ -389,7 +470,7 @@ fn drag(
         || pos.z + dz > BACK
         || pos.distance(ray.origin) > 3.2
         || b.blocks(desired, walk.position, RADIUS)
-        || !free(id, *b, desired, None, &bodies)
+        || !free(id, *b, desired, &bodies)
     {
         return;
     }
@@ -440,7 +521,62 @@ mod tests {
             table,
             Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
         ));
-        assert!(!chair.fits(pose, table, Transform::IDENTITY));
+        assert!(pose.translation.x > chair.limits(pose, table, Transform::IDENTITY).x);
+    }
+
+    #[test]
+    fn aiming_by_a_rotated_desk_edge_keeps_support() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let base = Transform::from_xyz(0., 0., 2.2).with_rotation(Quat::from_rotation_y(0.43));
+        let table = Body {
+            surface: true,
+            ..object(43., [2.37, 0.806, 1.05])
+        };
+        let support = world.spawn((table, GlobalTransform::from(base))).id();
+        let item = object(1.72, [0.382, 0.252, 0.32]);
+        let rotation = Quat::from_rotation_y(-0.26);
+        let eye = base.transform_point(Vec3::new(0.88, 1.55, 1.28));
+        let room = crate::world::Room::initial();
+        for height in [0.806, 1.17] {
+            let at = base.transform_point(Vec3::new(1.14, height, 0.16));
+            let ray = Ray3d::new(eye, Dir3::new(at - eye).unwrap());
+            let room = room.clone();
+            let (place, parent) = world
+                .run_system_once(move |q: Bodies| {
+                    landing(
+                        Entity::PLACEHOLDER,
+                        item,
+                        rotation,
+                        ray,
+                        Vec3::ZERO,
+                        &q,
+                        &room,
+                    )
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(parent, Some(support));
+            assert!((place.translation.y - 0.806).abs() < 0.001);
+            let center = base.rotation.inverse() * (place.translation - base.translation);
+            assert!(
+                center
+                    .xz()
+                    .abs()
+                    .cmple(item.limits(place, table, base) + Vec2::splat(1e-5))
+                    .all()
+            );
+        }
+    }
+
+    fn wait_for_rest(app: &mut App, item: Entity) {
+        for _ in 0..120 {
+            if app.world().get::<Falling>(item).is_none() {
+                return;
+            }
+            app.update();
+        }
+        panic!("item did not settle");
     }
 
     #[test]
@@ -589,7 +725,7 @@ mod tests {
                 assert!(
                     w.resource::<Walk>()
                         .room
-                        .ball_parts
+                        .desk_parts
                         .iter()
                         .any(|(_, t)| t.translation.distance(monitor) < 0.001)
                 );
@@ -679,6 +815,7 @@ mod tests {
             .resource_mut::<ButtonInput<MouseButton>>()
             .release(MouseButton::Left);
         app.update();
+        wait_for_rest(&mut app, held);
         let w = app.world_mut();
         assert_eq!(pose(w, "table"), table);
         let landed = pose(w, "planter").translation;
@@ -714,6 +851,7 @@ mod tests {
             .resource_mut::<ButtonInput<MouseButton>>()
             .release(MouseButton::Left);
         app.update();
+        wait_for_rest(&mut app, held);
         let w = app.world_mut();
         let placed = pose(w, "planter").translation;
         let base = w
@@ -801,5 +939,115 @@ mod tests {
         assert_eq!(pose(w, "workbench"), desk);
         assert_eq!(pose(w, "planter"), planter);
         assert_eq!(*w.get::<Transform>(entity).unwrap(), ball::home_pose());
+
+        // Reproduce both releases by the desk lamp: once aiming over the
+        // rear edge and once aiming directly at the clamp.
+        w.resource_mut::<Hands>().enabled = true;
+        w.entity_mut(held)
+            .remove::<ChildOf>()
+            .insert(Transform::from_xyz(0.75, 0., 1.26));
+        let floor =
+            Transform::from_xyz(-1.04, 0., -1.08).with_rotation(Quat::from_rotation_y(-0.65));
+        let visitor = Vec2::new(desk.translation.x + 0.88, 1.25);
+        for high in [true, false] {
+            let w = app.world_mut();
+            w.entity_mut(id).remove::<ChildOf>().insert(floor);
+            *w.resource_mut::<Walk>() = Walk {
+                position: visitor,
+                yaw: 0.,
+                pitch: -0.5,
+                hud: false,
+                ..default()
+            };
+            for _ in 0..5 {
+                app.update();
+            }
+            let w = app.world_mut();
+            view(w, floor.transform_point(Vec3::new(0.14, 0.035, 0.07)));
+            w.resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Left);
+            w.run_system_once(drag).unwrap();
+            assert_eq!(
+                w.resource::<Hands>().held.as_ref().map(|g| g.entity),
+                Some(id)
+            );
+            view(
+                w,
+                desk.translation
+                    + if high {
+                        Vec3::new(0.95, 1.19, 0.)
+                    } else {
+                        Vec3::new(1.13, 0.806, 0.105)
+                    },
+            );
+            for _ in 0..6 {
+                app.update();
+            }
+            let w = app.world_mut();
+            let preview = pose(w, "laptop").translation;
+            assert!(preview.y > 0.81, "held at {preview:?}");
+            w.resource_mut::<ButtonInput<MouseButton>>()
+                .release(MouseButton::Left);
+            app.update();
+            let w = app.world_mut();
+            assert_eq!(
+                w.get::<ChildOf>(id)
+                    .map(|p| &w.get::<Object>(p.parent()).unwrap().0[..]),
+                Some("workbench"),
+                "high={high}, preview {preview:?}"
+            );
+            assert!(pose(w, "laptop").translation.distance(preview) < 0.002);
+            wait_for_rest(&mut app, id);
+            let w = app.world_mut();
+            let landed = pose(w, "laptop");
+            assert!(landed.translation.xz().distance(preview.xz()) < 0.001);
+            assert!((landed.translation.y - 0.806).abs() < 0.001);
+            assert_eq!(pose(w, "workbench"), desk);
+            assert!(
+                w.resource::<Walk>()
+                    .room
+                    .desk_parts
+                    .iter()
+                    .all(|&(other, t)| !w.get::<Body>(id).unwrap().overlaps(landed, other, t))
+            );
+            println!(
+                "desk high={high}, held {preview:?}, settled {:?}",
+                landed.translation
+            );
+        }
+        frame(&mut app, visitor, 0.15, -0.41, "laptop-on-desk");
+
+        let w = app.world_mut();
+        let before = pose(w, "laptop").translation;
+        let desk_id = w.get::<ChildOf>(id).unwrap().parent();
+        let delta = -0.09 * Vec3::X;
+        w.get_mut::<Transform>(desk_id).unwrap().translation += delta;
+        app.update();
+        let w = app.world_mut();
+        assert!(pose(w, "laptop").translation.distance(before + delta) < 0.001);
+
+        // A second grab interrupts the descent. No gravity system may
+        // continue writing the transform while the item is held.
+        view(w, before + delta + Vec3::Y * 0.1);
+        w.resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        w.run_system_once(drag).unwrap();
+        assert_eq!(w.resource::<Hands>().held.as_ref().unwrap().entity, id);
+        view(w, Vec3::new(-1.72, 1.34, 0.0));
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        app.update();
+        let w = app.world_mut();
+        assert!(w.get::<Falling>(id).is_some());
+        let falling = pose(w, "laptop").translation;
+        view(w, falling + Vec3::Y * 0.1);
+        w.resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        w.run_system_once(drag).unwrap();
+        assert_eq!(w.resource::<Hands>().held.as_ref().unwrap().entity, id);
+        assert!(w.get::<Falling>(id).is_none());
+        assert!(w.get::<ChildOf>(id).is_none());
     }
 }

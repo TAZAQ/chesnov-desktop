@@ -174,7 +174,12 @@ impl Ball {
         if garden::indoors(p.xz()) {
             self.contact(p, Vec3::NEG_Y, p.y + RADIUS - 3.4, 0.7);
         }
-        for &(body, base) in room.solids.iter().chain(&room.ball_parts) {
+        for &(body, base) in room
+            .solids
+            .iter()
+            .chain(&room.ball_parts)
+            .chain(&room.desk_parts)
+        {
             let half = body.half();
             let local = base.rotation.inverse() * (*p - base.translation) - Vec3::Y * half.y;
             let closest = if body.round {

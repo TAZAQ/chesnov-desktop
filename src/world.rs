@@ -92,6 +92,16 @@ impl Part {
         Transform::from_translation(self.at.into())
             .with_rotation(Quat::from_rotation_y(self.yaw.to_radians()))
     }
+    fn interaction_body(&self) -> Option<Body> {
+        // Only the clamp touches the desk. Keep the full arm for ball impacts.
+        self.body.map(|b| {
+            if self.model == "props/lamp" {
+                Body::fixed([0.064, 0.5, 0.064].map(|v| v * self.scale))
+            } else {
+                b
+            }
+        })
+    }
     fn cloneable(&self) -> bool {
         self.geometry.is_some()
             || self.model.starts_with("furniture/")
@@ -204,6 +214,7 @@ pub struct Room {
     rug: Transform,
     pub solids: Vec<(Body, Transform)>,
     pub ball_parts: Vec<(Body, Transform)>,
+    pub desk_parts: Vec<(Body, Transform)>,
 }
 impl Room {
     fn with_stand() -> Self {
@@ -241,14 +252,20 @@ impl Room {
 
         // Local dimensions taken from the GLBs. These follow the same live
         // pose as their visual child, including a moved or modded desk.
+        let parts = if part.model == "furniture/desk" {
+            &mut self.desk_parts
+        } else {
+            &mut self.ball_parts
+        };
         let mut panel = |size: [f32; 3], offset: Vec3, tilt: f32| {
             let frame = Transform::from_translation(offset * part.scale)
                 .with_rotation(Quat::from_rotation_x(tilt));
-            self.ball_parts
-                .push((Body::fixed(size.map(|v| v * part.scale)), pose * frame));
+            parts.push((Body::fixed(size.map(|v| v * part.scale)), pose * frame));
         };
         match part.model.as_str() {
             "furniture/desk" => {
+                panel([0.52, 0.037, 0.184], Vec3::new(-0.015, 0.812, 0.215), 0.);
+                panel([0.084, 0.044, 0.134], Vec3::new(0.43, 0.812, 0.217), 0.);
                 panel([1.023, 0.481, 0.049], Vec3::new(0.005, 1.0285, -0.234), 0.);
                 panel([0.067, 0.398, 0.042], Vec3::new(0.005, 0.812, -0.299), 0.);
                 panel([0.38, 0.016, 0.25], Vec3::new(0.005, 0.806, -0.275), 0.);
@@ -460,7 +477,7 @@ fn add(commands: &mut Commands, server: &AssetServer, p: &Part) -> Entity {
         p.pose(),
         Visibility::Inherited,
     ));
-    if let Some(body) = p.body {
+    if let Some(body) = p.interaction_body() {
         entity.insert(body);
     }
     if p.id == "sandals" {
@@ -542,7 +559,10 @@ pub(crate) fn reload(
         if !reset && p == prev && !losing_support {
             continue;
         }
-        commands.entity(entity).insert(p.pose());
+        commands
+            .entity(entity)
+            .remove::<crate::handling::Falling>()
+            .insert(p.pose());
         if let Some(parent) = &p.parent {
             commands
                 .entity(entity)
@@ -550,7 +570,7 @@ pub(crate) fn reload(
         } else if support.is_some() {
             commands.entity(entity).remove::<ChildOf>();
         }
-        if let Some(body) = p.body {
+        if let Some(body) = p.interaction_body() {
             commands.entity(entity).insert(body);
         } else if prev.body.is_some() {
             commands.entity(entity).remove::<Body>();
