@@ -26,6 +26,14 @@ fn flags(p: Vec2) -> u8 {
     GRID[3 * (NX * pos.y as usize + pos.x as usize) + 2]
 }
 
+pub fn soft_ground(p: Vec2) -> bool {
+    !(p.x.abs() <= HALF_WIDTH && (DECK..=BACK).contains(&p.y)
+        || west_stair(p)
+        || porch(p)
+        || shelter(p))
+        && flags(p) & 1 == 0
+}
+
 fn soil(p: Vec2) -> f32 {
     let g = cell(p).clamp(Vec2::ZERO, Vec2::new((NX - 2) as f32, (NZ - 2) as f32));
     let start = g.x as usize + NX * g.y as usize;
