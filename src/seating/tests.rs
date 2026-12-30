@@ -243,6 +243,74 @@ fn check_standing() {
 }
 
 #[test]
+#[ignore = "exercise the office chair's fabric LOD at 5120 x 2160"]
+fn check_chair_weave() {
+    use bevy::{camera::visibility::VisibilityRange, gltf::GltfMaterialName};
+
+    let (mut app, handle) = crate::preview::loaded_offscreen();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    let seat = walk(&app)
+        .room
+        .seats
+        .iter()
+        .find(|s| s.kind == Kind::Office)
+        .unwrap()
+        .id;
+    let center = Vec3::new(-0.49, 0., 4.22);
+    *app.world_mut().get_mut::<Transform>(seat).unwrap() = Transform::from_translation(center)
+        .with_rotation(Quat::from_rotation_y(std::f32::consts::PI + 0.56));
+    app.world_mut().resource_mut::<Walk>().wind = false;
+    for (distance, expected) in [(0.63, (2, 0)), (1.43, (2, 1)), (8.95, (0, 1))] {
+        at(
+            &mut app,
+            Vec2::new(center.x, center.z - distance),
+            center + Vec3::Y * 0.65,
+        );
+        let world = app.world_mut();
+        let mut visible = (0, 0);
+        for (mat, vis) in world
+            .query_filtered::<(&GltfMaterialName, &ViewVisibility), With<VisibilityRange>>()
+            .iter(world)
+        {
+            if vis.get() {
+                match mat.0.as_str() {
+                    "Chair warp" | "Chair weft" => visible.0 += 1,
+                    "Chair weave" => visible.1 += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(visible, expected, "camera offset {distance}");
+    }
+
+    // Hold the original distant three-quarter view. Measure temporal
+    // brightness range on a 30 x 48 patch inside the backrest, away from
+    // the frame and badge. Bare threads averaged ~10 levels per pixel.
+    frames(&mut app, 40);
+    let mut bounds = [(255_u8, 0_u8); 30 * 48];
+    for i in 0..10 {
+        if i % 2 == 0 {
+            app.update();
+        }
+        let patch = crate::preview::snapshot(&mut app, &handle)
+            .try_into_dynamic()
+            .unwrap()
+            .crop_imm(2518, 1013, 30, 48)
+            .to_luma8();
+        for ((lo, hi), value) in bounds.iter_mut().zip(patch.as_raw()) {
+            *lo = (*lo).min(*value);
+            *hi = (*hi).max(*value);
+        }
+    }
+    let spread = bounds
+        .iter()
+        .map(|(lo, hi)| f32::from(hi - lo))
+        .sum::<f32>()
+        / bounds.len() as f32;
+    assert!(spread < 5., "backrest shimmer {spread} levels");
+}
+
+#[test]
 fn window_frames_and_terrace_bounds() {
     for r in [0.375, 0.52] {
         assert!(chair_inside(Vec2::new(0., -2.), r));

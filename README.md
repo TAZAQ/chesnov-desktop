@@ -2,7 +2,7 @@
 
 [![Windows x64](https://github.com/TAZAQ/chesnov-desktop/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/TAZAQ/chesnov-desktop/actions/workflows/windows.yml)
 
-Экспериментальная трёхмерная оболочка для Windows 11 на Rust и Bevy. В версии 0.13.2 «Лесная мастерская» ты просыпаешься в коттедже с террасой на лесной поляне. Прототип работает в отдельном окне и оставляет Explorer на месте. Все ресурсы базовой сцены встроены в EXE. Для запуска не нужны установка и подключение к сети.
+Экспериментальная трёхмерная оболочка для Windows 11 на Rust и Bevy. В версии 0.13.3 «Лесная мастерская» ты просыпаешься в коттедже с террасой на лесной поляне. Прототип работает в отдельном окне и оставляет Explorer на месте. Все ресурсы базовой сцены встроены в EXE. Для запуска не нужны установка и подключение к сети.
 
 ## Первая прогулка
 
@@ -94,7 +94,7 @@ Copy-Item -LiteralPath .\assets\world\layout.json -Destination .\my-layout.json
 ### Как повторить замеры
 
 ```powershell
-cargo test --locked --release --target x86_64-pc-windows-msvc --bin chesnov-desktop -- --include-ignored --test-threads=1 --nocapture measure_mod_stack measure_mod_frames check_hands check_live_profile check_contacts check_chairs check_seating lift::tests
+cargo test --locked --release --target x86_64-pc-windows-msvc --bin chesnov-desktop -- --include-ignored --test-threads=1 --nocapture measure_mod_stack measure_mod_frames check_hands check_live_profile check_contacts check_chairs check_seating check_standing check_chair_weave lift::tests
 ```
 
 Первый замер читает манифесты с диска и разрешает зависимости и конфликты. Второй поочерёдно рендерит одинаковый ракурс при 5120 × 2160 для трёх профилей, сохраняет 1800 интервалов в `target/preview/mod-frames.csv` и выводит задержку F5 отдельно. Третий проверяет выбор мышью, перенос и вращение предметов, крепление лампы, точку обзора ноутбука, посадку на стол у лампы и перехват при падении. Четвёртый проверяет запуск с внешним GLB, сохранение сцены при ошибке в планировке и снятие модов. Пятый проверяет столкновения с ноутбуком, раскачивание светильника и размещение вещей на одеяле, скамье и полке.
@@ -108,6 +108,8 @@ cargo test --locked --release --target x86_64-pc-windows-msvc --bin chesnov-desk
 В режиме оболочки сон разрешён, только если текущий процесс владеет [окном системной оболочки Windows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getshellwindow). Тогда после укладывания приложение [запрашивает сон](https://learn.microsoft.com/en-us/dotnet/api/system.windows.forms.application.setsuspendstate?view=windowsdesktop-10.0) без принудительного перехода. Во всех остальных случаях приложение закрывается. Тестовые сборки не вызывают сон. Сама демка не регистрирует оболочку.
 
 ## Устройство сцены
+
+У рабочего кресла два уровня детализации обивки. Вблизи видны отдельные нити. Когда шаг плетения уменьшается с шести до четырёх пикселей, их плавно сменяет изогнутая поверхность с фильтруемой текстурой. Расстояние перехода зависит от высоты кадра, угла обзора и масштаба кресла. Тест `check_chair_weave` проверяет видимость слоёв и мерцание спинки при неподвижной камере.
 
 Модели [дома](assets/world/house), [мебели](assets/world/furniture), [предметов](assets/world/props) и [леса](assets/world/nature) можно открыть в Blender. Сохраняй рядом каталог общих текстур. При ходьбе по саду ближние стволы смещаются быстрее дальних. Из беседки видно фасад, террасу и комнату за стеклом. На опушке маршрут ограничивают поваленные стволы, камни и заросли.
 

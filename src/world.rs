@@ -3,6 +3,7 @@
 mod geometry;
 mod linen;
 mod packs;
+mod weave;
 use crate::{handling::Target, scene, walk::Walk};
 use bevy::{asset::io::embedded::EmbeddedAssetRegistry, prelude::*};
 use serde::Deserialize;
@@ -592,6 +593,7 @@ impl Live {
 }
 
 pub fn install(app: &mut App) {
+    weave::install(app);
     app.add_systems(Startup, spawn)
         .add_systems(PostUpdate, sync_room.after(TransformSystems::Propagate))
         .add_systems(
@@ -626,6 +628,9 @@ fn visual(commands: &mut Commands, server: &AssetServer, root: Entity, p: &Part)
         WorldAssetRoot(server.load(GltfAssetLabel::Scene(0).from_asset(path))),
     ));
     child.observe(crate::silhouette::prepare);
+    if p.model == "furniture/office-chair" {
+        child.observe(weave::prepare);
+    }
     if matches!(
         p.model.as_str(),
         "furniture/office-chair" | "furniture/desk"

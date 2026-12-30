@@ -34,13 +34,22 @@ def accessor(rows, fmt, kind):
 
 def save(name):
     for (node, mat), (v, n, idx) in batches.items():
+        # All fabric layers must share one origin for Bevy's distance fade.
+        center = (0,.82,-.15) if node == "Upholstery" else None
+        if center:
+            v = [add(p,center,-1) for p in v]
         prim = dict(attributes=dict(POSITION=accessor(v,"fff","VEC3"), NORMAL=accessor(n,"fff","VEC3")),
                     indices=accessor(idx,"I","SCALAR"), material=mat)
+        if (node,mat) in texcoords:
+            prim["attributes"]["TEXCOORD_0"] = accessor(texcoords[node,mat],"ff","VEC2")
         label = f"{node} {mat}"
         doc["scenes"][0]["nodes"].append(len(doc["nodes"]))
         doc["nodes"].append(dict(name=label,mesh=len(doc["meshes"])))
+        if center:
+            doc["nodes"][-1]["translation"] = center
         doc["meshes"].append(dict(name=label,primitives=[prim]))
     batches.clear()
+    texcoords.clear()
     doc["buffers"] = [dict(byteLength=len(blob))]
     j = pad(json.dumps(doc,separators=(',',':')).encode(), b' ')
     data = struct.pack("<4sIII4s",b"glTF",2,28+len(j)+len(blob),len(j),b"JSON")
@@ -54,6 +63,7 @@ def material(name,rgb,metal=0,rough=.52):
 
 
 batches = defaultdict(lambda: ([],[],[]))
+texcoords = defaultdict(list)
 node = "Swivel"
 X,Y,Z = (1,0,0),(0,1,0),(0,0,1)
 
@@ -71,7 +81,7 @@ def unit(v):
     return tuple(i/r for i in v)
 
 
-def grid(mat,w,h,sample):
+def grid(mat,w,h,sample,repeat=None):
     v,n,indices = batches[node,mat]
     for j in range(h+1):
         for i in range(w+1):
@@ -79,6 +89,8 @@ def grid(mat,w,h,sample):
             a = len(v)
             v.append(p)
             n.append(normal)
+            if repeat:
+                texcoords[node,mat].append((i/w*repeat[0],j/h*repeat[1]))
             if i and j:
                 indices.extend((k,) for k in (a-w-2,a-w-1,a,a-w-2,a,a-1))
 
@@ -121,18 +133,34 @@ def cushion(mat,center,half,e=.38,tilt=0):
 
 
 def fabric(width, height, point, normal, edge):
+    global node
+    node = "Upholstery"
+    segments = 16
+    def crossing(u, v):
+        # Follow the straight segments between warp vertices. Sampling the
+        # continuous lumbar curve here buries whole rows under the warp.
+        i = min(int(v*segments),segments-1)
+        a = point(u,i/segments)
+        b = point(u,(i+1)/segments)
+        p = add(a,add(b,a,-1),v*segments-i)
+        return add(p,normal,.00065),normal
+
     # Thin ribbons follow the lumbar curve. The holes are open geometry.
     for i in range(width):
-        grid(thread,1,16,lambda u,v:(point((i+.12+.76*u)/width,v),normal))
+        grid(thread,1,segments,lambda u,v:(point((i+.12+.76*u)/width,v),normal))
     for j in range(height):
-        grid(weft,12,1,lambda u,v:(add(point(u,(j+.16+.68*v)/height),normal,.00065),normal))
+        grid(weft,12,1,lambda u,v:crossing(u,(j+.16+.68*v)/height))
+    # One repeat of the filtered tile per warp/weft crossing. Keep the
+    # curved silhouette, including the raised seat edges, at a distance.
+    grid(cloth,12,20,lambda u,v:(point(u,v),normal),(width,height))
+    node = "Swivel"
     for side in [0,1]:
         rail(rim,[point(side,k/20) for k in range(21)],edge)
         rail(rim,[point(k/12,side) for k in range(13)],edge)
 
 
 def chair():
-    global doc, blob, node, rim, thread, weft
+    global doc, blob, node, rim, thread, weft, cloth
     blob = bytearray()
     doc = dict(asset=dict(version="2.0"),scene=0,scenes=[dict(nodes=[])],
                materials=[],nodes=[],meshes=[],accessors=[],bufferViews=[])
@@ -140,8 +168,9 @@ def chair():
     rubber = material("Rubber",(.008,.010,.012),0,.76)
     alloy = material("Satin aluminium",(.43,.48,.52),.80,.24)
     chrome = material("Piston",(.67,.69,.70),.9,.18)
-    thread = material("Warp",(.038,.042,.044),0,.66)
-    weft = material("Weft",(.118,.124,.130),0,.77)
+    thread = material("Chair warp",(.038,.042,.044),0,.66)
+    weft = material("Chair weft",(.118,.124,.130),0,.77)
+    cloth = material("Chair weave",(.118,.124,.130),0,.74)
     node = "Caster base"
     for i in range(5):
         d = (sin(tau*i/5),0,cos(tau*i/5))
