@@ -16,6 +16,8 @@ pub(crate) use ball::Ball;
 pub struct Hands {
     pub enabled: bool,
     pub can_recall: bool,
+    pub book: Option<Entity>,
+    book_yaw: f32,
     held: Option<Grip>,
 }
 
@@ -33,6 +35,13 @@ struct Grip {
 pub(crate) struct Motion(Vec3);
 
 impl Hands {
+    pub(crate) fn put_back(&mut self, id: Entity) {
+        if self.held.as_ref().is_some_and(|g| g.entity == id) {
+            self.held = None;
+        }
+        self.book = None;
+    }
+
     pub(crate) fn busy(&self) -> bool {
         self.held.is_some()
     }
@@ -46,7 +55,13 @@ pub fn install(app: &mut App) {
         .add_systems(Startup, (stand::spawn, ball::spawn))
         .add_systems(
             Update,
-            (toggle, drag, crate::lift::drive, crate::seating::animate)
+            (
+                toggle,
+                drag,
+                crate::library::update,
+                crate::lift::drive,
+                crate::seating::animate,
+            )
                 .chain()
                 .after(crate::input)
                 .before(crate::present),
@@ -392,6 +407,17 @@ struct DragInput<'w, 's> {
     keys: Res<'w, ButtonInput<KeyCode>>,
     buttons: Res<'w, ButtonInput<MouseButton>>,
     time: Res<'w, Time>,
+    books: Query<'w, 's, &'static crate::library::Book>,
+    panel: Query<
+        'w,
+        's,
+        (
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+            &'static InheritedVisibility,
+        ),
+        With<crate::library::Action>,
+    >,
 }
 
 fn drag(
@@ -408,6 +434,8 @@ fn drag(
         keys,
         buttons,
         time,
+        books,
+        panel,
     } = input;
     let (ball_id, physics, bt) = &mut *ball;
     hands.can_recall = walk.rest.is_none()
@@ -422,10 +450,40 @@ fn drag(
         **bt = ball::home_pose();
         hands.can_recall = false;
     }
-    if !hands.enabled
-        || !window.focused
+    let active = window.focused && !keys.any_just_pressed([KeyCode::KeyR, KeyCode::F5]);
+    let looking = buttons.pressed(MouseButton::Right);
+    let cursor = if looking {
+        Some(window.resolution.size() * 0.5)
+    } else {
+        window.cursor_position()
+    };
+    let ray = cursor.and_then(|p| camera.0.viewport_to_world(camera.1, p).ok());
+    let click = buttons.just_pressed(MouseButton::Left);
+    let allow_books =
+        !books.is_empty() && walk.opening.is_none() && walk.rest.is_none() && walk.focus <= 0.;
+    let hit = ray
+        .filter(|_| {
+            active
+                && !hands.busy()
+                && (allow_books || hands.enabled && click)
+                && (looking
+                    || !panel.iter().any(|(node, t, v)| {
+                        v.get()
+                            && window
+                                .physical_cursor_position()
+                                .is_some_and(|p| node.contains_point(*t, p))
+                    }))
+        })
+        .and_then(|r| pick(r, &bodies, *ball_id, bt.translation));
+    hands.book = hands
+        .held
+        .as_ref()
+        .or(hit.as_ref())
+        .map(|g| g.entity)
+        .filter(|&id| books.contains(id));
+    if !active
         || !buttons.pressed(MouseButton::Left)
-        || keys.any_just_pressed([KeyCode::KeyR, KeyCode::F5])
+        || !(hands.enabled || allow_books && hands.book.is_some())
     {
         if let Some(grip) = hands.held.take()
             && let Ok((_, body, _, _)) = bodies.get(grip.entity)
@@ -442,24 +500,32 @@ fn drag(
         }
         return;
     }
-    let cursor = if buttons.pressed(MouseButton::Right) {
-        window.resolution.size() * 0.5
-    } else if let Some(cursor) = window.cursor_position() {
-        cursor
-    } else {
+    let Some(ray) = ray else {
         return;
     };
-    let Ok(ray) = camera.0.viewport_to_world(camera.1, cursor) else {
-        return;
-    };
-    if buttons.just_pressed(MouseButton::Left) {
-        hands.held = pick(ray, &bodies, *ball_id, bt.translation);
-        if let Some(held) = &hands.held
+    if click {
+        hands.held = hit;
+        hands.book_yaw = walk.yaw;
+        if let Some(held) = &mut hands.held
             && !held.ball
         {
             commands.entity(held.entity).remove::<Motion>();
+            if let Ok(book) = books.get(held.entity)
+                && book.shelved
+            {
+                held.offset = Vec3::ZERO;
+                held.support = None;
+                book.take(&mut commands, held.entity, ray, walk.yaw);
+                return;
+            }
         }
     }
+    // Keep the title facing the reader through a turn, preserving manual Q/E rotation.
+    let follow = if hands.book.is_some() {
+        walk.yaw - hands.book_yaw
+    } else {
+        0.
+    };
     let Some(grip) = hands.held.as_mut() else {
         return;
     };
@@ -487,12 +553,13 @@ fn drag(
     let accel = (torque / mass.yaw_inertia()).min(50.);
     grip.spin += (turn * 2.35 - grip.spin).clamp(-accel * dt, accel * dt);
     let mut desired = global.compute_transform();
-    desired.rotate_y(grip.spin * dt);
+    let rotation = grip.spin * dt + follow;
+    desired.rotate_y(rotation);
     if b.mode == Mode::Carry {
         if old_parent.is_some() {
             commands.entity(id).remove::<ChildOf>();
         }
-        let offset = Quat::from_rotation_y(grip.spin * dt) * grip.offset;
+        let offset = Quat::from_rotation_y(rotation) * grip.offset;
         if let Some((mut place, support)) =
             landing(id, *b, desired.rotation, ray, offset, &bodies, &walk.room)
         {
@@ -506,6 +573,7 @@ fn drag(
                 place.translation.y = item.pose.translation.y;
             }
             transform.set_if_neq(place);
+            hands.book_yaw = walk.yaw;
         } else if old_parent.is_some() {
             *transform = global.compute_transform();
         }

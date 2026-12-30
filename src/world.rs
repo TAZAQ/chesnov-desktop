@@ -371,6 +371,9 @@ impl Room {
             }
         }
         match part.model.as_str() {
+            "house/shell" => self
+                .ball_parts
+                .push((crate::library::BOARD, pose * crate::library::SHELF)),
             "furniture/office-chair" | "furniture/armchair" => {
                 if let Some(body) = part.body {
                     self.seats.push(crate::seating::Seat::chair(
@@ -461,6 +464,7 @@ pub(crate) fn sync_room(
     changes: Query<(), (With<Object>, Changed<GlobalTransform>)>,
     mut removed: RemovedComponents<Object>,
     objects: Query<(Entity, &Object, &GlobalTransform)>,
+    books: Query<(&crate::library::Book, &Body)>,
     layout: Res<Layout>,
     mut walk: ResMut<Walk>,
 ) {
@@ -477,7 +481,14 @@ pub(crate) fn sync_room(
     }
     let mut room = Room::with_stand();
     for (entity, id, pose) in &objects {
-        if let Some(part) = layout.0.get(&id.0) {
+        if let Ok((book, body)) = books.get(entity) {
+            let t = pose.compute_transform();
+            if book.shelved {
+                room.ball_parts.push((*body, t));
+            } else {
+                room.targets.push(Target::prop(entity, *body, t, false));
+            }
+        } else if let Some(part) = layout.0.get(&id.0) {
             room.record(entity, part, pose.compute_transform());
         }
     }
@@ -661,6 +672,14 @@ fn add(commands: &mut Commands, server: &AssetServer, p: &Part) -> Entity {
         entity.insert(scene::Sandals(p.pose()));
     }
     let id = entity.id();
+    if p.id == "shell" {
+        commands.spawn((
+            ChildOf(id),
+            crate::library::Shelf,
+            crate::library::BOARD,
+            crate::library::SHELF,
+        ));
+    }
     for (body, local) in p.boards() {
         commands.spawn((ChildOf(id), body, local));
     }
@@ -707,7 +726,7 @@ pub(crate) fn reload(
     (server, ready): (Res<AssetServer>, Option<Res<scene::Bulb>>),
     (time, keys): (Res<Time<Real>>, Res<ButtonInput<KeyCode>>),
     (mut live, mut current): (ResMut<Live>, ResMut<Layout>),
-    objects: Query<(Entity, &Object, &Children, Option<&ChildOf>)>,
+    objects: Query<(Entity, &Object, &Children, Option<&ChildOf>), Without<crate::library::Book>>,
     visuals: Query<(), With<Visual>>,
     boards: Query<(), (With<Body>, Without<Object>)>,
 ) {

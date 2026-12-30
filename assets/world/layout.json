@@ -38,7 +38,6 @@
   {"id":"rack","model":"house/woodpile","at":[0,0,0],"yaw":0},
   {"id":"roof","model":"house/roof","at":[0,0,0],"yaw":0},
   {"id":"rug","model":"furniture/rug","at":[2.82,0,1.25],"yaw":0},
-  {"id":"shelf","model":"furniture/shelf-decor","at":[-4.32,2.073,2.9],"yaw":0},
   {"id":"shell","model":"house/shell","at":[0,0,0],"yaw":0},
   {"id":"forest-ground","model":"nature/ground","at":[0,0,0],"yaw":0},
   {"id":"forest-trees","model":"nature/trees","at":[0,0,0],"yaw":0},

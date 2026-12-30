@@ -4,6 +4,7 @@ mod ambience;
 mod breeze;
 mod garden;
 mod handling;
+mod library;
 mod lift;
 mod pacing;
 mod portal;
@@ -93,6 +94,7 @@ fn setup(app: &mut App) {
     portal::install(app);
     world::install(app);
     handling::install(app);
+    library::install(app);
     lift::panel::install(app);
     app.add_systems(
         PostUpdate,
@@ -195,7 +197,7 @@ fn input(
     if walk.work_blocked && (movement != Vec2::ZERO || !walk.can_work_standing()) {
         walk.work_blocked = false;
     }
-    if keys.just_pressed(KeyCode::KeyF) && !hands.as_ref().is_some_and(|h| h.enabled) {
+    if keys.just_pressed(KeyCode::KeyF) && !hands.as_ref().is_some_and(|h| h.enabled || h.busy()) {
         walk.work_at_desk();
     }
     if walk.rest.is_some() {
@@ -216,7 +218,9 @@ fn input(
         let fast = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
         walk.walk(movement, dt * if fast { 1.8 } else { 1. });
     }
-    if keys.just_pressed(KeyCode::KeyE) && !hands.is_some_and(|h| h.enabled || h.can_recall) {
+    if keys.just_pressed(KeyCode::KeyE)
+        && !hands.is_some_and(|h| h.enabled || h.can_recall || h.busy())
+    {
         if let Some(action) = walk.action() {
             walk.take_seat(action)
         } else {
@@ -232,10 +236,11 @@ fn input(
 struct Hud;
 
 fn setup_view(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
-    let font = std::env::var_os("WINDIR")
+    let font: bevy::text::FontSource = std::env::var_os("WINDIR")
         .and_then(|dir| std::fs::read(std::path::Path::new(&dir).join("Fonts/seguisb.ttf")).ok())
         .map(|bytes| fonts.add(Font::from_bytes(bytes)).into())
         .unwrap_or_default();
+    library::panel(&mut commands, font.clone());
     commands.spawn((
         Hud,
         Node {
@@ -280,9 +285,9 @@ fn setup_view(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
 }
 
 fn present(
-    (walk, controls): (Res<Walk>, Res<lift::Controller>),
+    (walk, controls, library): (Res<Walk>, Res<lift::Controller>, Res<library::Library>),
     mut camera: Single<(&mut Transform, &mut Camera, &mut Projection), With<Camera3d>>,
-    mut hint: Single<&mut Text>,
+    mut hint: Single<&mut Text, Without<library::Caption>>,
     mut hud: Single<&mut Visibility, With<Hud>>,
     bulb: Option<Res<scene::Bulb>>,
     forest: Option<Res<scene::ForestReady>>,
@@ -318,6 +323,8 @@ fn present(
         && time.elapsed() < profile.until
     {
         profile.message.as_str()
+    } else if let Some(label) = library.hint() {
+        label
     } else if hands.holding_ball() {
         "Баскетбол    ·    G   Бросить    ·    Отпусти ЛКМ, чтобы уронить мяч"
     } else if hands.can_recall {

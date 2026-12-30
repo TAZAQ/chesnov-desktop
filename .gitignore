@@ -1,6 +1,8 @@
 /target/
 /dist/
 /.local/
+library.json
+library.json.tmp
 .env
 .env.*
 *.dmp

@@ -232,7 +232,8 @@ export function exportWorld(source, out, only) {
     part('rack','house/woodpile',[181,182,183]);
     part('roof','house/roof',[172,173]);
     part('rug','furniture/rug',[143,144],[2.82,0,1.25]);
-    part('shelf','furniture/shelf-decor',[114,122,124],[-4.32,2.073,2.9]);
+    // The board stays in the shell. Its contents come from the local library.
+    consume([114,122,124]);
     part('shell','house/shell',[...roots]);
     const forest = read('forest');
     const patches = {};

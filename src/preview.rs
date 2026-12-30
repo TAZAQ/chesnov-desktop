@@ -2020,7 +2020,7 @@ fn measure_mod_frames() {
         }
         let w = app.world_mut();
         let mut query = w.query::<(&world::Object, &GlobalTransform)>();
-        assert_eq!(query.iter(w).count(), if index == 2 { 52 } else { 49 });
+        assert_eq!(query.iter(w).count(), if index == 2 { 51 } else { 48 });
         let phone = query.iter(w).find(|(k, _)| k.0 == "phone").unwrap().1;
         let expected = if index == 2 { 108.0 } else { 73.91156_f32 };
         assert!(
