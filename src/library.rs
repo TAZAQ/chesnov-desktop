@@ -1,6 +1,7 @@
 //! A book owns one permanent slot. Only its pose and collision shape change
 //! when it moves between that slot and the normal prop simulation.
 mod binding;
+mod pages;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -32,6 +33,7 @@ const WIDTH: f32 = 0.168;
 pub(crate) struct Book {
     slot: usize,
     pub shelved: bool,
+    back: bool,
 }
 
 impl Book {
@@ -52,6 +54,7 @@ impl Book {
         let book = Self {
             slot,
             shelved: true,
+            back: false,
         };
         let z = ((CAPACITY - 1) as f32 * 0.5 - slot as f32) * PITCH;
         // Put the spine flush with the front edge so it's reachable from below.
@@ -133,6 +136,7 @@ pub(crate) struct Library {
     picker: Option<JoinHandle<Choice>>,
     notice: Option<(String, Duration)>,
     hint: String,
+    near_shelf: bool,
 }
 
 impl Library {
@@ -188,7 +192,7 @@ impl Library {
     }
 
     pub fn hint(&self) -> Option<&str> {
-        (!self.hint.is_empty()).then_some(&self.hint)
+        (self.near_shelf || !self.hint.is_empty()).then_some(&self.hint)
     }
 }
 
@@ -217,6 +221,7 @@ fn populate(
     books: Query<&Book>,
     mut art: binding::Art,
 ) {
+    art.finish();
     if books.iter().len() == library.files.len() {
         return;
     }
@@ -233,7 +238,7 @@ fn populate(
                 Visibility::Inherited,
             ))
             .id();
-        art.bind(&mut commands, id, slot, title, format);
+        art.bind(&mut commands, id, slot, path, title, format);
     }
 }
 
@@ -242,40 +247,75 @@ pub(crate) enum Action {
     Add,
     Return,
 }
+
 #[derive(Component)]
-pub(super) enum Caption {
-    Count,
-    Button,
-}
+pub(super) struct Caption;
+
 #[derive(Component)]
 pub(crate) struct Panel;
 
+const BUTTON_WIDTH: f32 = 172.;
+const RETURN_WIDTH: f32 = 150.;
+const SPACE: f32 = 9.;
+const BUTTON_HEIGHT: f32 = 40.;
+
 pub(super) fn panel(commands: &mut Commands, font: bevy::text::FontSource) {
-    let label = |text: &str, caption, color| {
+    let label = |text: &str, size| {
         (
-            caption,
+            Caption,
             Text::new(text),
-            TextColor(color),
+            TextColor(Color::srgb(1., 0.985, 0.94)),
             TextFont {
                 font: font.clone(),
-                font_size: FontSize::Px(16.),
+                font_size: FontSize::Px(size),
                 ..default()
+            },
+            TextShadow {
+                offset: Vec2::new(0., 1.),
+                color: Color::srgba(0., 0., 0., 0.75),
             },
         )
     };
-    let ink = Color::srgb(0.08, 0.19, 0.16);
-    let button = |action, text, color| {
+    let sheen = |top, middle, bottom| {
+        LinearGradient::to_bottom(
+            [top, middle, bottom]
+                .map(|a| Color::srgba(1., 1., 1., a).into())
+                .to_vec(),
+        )
+        .into()
+    };
+    let bubble = |action, key, text, width| {
         (
             action,
             Node {
-                justify_content: JustifyContent::Center,
+                width: px(width),
+                height: px(BUTTON_HEIGHT),
+                column_gap: px(9),
                 align_items: AlignItems::Center,
-                border_radius: BorderRadius::all(px(8)),
-                height: px(42),
+                justify_content: JustifyContent::Center,
+                border: UiRect::all(px(1.)),
+                border_radius: BorderRadius::MAX,
                 ..default()
             },
             BackgroundColor::default(),
-            children![label(text, Caption::Button, color)],
+            BackgroundGradient(vec![sheen(0.16, 0.018, 0.046)]),
+            BorderGradient(vec![sheen(0.53, 0.15, 0.31)]),
+            BoxShadow::new(Color::srgba(0., 0., 0., 0.22), px(0), px(3), px(0), px(9)),
+            children![
+                (
+                    Node {
+                        width: px(23),
+                        height: px(23),
+                        border_radius: BorderRadius::MAX,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(1., 1., 1., 0.16)),
+                    children![label(key, 13.)]
+                ),
+                label(text, 15.)
+            ],
         )
     };
     commands.spawn((
@@ -283,22 +323,73 @@ pub(super) fn panel(commands: &mut Commands, font: bevy::text::FontSource) {
         Visibility::Hidden,
         Node {
             position_type: PositionType::Absolute,
-            right: px(26),
-            top: px(26),
-            flex_direction: FlexDirection::Column,
-            row_gap: px(10),
-            padding: UiRect::all(px(14)),
-            width: px(258),
-            border_radius: BorderRadius::all(px(14)),
+            column_gap: px(SPACE),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.98, 0.97, 0.93, 0.96)),
         children![
-            label("", Caption::Count, ink),
-            button(Action::Add, "L     Добавить книгу", Color::WHITE),
-            button(Action::Return, "H     Вернуть все на полку", ink),
+            bubble(Action::Add, "L", "Добавить книгу", BUTTON_WIDTH),
+            bubble(Action::Return, "H", "Вернуть все", RETURN_WIDTH)
         ],
     ));
+}
+
+// Clip the lower edge in homogeneous coordinates before perspective division.
+// The anchor moves continuously even if a shelf end passes behind the camera.
+fn visible_edge(mut a: Vec4, mut b: Vec4) -> Option<[Vec2; 2]> {
+    for plane in [
+        Vec4::W + Vec4::X,
+        Vec4::W - Vec4::X,
+        Vec4::W + Vec4::Y,
+        Vec4::W - Vec4::Y,
+        Vec4::Z,
+        Vec4::W - Vec4::Z,
+    ] {
+        let (u, v) = (a.dot(plane), b.dot(plane));
+        if u < 0. && v < 0. {
+            return None;
+        }
+        if u < 0. {
+            a = a.lerp(b, u / (u - v));
+        } else if v < 0. {
+            b = b.lerp(a, v / (v - u));
+        }
+    }
+    if a.w <= 0. || b.w <= 0. {
+        return None;
+    }
+    Some([a, b].map(|p| Vec2::new(1. + p.x / p.w, 1. - p.y / p.w) * 0.5))
+}
+
+// Anchor the buttons below the visible part of the board, including when
+// the player is standing close enough that one end is outside the viewport.
+fn anchor(
+    camera: &Camera,
+    view: Transform,
+    board: &GlobalTransform,
+    scale: f32,
+    away: bool,
+) -> Option<Vec2> {
+    let size = camera.logical_viewport_size()? / scale;
+    let width = BUTTON_WIDTH + if away { SPACE + RETURN_WIDTH } else { 0. };
+    if size.x < width + 16. {
+        return None;
+    }
+    let clip = camera.clip_from_view() * view.to_matrix().inverse();
+    let end = |sign: f32| {
+        // From below, the back edge sits below the recessed strip light.
+        let local = Vec3::new(-BOARD.half().x, 0., BOARD.half().z * sign);
+        clip * board.transform_point(local).extend(1.)
+    };
+    let [a, b] = visible_edge(end(-1.), end(1.))?.map(|p| p * size);
+    let x = ((a.x + b.x - width) * 0.5).clamp(8., size.x - width - 8.);
+    let under = |x: f32| {
+        if (b.x - a.x).abs() < 1. {
+            return a.y.max(b.y);
+        }
+        a.lerp(b, ((x - a.x) / (b.x - a.x)).clamp(0., 1.)).y
+    };
+    let y = under(x).max(under(x + width)) + 17.;
+    (y + BUTTON_HEIGHT + 8. <= size.y).then_some(Vec2::new(x, y))
 }
 
 fn nearby(walk: &Walk, board: Vec3) -> bool {
@@ -318,10 +409,14 @@ fn nearby(walk: &Walk, board: Vec3) -> bool {
                 > 0.42)
 }
 
+type BubbleAnchor<'w, 's> =
+    Single<'w, 's, (&'static mut Visibility, &'static mut Node), (With<Panel>, Without<Action>)>;
+
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Controls<'w, 's> {
-    panel: Single<'w, 's, &'static mut Visibility, With<Panel>>,
-    captions: Query<'w, 's, (&'static Caption, &'static mut Text)>,
+    panel: BubbleAnchor<'w, 's>,
+    camera: Single<'w, 's, &'static Camera, With<Camera3d>>,
+    scale: Res<'w, UiScale>,
     buttons: Query<
         'w,
         's,
@@ -352,22 +447,24 @@ pub(crate) fn update(
     let (board, pose) = *shelf;
     let near = nearby(&walk, pose.translation());
     let away = books.iter().any(|(_, b)| !b.shelved);
-    let visible = near && walk.hud && !hands.busy();
-    ui.panel.set_if_neq(if visible {
+    let at = if near && walk.hud && !hands.busy() {
+        anchor(&ui.camera, walk.camera(), pose, ui.scale.0, away)
+    } else {
+        None
+    };
+    lib.near_shelf = at.is_some();
+    let (visibility, panel) = &mut *ui.panel;
+    let mut add = keys.just_pressed(KeyCode::KeyL);
+    let mut recall = keys.just_pressed(KeyCode::KeyH);
+    visibility.set_if_neq(if at.is_some() {
         Visibility::Inherited
     } else {
         Visibility::Hidden
     });
-    let mut add = keys.just_pressed(KeyCode::KeyL);
-    let mut recall = keys.just_pressed(KeyCode::KeyH);
-    if visible {
-        for (caption, mut text) in &mut ui.captions {
-            if matches!(caption, Caption::Count) {
-                let title = format!("Библиотека     ·     {} / {CAPACITY}", lib.files.len());
-                if text.0 != title {
-                    text.0 = title;
-                }
-            }
+    if let Some(at) = at {
+        if panel.left != px(at.x) || panel.top != px(at.y) {
+            panel.left = px(at.x);
+            panel.top = px(at.y);
         }
         for (action, rect, transform, mut node, mut color) in &mut ui.buttons {
             let hovered = !mouse.pressed(MouseButton::Right)
@@ -375,33 +472,24 @@ pub(crate) fn update(
                     .physical_cursor_position()
                     .is_some_and(|p| rect.contains_point(*transform, p));
             let pressed = hovered && mouse.just_pressed(MouseButton::Left);
-            let (display, fill) = match action {
+            let display = match action {
                 Action::Add => {
                     add |= pressed;
-                    (
-                        Display::Flex,
-                        if hovered {
-                            Color::srgb(0.12, 0.41, 0.34)
-                        } else {
-                            Color::srgb(0.07, 0.29, 0.24)
-                        },
-                    )
+                    Display::Flex
                 }
                 Action::Return => {
                     recall |= away && pressed;
-                    (
-                        if away { Display::Flex } else { Display::None },
-                        if hovered {
-                            Color::srgb(0.76, 0.85, 0.8)
-                        } else {
-                            Color::srgb(0.87, 0.91, 0.87)
-                        },
-                    )
+                    if away { Display::Flex } else { Display::None }
                 }
             };
             if node.display != display {
                 node.display = display;
             }
+            let fill = if hovered {
+                Color::srgba(0.09, 0.26, 0.24, 0.72)
+            } else {
+                Color::srgba(0.04, 0.065, 0.08, 0.42)
+            };
             color.set_if_neq(BackgroundColor(fill));
         }
     }
@@ -436,6 +524,18 @@ pub(crate) fn update(
 
     let selected = hands.book.and_then(|id| books.get(id).ok());
     if window.focused
+        && keys.just_pressed(KeyCode::KeyV)
+        && !recall
+        && hands.busy()
+        && let Some((id, book)) = selected
+        && !book.shelved
+    {
+        commands.entity(id).insert(Book {
+            back: !book.back,
+            ..*book
+        });
+    }
+    if window.focused
         && recall
         && lib.picker.is_none()
         && (selected.is_some() || near && !hands.busy())
@@ -457,7 +557,7 @@ pub(crate) fn update(
     } else if let Some((_, book)) = selected.filter(|_| !recall) {
         let (title, format) = details(&lib.files[book.slot]).unwrap();
         let action = if hands.busy() {
-            "Отпусти ЛКМ, чтобы положить    ·    Q / E   Повернуть"
+            "Отпусти ЛКМ, чтобы положить    ·    V   Перевернуть    ·    Q / E   Повернуть"
         } else {
             "Удерживай ЛКМ, чтобы взять"
         };
@@ -474,9 +574,6 @@ pub(crate) fn update(
         && now < *until
     {
         msg.clone()
-    } else if visible {
-        if lib.files.is_empty() { "PDF    ·    EPUB    ·    FB2    ·    MOBI    ·    AZW3    ·    DJVU    ·    RTF    ·    TXT" }
-        else { "Наведись на корешок и удерживай ЛКМ, чтобы взять книгу" }.into()
     } else {
         String::new()
     };

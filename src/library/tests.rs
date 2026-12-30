@@ -59,6 +59,80 @@ fn every_spine_fits_the_board() {
     }
 }
 
+#[test]
+fn shelf_anchor_clips_smoothly_at_the_viewport_edge() {
+    let middle = Vec4::new(0., 0., 0.5, 1.);
+    let outside = Vec4::new(2., 0., 0.5, 1.);
+    assert_eq!(
+        visible_edge(middle, outside),
+        Some([Vec2::splat(0.5), Vec2::new(1., 0.5)])
+    );
+    assert_eq!(visible_edge(outside, outside), None);
+    assert_eq!(visible_edge(-middle, -middle), None);
+}
+
+fn specimen() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("data")
+        .join("North Woods.pdf")
+}
+
+#[cfg(windows)]
+#[test]
+fn pdf_prints_both_ends_and_tints_the_spine() {
+    use pages::Page::Picture;
+    let (Some(Picture(front)), Some(Picture(back))) = pages::load(&specimen()).unwrap() else {
+        panic!("no PDF images");
+    };
+    let [r, g, b] = front.get_pixel(55, 55).0;
+    assert!(g > r && b > r);
+    let [r, g, b] = back.get_pixel(55, 55).0;
+    assert!(r > g && r > b);
+    let [r, g, b] = binding::cloth(&Picture(front));
+    assert!(g > r && b > r);
+}
+
+#[test]
+fn ebook_uses_the_embedded_cover_and_last_section() {
+    use base64::prelude::*;
+    use pages::Page::{Picture, Text};
+    use std::io::{Cursor, Write};
+    let mut png = Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(2, 2, image::Rgb([41, 39, 155]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = png.into_inner();
+    let path = std::env::temp_dir().join(format!("chesnov-book-{}.epub", std::process::id()));
+    let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    for (name,data) in [
+        ("META-INF/container.xml",br#"<container><rootfile full-path="Book/main.opf"/></container>"#.as_slice()),
+        ("Book/main.opf",br#"<package><manifest><item id="c" properties="cover-image" href="img/blue.png"/><item id="z" href="pages/end.xhtml"/></manifest><spine><itemref idref="z"/></spine></package>"#),
+        ("Book/img/blue.png",bytes.as_slice()),
+        ("Book/pages/end.xhtml",b"<html><body><p>The end</p><script>hidden</script></body></html>"),
+    ] {
+        zip.start_file(name,zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(data).unwrap();
+    }
+    drop(zip.finish().unwrap());
+    let check = |p: &Path| {
+        let (Some(Picture(front)), Some(Text(last))) = pages::load(p).unwrap() else {
+            panic!("missing cover or passage");
+        };
+        assert_eq!(front.get_pixel(0, 0).0, [41, 39, 155]);
+        assert_eq!(last, "The end");
+        fs::remove_file(p).unwrap();
+    };
+    check(&path);
+    let path = path.with_extension("fb2");
+    let source = format!(
+        r##"<FictionBook xmlns:x="http://www.w3.org/1999/xlink"><coverpage><image x:href="#c"/></coverpage><body><p>The end</p></body><binary id="c">{}</binary></FictionBook>"##,
+        BASE64_STANDARD.encode(bytes)
+    );
+    fs::write(&path, source).unwrap();
+    check(&path);
+}
+
 fn aim(app: &mut App, at: Vec2, point: Vec3) {
     let mut w = app.world_mut().resource_mut::<Walk>();
     w.position = at;
@@ -126,9 +200,13 @@ fn borrow_and_return() {
     ]
     .map(PathBuf::from)
     .to_vec();
+    w.resource_mut::<Library>().files[2] = specimen();
     w.get_mut::<Window>(win)
         .unwrap()
         .set_cursor_position(Some(Vec2::new(2560., 1080.)));
+    for _ in 0..15 {
+        app.update();
+    }
     shot(&mut app, &handle, "shelf");
     let w = app.world_mut();
     let (id, _, home) = w
@@ -170,6 +248,30 @@ fn borrow_and_return() {
         w.resource::<Walk>().room.desk.unwrap().id
     );
     assert_eq!(w.resource::<Hands>().book, Some(id));
+    assert_eq!(
+        *w.query_filtered::<&Visibility, With<Panel>>()
+            .single(w)
+            .unwrap(),
+        Visibility::Hidden
+    );
+    w.resource_mut::<Walk>().eye = 1.13;
+    aim(&mut app, Vec2::new(-1.87, 0.51), desk + Vec3::Y * 0.04);
+    shot(&mut app, &handle, "front");
+    mouse(&mut app, win, ButtonState::Pressed);
+    let w = app.world_mut();
+    assert!(w.resource::<Hands>().busy());
+    w.resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyV);
+    w.run_system_once(update).unwrap();
+    w.resource_mut::<ButtonInput<KeyCode>>()
+        .release(KeyCode::KeyV);
+    assert!(w.get::<Book>(id).unwrap().back);
+    for _ in 0..11 {
+        app.update();
+    }
+    mouse(&mut app, win, ButtonState::Released);
+    shot(&mut app, &handle, "back");
+    let w = app.world_mut();
     w.resource_mut::<ButtonInput<KeyCode>>()
         .press(KeyCode::KeyH);
     w.run_system_once(update).unwrap();
@@ -179,6 +281,9 @@ fn borrow_and_return() {
     let w = app.world_mut();
     assert!(w.get::<Book>(id).unwrap().shelved);
     assert!(w.get::<Motion>(id).is_none());
+    assert!(!w.get::<Book>(id).unwrap().back);
+    w.resource_mut::<Walk>().eye = crate::walk::EYE;
+    w.resource_mut::<Walk>().light = crate::walk::Light::Dusk;
     assert_eq!(w.get::<GlobalTransform>(id).unwrap().translation(), home);
     assert_eq!(w.query::<&Book>().iter(w).count(), 5);
 
@@ -193,6 +298,7 @@ fn borrow_and_return() {
     for _ in 0..5 {
         app.update();
     }
+    shot(&mut app, &handle, "dusk");
     let w = app.world_mut();
     assert!(!w.get::<Book>(id).unwrap().shelved);
     let center = w

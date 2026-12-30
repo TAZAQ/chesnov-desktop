@@ -1,37 +1,67 @@
 //! A cloth case around a recessed paper block. One printed atlas per file,
-//! shared between the front board and the spine, in either orientation.
-use super::{Book, HEIGHT, THICK, WIDTH};
+//! for both boards, the spine and the exposed cloth edges.
+use super::{
+    Book, HEIGHT, THICK, WIDTH,
+    pages::{self, Page, Pages},
+};
 use bevy::{
     image::{ImageSampler, ImageSamplerDescriptor},
     mesh::VertexAttributeValues,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
+use std::path::{Path, PathBuf};
 use swash::{
     FontRef,
     scale::{Render, ScaleContext, Source},
 };
 
-#[derive(Component)]
-pub(super) struct Cover;
+#[derive(Component, Default)]
+pub(super) struct Cover(f32);
 
 pub(super) fn orient(
-    books: Query<(&Book, &Children), Changed<Book>>,
-    mut bindings: Query<&mut Transform, With<Cover>>,
+    books: Query<(&Book, &Children)>,
+    mut bindings: Query<(&mut Transform, &mut Cover)>,
+    time: Res<Time>,
 ) {
+    let flat = Quat::from_mat3(&Mat3::from_cols(Vec3::Y, Vec3::NEG_Z, Vec3::NEG_X));
+    let step = time.delta_secs() * 3.8;
     for (book, children) in &books {
         for child in children.iter() {
-            if let Ok(mut t) = bindings.get_mut(child) {
-                *t = if book.shelved {
+            if let Ok((mut t, mut flip)) = bindings.get_mut(child) {
+                let pose = if book.shelved {
+                    flip.0 = 0.;
                     Transform::from_xyz(0., HEIGHT * 0.5, 0.)
                 } else {
-                    Transform::from_xyz(0., THICK * 0.5, 0.).with_rotation(Quat::from_mat3(
-                        &Mat3::from_cols(Vec3::Y, Vec3::NEG_Z, Vec3::NEG_X),
-                    ))
+                    let target = if book.back { 1. } else { 0. };
+                    flip.0 += (target - flip.0).clamp(-step, step);
+                    let angle = std::f32::consts::PI * flip.0 * flip.0 * (3. - 2. * flip.0);
+                    let y = (THICK * angle.cos().abs() + WIDTH * angle.sin().abs()) * 0.5;
+                    Transform::from_xyz(0., y, 0.)
+                        .with_rotation(Quat::from_rotation_z(angle) * flat)
                 };
+                t.set_if_neq(pose);
             }
         }
     }
+}
+
+fn font() -> Option<FontRef<'static>> {
+    static BYTES: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+        std::env::var_os("WINDIR")
+            .and_then(|dir| std::fs::read(Path::new(&dir).join("Fonts/georgiab.ttf")).ok())
+            .unwrap_or_default()
+    });
+    FontRef::from_index(&BYTES, 0)
+}
+
+type PrintJob = std::thread::JoinHandle<Option<(Handle<Image>, Image)>>;
+
+// Keep just one decoder active, even when reopening a full shelf.
+#[derive(Default)]
+struct Jobs {
+    waiting: std::collections::VecDeque<(usize, PathBuf, Handle<Image>)>,
+    running: Option<PrintJob>,
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -39,35 +69,61 @@ pub(super) struct Art<'w, 's> {
     meshes: ResMut<'w, Assets<Mesh>>,
     materials: ResMut<'w, Assets<StandardMaterial>>,
     images: ResMut<'w, Assets<Image>>,
-    font: Local<'s, Option<Vec<u8>>>,
+    jobs: Local<'s, Jobs>,
 }
 
 impl Art<'_, '_> {
+    pub fn finish(&mut self) {
+        if self
+            .jobs
+            .running
+            .as_ref()
+            .is_some_and(|job| !job.is_finished())
+        {
+            return;
+        }
+        if let Some(job) = self.jobs.running.take()
+            && let Ok(Some((handle, cover))) = job.join()
+            && let Some(mut old) = self.images.get_mut(&handle)
+        {
+            *old = cover;
+        }
+        if let Some((slot, path, handle)) = self.jobs.waiting.pop_front() {
+            self.jobs.running = Some(std::thread::spawn(move || {
+                let pages = pages::load(&path)?;
+                if matches!(pages, (None, None)) {
+                    return None;
+                }
+                let (title, ext) = super::details(&path)?;
+                Some((handle, jacket(slot, title, ext, pages)))
+            }));
+        }
+    }
+
     pub fn bind(
         &mut self,
         commands: &mut Commands,
         book: Entity,
         slot: usize,
+        path: &Path,
         title: &str,
         format: &str,
     ) {
-        let bytes = self.font.get_or_insert_with(|| {
-            std::env::var_os("WINDIR")
-                .and_then(|dir| {
-                    std::fs::read(std::path::Path::new(&dir).join("Fonts/georgiab.ttf")).ok()
-                })
-                .unwrap_or_default()
-        });
-        let image = jacket(slot, title, format, FontRef::from_index(bytes, 0));
+        let image = self.images.add(jacket(slot, title, format, (None, None)));
+        if path.is_absolute() {
+            self.jobs
+                .waiting
+                .push_back((slot, path.into(), image.clone()));
+        }
         let ink = self.materials.add(StandardMaterial {
-            base_color_texture: Some(self.images.add(image)),
+            base_color_texture: Some(image),
             perceptual_roughness: 0.62,
             ..default()
         });
         let paper = self.materials.add(Color::srgb(0.94, 0.86, 0.69));
         let pivot = commands
             .spawn((
-                Cover,
+                Cover::default(),
                 ChildOf(book),
                 Transform::IDENTITY,
                 Visibility::Inherited,
@@ -83,13 +139,16 @@ impl Art<'_, '_> {
                 && let Some(VertexAttributeValues::Float32x2(uv)) =
                     mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
             {
-                uv.fill([0.245, 0.008]);
-                // Bevy cuboid faces +Z (spine) and +X (front cover).
-                if start == 0 {
-                    uv[0..4].copy_from_slice(&[[0., 1.], [0.21875, 1.], [0.21875, 0.], [0., 0.]]);
-                } else if start == 8 {
-                    uv[8..12].copy_from_slice(&[[1., 1.], [1., 0.], [0.21875, 0.], [0.21875, 1.]]);
-                }
+                uv.fill([0.94, 0.5]);
+                // +Z spine, +X front, -X back. Leave the other edges as cloth.
+                let a = 112. / 1024.;
+                let b = 912. / 1024.;
+                let coords = match start {
+                    0 => [[0., 1.], [a, 1.], [a, 0.], [0., 0.]],
+                    8 => [[0.5, 1.], [0.5, 0.], [a, 0.], [a, 1.]],
+                    _ => [[b, 1.], [b, 0.], [0.5, 0.], [0.5, 1.]],
+                };
+                uv[start..start + 4].copy_from_slice(&coords);
             }
             commands.spawn((
                 ChildOf(pivot),
@@ -110,7 +169,7 @@ impl Art<'_, '_> {
                 [0.003, HEIGHT, WIDTH - 0.004],
                 side * (THICK - 0.003) * 0.5,
                 -0.002,
-                Some(if side > 0. { 8 } else { 4 }),
+                Some(if side > 0. { 8 } else { 12 }),
                 ink.clone(),
             );
         }
@@ -138,8 +197,106 @@ const LINEN: [[u8; 3]; 8] = [
     [37, 84, 116],
 ];
 
-fn jacket(slot: usize, title: &str, ext: &str, font: Option<FontRef<'_>>) -> Image {
-    let base = LINEN[slot % LINEN.len()];
+pub(super) fn cloth(page: &Page) -> [u8; 3] {
+    let Page::Picture(pic) = page else {
+        return [63, 73, 79];
+    };
+    // Ignore white paper. Pick the most common colour family, keeping the
+    // shade dark enough to read the cream lettering on the spine.
+    let mut bins = [[0u32; 4]; 512];
+    for p in pic.pixels().step_by((pic.len() / 3 / 16384).max(1)) {
+        let [r, g, b] = p.0.map(u32::from);
+        if r.min(g).min(b) > 212 {
+            continue;
+        }
+        let i = ((r >> 5) * 64 + (g >> 5) * 8 + (b >> 5)) as usize;
+        let bin = &mut bins[i];
+        bin[0] += 1;
+        bin[1] += r;
+        bin[2] += g;
+        bin[3] += b;
+    }
+    let [n, r, g, b] = bins.into_iter().max_by_key(|bin| bin[0]).unwrap();
+    if n == 0 {
+        return [74, 79, 80];
+    }
+    let scale = (r.max(g).max(b) / n).max(147);
+    [r, g, b].map(|v| (v / n * 147 / scale).max(16) as u8)
+}
+
+fn typeset(text: &str, last: bool) -> image::RgbImage {
+    let mut paper = [255, 247, 226, 255].repeat(N * N);
+    let mut lines = vec![String::new()];
+    for word in text.split_whitespace() {
+        let line = lines.last_mut().unwrap();
+        if line.chars().count() + word.chars().count() > 32 && !line.is_empty() {
+            lines.push(word.to_owned());
+        } else {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+    }
+    let start = if last {
+        lines.len().saturating_sub(16)
+    } else {
+        0
+    };
+    if let Some(font) = font() {
+        for (i, s) in lines.iter().skip(start).take(16).enumerate() {
+            print(
+                &mut paper,
+                font,
+                s,
+                (256, 57 + 26 * i as i32),
+                18.,
+                false,
+                [48, 41, 33],
+            );
+        }
+    }
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(N as u32, N as u32, paper).unwrap())
+        .into_rgb8()
+}
+
+fn face(atlas: &mut [u8], page: Page, x0: usize, base: [u8; 3]) {
+    let (page, ratio) = match page {
+        Page::Picture(pic) => {
+            let ratio = pic.width() as f32 / pic.height() as f32 * HEIGHT / WIDTH;
+            (pic, ratio)
+        }
+        Page::Text(t) => (typeset(&t, x0 == N), 1.),
+    };
+    let w = (394. * ratio.min(1.)).round().max(1.) as usize;
+    let h = (506. / ratio.max(1.)).round().max(1.) as usize;
+    let picture = image::imageops::resize(
+        &page,
+        w as u32,
+        h as u32,
+        image::imageops::FilterType::Triangle,
+    );
+    let left = (400 - w) / 2;
+    let top = (N - h) / 2;
+    for y in 0..N {
+        for x in 0..400 {
+            let at = (y * 2 * N + x0 + x) * 4;
+            let ink = if (left..left + w).contains(&x) && (top..top + h).contains(&y) {
+                picture.get_pixel((x - left) as u32, (y - top) as u32).0
+            } else {
+                base
+            };
+            atlas[at..at + 3].copy_from_slice(&ink);
+        }
+    }
+}
+
+fn jacket(slot: usize, title: &str, ext: &str, (front, back): Pages) -> Image {
+    let font = font();
+    let base = front
+        .as_ref()
+        .map(cloth)
+        .unwrap_or(LINEN[slot % LINEN.len()]);
     let mut px = vec![255u8; N * N * 4];
     for y in 0..N as i32 {
         for x in 0..N as i32 {
@@ -181,14 +338,23 @@ fn jacket(slot: usize, title: &str, ext: &str, font: Option<FontRef<'_>>) -> Ima
             (56, 57),
             32.,
             false,
+            CREAM,
         );
-        print(&mut px, font, &ext.to_uppercase(), (56, 451), 19., false);
+        print(
+            &mut px,
+            font,
+            &ext.to_uppercase(),
+            (56, 451),
+            19.,
+            false,
+            CREAM,
+        );
         let short = if title.chars().count() > 26 {
             format!("{}…", title.chars().take(25).collect::<String>())
         } else {
             title.to_owned()
         };
-        print(&mut px, font, &short, (56, 256), 36., true);
+        print(&mut px, font, &short, (56, 256), 36., true, CREAM);
         let words: Vec<_> = short.split_whitespace().collect();
         let mut lines = Vec::new();
         let mut line = String::new();
@@ -213,6 +379,7 @@ fn jacket(slot: usize, title: &str, ext: &str, font: Option<FontRef<'_>>) -> Ima
                 (312, 138 + 46 * i as i32 - 23 * (lines.len() as i32 - 1)),
                 44.,
                 false,
+                CREAM,
             );
         }
         print(
@@ -222,34 +389,48 @@ fn jacket(slot: usize, title: &str, ext: &str, font: Option<FontRef<'_>>) -> Ima
             (312, 438),
             21.,
             false,
+            CREAM,
         );
+    }
+    let mut atlas = Vec::with_capacity(N * N * 8);
+    let swatch = [base[0], base[1], base[2], 255].repeat(N);
+    for row in px.as_chunks::<{ N * 4 }>().0 {
+        atlas.extend_from_slice(row);
+        atlas.extend_from_slice(&swatch);
+    }
+    if let Some(page) = front {
+        face(&mut atlas, page, 112, base);
+    }
+    if let Some(page) = back {
+        face(&mut atlas, page, N, base);
     }
     let mut img = Image::new(
         Extent3d {
-            width: N as u32,
+            width: 2 * N as u32,
             height: N as u32,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        px,
+        atlas,
         TextureFormat::Rgba8UnormSrgb,
         default(),
     );
     // Minify the fine type and gold rules as the player walks away.
     let data = img.data.as_mut().unwrap();
-    let mut side = N;
-    while side > 4 {
-        let start = data.len() - side * side * 4;
-        for y in (0..side).step_by(2) {
-            for x in (0..side).step_by(2) {
+    let (mut width, mut height) = (2 * N, N);
+    while height > 4 {
+        let start = data.len() - width * height * 4;
+        for y in (0..height).step_by(2) {
+            for x in (0..width).step_by(2) {
                 for c in 0..4 {
-                    let i = start + (y * side + x) * 4 + c;
+                    let i = start + (y * width + x) * 4 + c;
                     let pair = |j: usize| u16::from(data[j]) + u16::from(data[j + 4]);
-                    data.push(((pair(i) + pair(i + side * 4) + 2) / 4) as u8);
+                    data.push(((pair(i) + pair(i + width * 4) + 2) / 4) as u8);
                 }
             }
         }
-        side /= 2;
+        width /= 2;
+        height /= 2;
         img.texture_descriptor.mip_level_count += 1;
     }
     img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
@@ -263,6 +444,7 @@ fn print(
     (cx, cy): (i32, i32),
     size: f32,
     vertical: bool,
+    color: [u8; 3],
 ) {
     let cmap = font.charmap();
     let metrics = font.glyph_metrics(&[]).scale(size);
@@ -287,7 +469,7 @@ fn print(
                     continue;
                 }
                 let at = (v as usize * N + u as usize) * 4;
-                for (p, ink) in px[at..at + 3].iter_mut().zip(CREAM) {
+                for (p, ink) in px[at..at + 3].iter_mut().zip(color) {
                     let a = u16::from(alpha);
                     *p = ((u16::from(*p) * (255 - a) + u16::from(ink) * a) / 255) as u8;
                 }

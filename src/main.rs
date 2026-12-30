@@ -287,7 +287,7 @@ fn setup_view(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
 fn present(
     (walk, controls, library): (Res<Walk>, Res<lift::Controller>, Res<library::Library>),
     mut camera: Single<(&mut Transform, &mut Camera, &mut Projection), With<Camera3d>>,
-    mut hint: Single<&mut Text, Without<library::Caption>>,
+    mut hint: Single<(&mut Text, &mut Node), Without<library::Caption>>,
     mut hud: Single<&mut Visibility, With<Hud>>,
     bulb: Option<Res<scene::Bulb>>,
     forest: Option<Res<scene::ForestReady>>,
@@ -364,7 +364,16 @@ fn present(
     } else {
         "WASD   Ходить    ·    Shift   Быстрее    ·    ПКМ или стрелки   Осмотр    ·    E   Действие    ·    M   Звук    ·    T   Время суток    ·    F2   Предметы    ·    F11   Полный экран    ·    Esc   Выход"
     };
-    if hint.0 != label {
-        hint.0 = label.into();
+    let (text, node) = &mut *hint;
+    let display = if label.is_empty() {
+        Display::None
+    } else {
+        Display::Flex
+    };
+    if node.display != display {
+        node.display = display;
+    }
+    if text.0 != label {
+        text.0 = label.into();
     }
 }
