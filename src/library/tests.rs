@@ -22,13 +22,13 @@ fn imports_reopen_and_never_overwrite_an_unreadable_index() {
     assert_eq!(lib.add(file.clone()), Ok(0));
     assert!(lib.add(file.clone()).is_err());
     let mut reopened = Library::load(path.clone());
-    assert_eq!(reopened.files, std::slice::from_ref(&file));
+    assert_eq!(reopened.files, [Some(file.clone())]);
     let other = dir.join("Вторая.pdf");
     fs::write(&other, b"pdf").unwrap();
     assert_eq!(reopened.add(other.clone()), Ok(1));
     assert_eq!(
         Library::load(path.clone()).files,
-        [file.clone(), other.clone()]
+        [Some(file.clone()), Some(other.clone())]
     );
     fs::write(&path, b"broken").unwrap();
     assert!(Library::load(path.clone()).add(file.clone()).is_err());
@@ -38,6 +38,57 @@ fn imports_reopen_and_never_overwrite_an_unreadable_index() {
         fs::remove_file(p).unwrap();
     }
     fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn removal_is_durable_and_an_empty_slot_can_be_reused() {
+    let index = std::env::temp_dir().join(format!("chesnov-remove-{}.json", std::process::id()));
+    let file = specimen();
+    let original = fs::read(&file).unwrap();
+    // Start with a full v0.14.1 array of paths, including missing files.
+    let mut list = (0..CAPACITY)
+        .map(|i| PathBuf::from(format!("missing-{i}.pdf")))
+        .collect::<Vec<_>>();
+    list[1] = file.clone();
+    fs::write(&index, serde_json::to_vec(&list).unwrap()).unwrap();
+    let mut lib = Library::load(index.clone());
+    let blocked = index.with_extension("json.tmp");
+    fs::create_dir(&blocked).unwrap();
+    assert!(lib.remove(1).is_err());
+    assert_eq!(lib.file(1), Some(file.as_path()));
+    assert_eq!(lib.files, Library::load(index.clone()).files);
+    fs::remove_dir(blocked).unwrap();
+    lib.remove(1).unwrap();
+    assert!(lib.remove(1).is_err());
+    assert_eq!(fs::read(&file).unwrap(), original);
+    let mut reopened = Library::load(index.clone());
+    assert_eq!(reopened.file(1), None);
+    assert_eq!(reopened.file(2), Some(list[2].as_path()));
+    assert_eq!(reopened.add(file), Ok(1));
+    for slot in 0..CAPACITY {
+        reopened.remove(slot).unwrap();
+    }
+    assert!(Library::load(index.clone()).files.is_empty());
+    assert_eq!(fs::read_to_string(&index).unwrap(), "[]");
+    fs::remove_file(index).unwrap();
+}
+
+#[test]
+fn white_covers_with_dark_art_keep_a_white_spine() {
+    use image::{Rgb, RgbImage};
+    let paper = [252, 251, 249];
+    let art = [60, 16, 24];
+    let color = |ink_rows| {
+        binding::cloth(&pages::Page::Picture(RgbImage::from_fn(
+            100,
+            100,
+            |_, y| Rgb(if y < ink_rows { art } else { paper }),
+        )))
+    };
+    assert_eq!(color(32), paper);
+    assert_eq!(color(95), art);
+    let (text, _) = binding::inks(paper);
+    assert!(text.iter().all(|&v| v < 70));
 }
 
 #[test]
@@ -198,9 +249,9 @@ fn borrow_and_return() {
         "Лес и горы.epub",
         "Белые ночи.pdf",
     ]
-    .map(PathBuf::from)
+    .map(|p| Some(PathBuf::from(p)))
     .to_vec();
-    w.resource_mut::<Library>().files[2] = specimen();
+    w.resource_mut::<Library>().files[2] = Some(specimen());
     w.get_mut::<Window>(win)
         .unwrap()
         .set_cursor_position(Some(Vec2::new(2560., 1080.)));
@@ -316,4 +367,74 @@ fn borrow_and_return() {
     assert!(w.get::<Book>(id).unwrap().shelved);
     assert!(!w.resource::<Hands>().busy());
     assert_eq!(w.get::<GlobalTransform>(id).unwrap().translation(), home);
+    // Cancelling must not quit the app. A click on a confirmation button
+    // must apply to the original book, even after moving the cursor away.
+    let index = std::env::temp_dir().join(format!("chesnov-confirm-{}.json", std::process::id()));
+    w.resource_mut::<Library>().manifest = Some(index.clone());
+    w.get_mut::<Window>(win)
+        .unwrap()
+        .set_cursor_position(Some(Vec2::new(2560., 1080.)));
+    mouse(&mut app, win, ButtonState::Released);
+    let key = |app: &mut App, key: KeyCode| {
+        let w = app.world_mut();
+        w.resource_mut::<ButtonInput<KeyCode>>().press(key);
+        if key == KeyCode::Escape {
+            w.run_system_once(crate::input).unwrap();
+        }
+        w.run_system_once(update).unwrap();
+        w.resource_mut::<ButtonInput<KeyCode>>().reset(key);
+    };
+    key(&mut app, KeyCode::Delete);
+    assert!(app.world().resource::<Library>().confirming());
+    key(&mut app, KeyCode::Escape);
+    assert!(!app.world().resource::<Library>().confirming());
+    assert!(app.should_exit().is_none());
+    assert!(app.world().get::<Book>(id).is_some());
+    assert!(!index.exists());
+    app.world_mut().write_message(MouseButtonInput {
+        window: win,
+        button: MouseButton::Middle,
+        state: ButtonState::Pressed,
+    });
+    shot(&mut app, &handle, "confirm");
+    let w = app.world_mut();
+    let at = w
+        .query::<(&Action, &UiGlobalTransform)>()
+        .iter(w)
+        .find(|(a, _)| matches!(a, Action::Remove))
+        .unwrap()
+        .1
+        .translation;
+    w.get_mut::<Window>(win)
+        .unwrap()
+        .set_cursor_position(Some(at));
+    mouse(&mut app, win, ButtonState::Pressed);
+    mouse(&mut app, win, ButtonState::Released);
+    let w = app.world_mut();
+    assert!(w.get::<Book>(id).is_none());
+    assert_eq!(w.query::<&Book>().iter(w).count(), 4);
+    assert!(Library::load(index.clone()).file(2).is_none());
+    assert_eq!(w.resource_mut::<Library>().add(specimen()), Ok(2));
+    app.update();
+    let w = app.world_mut();
+    let replacement = w
+        .query::<(Entity, &Book, &GlobalTransform)>()
+        .iter(w)
+        .find(|(_, b, _)| b.slot == 2)
+        .unwrap();
+    assert_ne!(replacement.0, id);
+    assert_eq!(replacement.2.translation(), home);
+    w.get_mut::<Window>(win)
+        .unwrap()
+        .set_cursor_position(Some(Vec2::new(2560., 1080.)));
+    mouse(&mut app, win, ButtonState::Pressed);
+    assert!(app.world().resource::<Hands>().busy());
+    key(&mut app, KeyCode::Delete);
+    key(&mut app, KeyCode::Enter);
+    mouse(&mut app, win, ButtonState::Released);
+    let w = app.world_mut();
+    assert!(!w.resource::<Hands>().busy());
+    assert_eq!(w.query::<&Book>().iter(w).count(), 4);
+    assert!(specimen().is_file());
+    fs::remove_file(index).unwrap();
 }

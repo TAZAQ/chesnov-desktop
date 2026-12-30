@@ -121,13 +121,18 @@ fn setup(app: &mut App) {
 fn input(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
-    buttons: Res<ButtonInput<MouseButton>>,
-    motion: Res<AccumulatedMouseMotion>,
+    (buttons, motion): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>),
     mut window: Single<(&mut Window, &mut CursorOptions)>,
     mut walk: ResMut<Walk>,
-    (mut exit, hands): (MessageWriter<AppExit>, Option<Res<handling::Hands>>),
+    mut exit: MessageWriter<AppExit>,
+    (hands, library): (Option<Res<handling::Hands>>, Option<Res<library::Library>>),
 ) {
     let (window, cursor) = &mut *window;
+    if library.is_some_and(|lib| lib.confirming()) {
+        cursor.visible = true;
+        cursor.grab_mode = CursorGrabMode::None;
+        return;
+    }
     let looking = window.focused && !time.delta().is_zero() && buttons.pressed(MouseButton::Right);
     cursor.visible = !looking;
     cursor.grab_mode = if looking {
@@ -311,13 +316,18 @@ fn present(
     }
     let loading = bulb.is_none() || forest.is_none();
     hud.set_if_neq(
-        if (walk.hud && walk.opening.is_none()) || (loading && bulb.is_none()) {
+        if library.confirming()
+            || (walk.hud && walk.opening.is_none())
+            || (loading && bulb.is_none())
+        {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         },
     );
-    let label = if loading {
+    let label = if library.confirming() {
+        library.hint().unwrap_or_default()
+    } else if loading {
         "Загружаем дом и лес…"
     } else if let Some(ref profile) = live
         && time.elapsed() < profile.until

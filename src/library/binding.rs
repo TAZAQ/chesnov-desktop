@@ -60,7 +60,7 @@ type PrintJob = std::thread::JoinHandle<Option<(Handle<Image>, Image)>>;
 // Keep just one decoder active, even when reopening a full shelf.
 #[derive(Default)]
 struct Jobs {
-    waiting: std::collections::VecDeque<(usize, PathBuf, Handle<Image>)>,
+    waiting: std::collections::VecDeque<(Entity, usize, PathBuf, Handle<Image>)>,
     running: Option<PrintJob>,
 }
 
@@ -73,7 +73,7 @@ pub(super) struct Art<'w, 's> {
 }
 
 impl Art<'_, '_> {
-    pub fn finish(&mut self) {
+    pub fn finish(&mut self, present: impl Fn(Entity) -> bool) {
         if self
             .jobs
             .running
@@ -88,7 +88,10 @@ impl Art<'_, '_> {
         {
             *old = cover;
         }
-        if let Some((slot, path, handle)) = self.jobs.waiting.pop_front() {
+        while let Some((book, slot, path, handle)) = self.jobs.waiting.pop_front() {
+            if !present(book) {
+                continue;
+            }
             self.jobs.running = Some(std::thread::spawn(move || {
                 let pages = pages::load(&path)?;
                 if matches!(pages, (None, None)) {
@@ -97,6 +100,7 @@ impl Art<'_, '_> {
                 let (title, ext) = super::details(&path)?;
                 Some((handle, jacket(slot, title, ext, pages)))
             }));
+            break;
         }
     }
 
@@ -113,7 +117,7 @@ impl Art<'_, '_> {
         if path.is_absolute() {
             self.jobs
                 .waiting
-                .push_back((slot, path.into(), image.clone()));
+                .push_back((book, slot, path.into(), image.clone()));
         }
         let ink = self.materials.add(StandardMaterial {
             base_color_texture: Some(image),
@@ -199,29 +203,41 @@ const LINEN: [[u8; 3]; 8] = [
 
 pub(super) fn cloth(page: &Page) -> [u8; 3] {
     let Page::Picture(pic) = page else {
-        return [63, 73, 79];
+        return [243, 236, 218];
     };
-    // Ignore white paper. Pick the most common colour family, keeping the
-    // shade dark enough to read the cream lettering on the spine.
+    // Small white margins should not tint a coloured cover. If most of the
+    // sheet is white it is the cover colour, even with dark artwork on top.
     let mut bins = [[0u32; 4]; 512];
+    let mut paper = [0u32; 4];
+    let mut count = 0;
     for p in pic.pixels().step_by((pic.len() / 3 / 16384).max(1)) {
         let [r, g, b] = p.0.map(u32::from);
-        if r.min(g).min(b) > 212 {
-            continue;
-        }
         let i = ((r >> 5) * 64 + (g >> 5) * 8 + (b >> 5)) as usize;
-        let bin = &mut bins[i];
+        let bin = if r.min(g).min(b) > 216 {
+            &mut paper
+        } else {
+            &mut bins[i]
+        };
         bin[0] += 1;
         bin[1] += r;
         bin[2] += g;
         bin[3] += b;
+        count += 1;
     }
-    let [n, r, g, b] = bins.into_iter().max_by_key(|bin| bin[0]).unwrap();
-    if n == 0 {
-        return [74, 79, 80];
+    let [n, r, g, b] = if paper[0] * 2 >= count {
+        paper
+    } else {
+        bins.into_iter().max_by_key(|bin| bin[0]).unwrap()
+    };
+    [r, g, b].map(|v| (v / n.max(1)) as u8)
+}
+
+pub(super) fn inks([r, g, b]: [u8; 3]) -> ([u8; 3], [u8; 3]) {
+    if u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114 > 145_000 {
+        ([25, 31, 37], [128, 51, 39])
+    } else {
+        (CREAM, GOLD)
     }
-    let scale = (r.max(g).max(b) / n).max(147);
-    [r, g, b].map(|v| (v / n * 147 / scale).max(16) as u8)
 }
 
 fn typeset(text: &str, last: bool) -> image::RgbImage {
@@ -297,6 +313,7 @@ fn jacket(slot: usize, title: &str, ext: &str, (front, back): Pages) -> Image {
         .as_ref()
         .map(cloth)
         .unwrap_or(LINEN[slot % LINEN.len()]);
+    let (lettering, trim) = inks(base);
     let mut px = vec![255u8; N * N * 4];
     for y in 0..N as i32 {
         for x in 0..N as i32 {
@@ -311,7 +328,7 @@ fn jacket(slot: usize, title: &str, ext: &str, (front, back): Pages) -> Image {
             let band =
                 x < 112 && (matches!(y,20..=24|31..=32|87..=90|422..=425|479..=480|487..=491));
             let ink = if band || matches!(edge, 17..=20 | 27) || (field && y == 396) {
-                GOLD
+                trim
             } else if field && y > 302 + ridge {
                 if y > 330 + (d + 45).abs() / 3 && y > 365 - d / 6 {
                     base
@@ -319,7 +336,7 @@ fn jacket(slot: usize, title: &str, ext: &str, (front, back): Pages) -> Image {
                     base.map(|v| v.saturating_add(38))
                 }
             } else if field && sun {
-                GOLD
+                trim
             } else if (110..123).contains(&x) || x < 6 {
                 base.map(|v| v / 2)
             } else {
@@ -338,7 +355,7 @@ fn jacket(slot: usize, title: &str, ext: &str, (front, back): Pages) -> Image {
             (56, 57),
             32.,
             false,
-            CREAM,
+            lettering,
         );
         print(
             &mut px,
@@ -347,14 +364,14 @@ fn jacket(slot: usize, title: &str, ext: &str, (front, back): Pages) -> Image {
             (56, 451),
             19.,
             false,
-            CREAM,
+            lettering,
         );
         let short = if title.chars().count() > 26 {
             format!("{}…", title.chars().take(25).collect::<String>())
         } else {
             title.to_owned()
         };
-        print(&mut px, font, &short, (56, 256), 36., true, CREAM);
+        print(&mut px, font, &short, (56, 256), 36., true, lettering);
         let words: Vec<_> = short.split_whitespace().collect();
         let mut lines = Vec::new();
         let mut line = String::new();
@@ -379,7 +396,7 @@ fn jacket(slot: usize, title: &str, ext: &str, (front, back): Pages) -> Image {
                 (312, 138 + 46 * i as i32 - 23 * (lines.len() as i32 - 1)),
                 44.,
                 false,
-                CREAM,
+                lettering,
             );
         }
         print(
@@ -389,7 +406,7 @@ fn jacket(slot: usize, title: &str, ext: &str, (front, back): Pages) -> Image {
             (312, 438),
             21.,
             false,
-            CREAM,
+            lettering,
         );
     }
     let mut atlas = Vec::with_capacity(N * N * 8);

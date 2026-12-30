@@ -57,7 +57,9 @@ pub fn install(app: &mut App) {
             Update,
             (
                 toggle,
-                drag,
+                drag.run_if(|lib: Option<Res<crate::library::Library>>| {
+                    !lib.is_some_and(|l| l.confirming())
+                }),
                 crate::library::update,
                 crate::lift::drive,
                 crate::seating::animate,

@@ -131,7 +131,8 @@ fn choose() -> Choice {
 
 #[derive(Resource, Default)]
 pub(crate) struct Library {
-    files: Vec<PathBuf>,
+    files: Vec<Option<PathBuf>>,
+    removing: Option<Entity>,
     manifest: Option<PathBuf>,
     picker: Option<JoinHandle<Choice>>,
     notice: Option<(String, Duration)>,
@@ -142,12 +143,12 @@ pub(crate) struct Library {
 impl Library {
     fn load(path: PathBuf) -> Self {
         let files = match fs::read(&path) {
-            Ok(raw) => serde_json::from_slice::<Vec<PathBuf>>(&raw).ok(),
+            Ok(raw) => serde_json::from_slice::<Vec<Option<PathBuf>>>(&raw).ok(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
             Err(_) => None,
         };
-        let Some(files) =
-            files.filter(|v| v.len() <= CAPACITY && v.iter().all(|p| details(p).is_some()))
+        let Some(files) = files
+            .filter(|v| v.len() <= CAPACITY && v.iter().flatten().all(|p| details(p).is_some()))
         else {
             // Don't overwrite a damaged or newer index.
             return default();
@@ -159,6 +160,21 @@ impl Library {
         }
     }
 
+    pub(crate) fn confirming(&self) -> bool {
+        self.removing.is_some()
+    }
+
+    fn file(&self, slot: usize) -> Option<&Path> {
+        self.files.get(slot)?.as_deref()
+    }
+
+    fn vacant(&self) -> usize {
+        self.files
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or(self.files.len())
+    }
+
     fn add(&mut self, path: PathBuf) -> Result<usize, &'static str> {
         if details(&path).is_none() || !path.is_file() {
             return Err("Проверь формат и доступность файла");
@@ -166,29 +182,48 @@ impl Library {
         if self
             .files
             .iter()
+            .flatten()
             .any(|p| p.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
         {
             return Err("Эта книга уже в библиотеке");
         }
-        let slot = self.files.len();
+        let slot = self.vacant();
         if slot >= CAPACITY {
             return Err("На полке нет свободных мест");
         }
+        self.store(slot, Some(path))?;
+        Ok(slot)
+    }
+
+    fn remove(&mut self, slot: usize) -> Result<(), &'static str> {
+        self.file(slot).ok_or("Книги уже нет в библиотеке")?;
+        self.store(slot, None)
+    }
+
+    // Commit the index first. A failed save must leave both the file list
+    // and the physical books intact. Interior gaps preserve other slot IDs.
+    fn store(&mut self, slot: usize, path: Option<PathBuf>) -> Result<(), &'static str> {
         let index = self
             .manifest
             .as_ref()
             .ok_or("Проверь файл library.json рядом с приложением")?;
-        self.files.push(path);
+        let mut next = self.files.clone();
+        if slot == next.len() {
+            next.push(path);
+        } else {
+            next[slot] = path;
+        }
+        while next.last() == Some(&None) {
+            next.pop();
+        }
         let tmp = index.with_extension("json.tmp");
-        let save = serde_json::to_vec_pretty(&self.files)
+        serde_json::to_vec_pretty(&next)
             .map_err(std::io::Error::other)
             .and_then(|bytes| fs::write(&tmp, bytes))
-            .and_then(|_| fs::rename(tmp, index));
-        if save.is_err() {
-            self.files.pop();
-            return Err("Не удалось сохранить library.json рядом с приложением");
-        }
-        Ok(slot)
+            .and_then(|_| fs::rename(tmp, index))
+            .map_err(|_| "Не удалось сохранить library.json рядом с приложением")?;
+        self.files = next;
+        Ok(())
     }
 
     pub fn hint(&self) -> Option<&str> {
@@ -221,11 +256,14 @@ fn populate(
     books: Query<&Book>,
     mut art: binding::Art,
 ) {
-    art.finish();
-    if books.iter().len() == library.files.len() {
+    art.finish(|id| books.contains(id));
+    if books.iter().len() == library.files.iter().flatten().count() {
         return;
     }
     for (slot, path) in library.files.iter().enumerate() {
+        let Some(path) = path else {
+            continue;
+        };
         if books.iter().any(|b| b.slot == slot) {
             continue;
         }
@@ -242,10 +280,12 @@ fn populate(
     }
 }
 
-#[derive(Component)]
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     Add,
     Return,
+    Remove,
+    Cancel,
 }
 
 #[derive(Component)]
@@ -284,7 +324,7 @@ pub(super) fn panel(commands: &mut Commands, font: bevy::text::FontSource) {
         )
         .into()
     };
-    let bubble = |action, key, text, width| {
+    let bubble = |action, key: &str, text, width| {
         (
             action,
             Node {
@@ -304,7 +344,7 @@ pub(super) fn panel(commands: &mut Commands, font: bevy::text::FontSource) {
             children![
                 (
                     Node {
-                        width: px(23),
+                        width: px(if key.len() > 1 { 48. } else { 23. }),
                         height: px(23),
                         border_radius: BorderRadius::MAX,
                         justify_content: JustifyContent::Center,
@@ -328,7 +368,9 @@ pub(super) fn panel(commands: &mut Commands, font: bevy::text::FontSource) {
         },
         children![
             bubble(Action::Add, "L", "Добавить книгу", BUTTON_WIDTH),
-            bubble(Action::Return, "H", "Вернуть все", RETURN_WIDTH)
+            bubble(Action::Return, "H", "Вернуть все", RETURN_WIDTH),
+            bubble(Action::Remove, "Enter", "Убрать", BUTTON_WIDTH),
+            bubble(Action::Cancel, "Esc", "Отмена", RETURN_WIDTH)
         ],
     ));
 }
@@ -430,6 +472,60 @@ pub(crate) struct Controls<'w, 's> {
     >,
 }
 
+impl Controls<'_, '_> {
+    fn show(
+        &mut self,
+        at: Option<Vec2>,
+        away: bool,
+        confirming: bool,
+        window: &Window,
+        mouse: &ButtonInput<MouseButton>,
+    ) -> Option<Action> {
+        let (visibility, panel) = &mut *self.panel;
+        let was_visible = **visibility != Visibility::Hidden;
+        visibility.set_if_neq(if at.is_some() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+        let at = at?;
+        if panel.left != px(at.x) || panel.top != px(at.y) {
+            panel.left = px(at.x);
+            panel.top = px(at.y);
+        }
+        let mut clicked = None;
+        for (action, rect, transform, mut node, mut color) in &mut self.buttons {
+            let shown = match action {
+                Action::Add => !confirming,
+                Action::Return => !confirming && away,
+                Action::Remove | Action::Cancel => confirming,
+            };
+            let hovered = shown
+                && was_visible
+                && node.display != Display::None
+                && !mouse.pressed(MouseButton::Right)
+                && window
+                    .physical_cursor_position()
+                    .is_some_and(|p| rect.contains_point(*transform, p));
+            if hovered && mouse.just_pressed(MouseButton::Left) {
+                clicked = Some(*action);
+            }
+            let display = if shown { Display::Flex } else { Display::None };
+            if node.display != display {
+                node.display = display;
+            }
+            let fill = match (action, hovered) {
+                (Action::Remove, true) => Color::srgba(0.54, 0.12, 0.09, 0.84),
+                (Action::Remove, false) => Color::srgba(0.34, 0.07, 0.05, 0.62),
+                (_, true) => Color::srgba(0.09, 0.26, 0.24, 0.72),
+                (_, false) => Color::srgba(0.04, 0.065, 0.08, 0.42),
+            };
+            color.set_if_neq(BackgroundColor(fill));
+        }
+        clicked
+    }
+}
+
 pub(crate) fn update(
     mut commands: Commands,
     time: Res<Time<Real>>,
@@ -446,56 +542,78 @@ pub(crate) fn update(
     let now = time.elapsed();
     let (board, pose) = *shelf;
     let near = nearby(&walk, pose.translation());
+    let selected = hands.book.and_then(|id| books.get(id).ok());
+    let was_confirming = lib.confirming();
+    if !was_confirming
+        && window.focused
+        && lib.picker.is_none()
+        && (keys.just_pressed(KeyCode::Delete) || mouse.just_pressed(MouseButton::Middle))
+        && let Some((id, _)) = selected
+    {
+        lib.removing = Some(id);
+    }
+    let confirming = lib.confirming();
     let away = books.iter().any(|(_, b)| !b.shelved);
-    let at = if near && walk.hud && !hands.busy() {
-        anchor(&ui.camera, walk.camera(), pose, ui.scale.0, away)
+    let at = if near && (confirming || walk.hud && !hands.busy()) {
+        anchor(
+            &ui.camera,
+            walk.camera(),
+            pose,
+            ui.scale.0,
+            away || confirming,
+        )
     } else {
         None
     };
     lib.near_shelf = at.is_some();
-    let (visibility, panel) = &mut *ui.panel;
-    let mut add = keys.just_pressed(KeyCode::KeyL);
-    let mut recall = keys.just_pressed(KeyCode::KeyH);
-    visibility.set_if_neq(if at.is_some() {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
+    let at = at.or_else(|| {
+        if !confirming {
+            return None;
+        }
+        let size = ui.camera.logical_viewport_size()? / ui.scale.0;
+        Some(Vec2::new(
+            (size.x - BUTTON_WIDTH - SPACE - RETURN_WIDTH) * 0.5,
+            size.y - 146.,
+        ))
     });
-    if let Some(at) = at {
-        if panel.left != px(at.x) || panel.top != px(at.y) {
-            panel.left = px(at.x);
-            panel.top = px(at.y);
-        }
-        for (action, rect, transform, mut node, mut color) in &mut ui.buttons {
-            let hovered = !mouse.pressed(MouseButton::Right)
-                && window
-                    .physical_cursor_position()
-                    .is_some_and(|p| rect.contains_point(*transform, p));
-            let pressed = hovered && mouse.just_pressed(MouseButton::Left);
-            let display = match action {
-                Action::Add => {
-                    add |= pressed;
-                    Display::Flex
-                }
-                Action::Return => {
-                    recall |= away && pressed;
-                    if away { Display::Flex } else { Display::None }
-                }
-            };
-            if node.display != display {
-                node.display = display;
+    let click = ui.show(at, away, confirming, &window, &mouse);
+    if let Some(id) = lib.removing {
+        // Keep the selected entity fixed while the cursor moves to a button.
+        let book = books.get(id).ok().map(|(_, b)| b);
+        let cancel =
+            !window.focused || keys.just_pressed(KeyCode::Escape) || click == Some(Action::Cancel);
+        if let Some(book) = book.filter(|_| !cancel)
+            && let Some(path) = lib.file(book.slot)
+        {
+            let title = details(path).unwrap().0;
+            if !was_confirming
+                || !(keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter])
+                    || click == Some(Action::Remove))
+            {
+                lib.hint =
+                    format!("Убрать «{title}» из библиотеки?    ·    Файл останется на диске");
+                return;
             }
-            let fill = if hovered {
-                Color::srgba(0.09, 0.26, 0.24, 0.72)
-            } else {
-                Color::srgba(0.04, 0.065, 0.08, 0.42)
+            let message = match lib.remove(book.slot) {
+                Ok(()) => {
+                    hands.put_back(id);
+                    commands.entity(id).despawn();
+                    "Книга убрана из библиотеки"
+                }
+                Err(message) => message,
             };
-            color.set_if_neq(BackgroundColor(fill));
+            lib.notice = Some((message.into(), now + Duration::from_secs(3)));
         }
+        lib.removing = None;
+        lib.hint.clear();
+        ui.panel.0.set_if_neq(Visibility::Hidden);
+        return;
     }
+    let add = keys.just_pressed(KeyCode::KeyL) || click == Some(Action::Add);
+    let recall = keys.just_pressed(KeyCode::KeyH) || click == Some(Action::Return);
 
     if window.focused && near && add && !hands.busy() && lib.picker.is_none() {
-        if lib.files.len() == CAPACITY {
+        if lib.vacant() == CAPACITY {
             lib.notice = Some((
                 "На полке нет свободных мест".into(),
                 now + Duration::from_secs(3),
@@ -513,7 +631,10 @@ pub(crate) fn update(
             .unwrap_or(Err("Не удалось выбрать книгу"));
         let result = match choice {
             Ok(Some(path)) => Some(match lib.add(path) {
-                Ok(slot) => format!("На полке   ·   {}", details(&lib.files[slot]).unwrap().0),
+                Ok(slot) => format!(
+                    "На полке   ·   {}",
+                    details(lib.file(slot).unwrap()).unwrap().0
+                ),
                 Err(message) => message.into(),
             }),
             Ok(None) => None,
@@ -522,7 +643,6 @@ pub(crate) fn update(
         lib.notice = result.map(|s| (s, now + Duration::from_secs(3)));
     }
 
-    let selected = hands.book.and_then(|id| books.get(id).ok());
     if window.focused
         && keys.just_pressed(KeyCode::KeyV)
         && !recall
@@ -554,8 +674,13 @@ pub(crate) fn update(
     }
     lib.hint = if lib.picker.is_some() {
         "Выбери книгу в окне Windows".into()
+    } else if let Some((msg, until)) = &lib.notice
+        && now < *until
+        && !hands.busy()
+    {
+        msg.clone()
     } else if let Some((_, book)) = selected.filter(|_| !recall) {
-        let (title, format) = details(&lib.files[book.slot]).unwrap();
+        let (title, format) = details(lib.file(book.slot).unwrap()).unwrap();
         let action = if hands.busy() {
             "Отпусти ЛКМ, чтобы положить    ·    V   Перевернуть    ·    Q / E   Повернуть"
         } else {
@@ -567,13 +692,9 @@ pub(crate) fn update(
             "    ·    H   Вернуть на полку"
         };
         format!(
-            "{title}    /    {}    ·    {action}{back}",
+            "{title}    /    {}    ·    {action}{back}    ·    Del   Убрать",
             format.to_uppercase()
         )
-    } else if let Some((msg, until)) = &lib.notice
-        && now < *until
-    {
-        msg.clone()
     } else {
         String::new()
     };
