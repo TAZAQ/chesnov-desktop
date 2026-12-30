@@ -3,7 +3,7 @@ resolver = "3"
 
 [package]
 name = "chesnov-desktop"
-version = "0.14.3-dev"
+version = "0.15.0-dev"
 edition = "2024"
 publish = false
 
@@ -28,6 +28,7 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "bevy_gltf", "bevy_scene", "bevy_anti_alias", "bevy_post_process", "jpeg",
     "hdr", "dfg_lut", "experimental_pbr_pcss", "bluenoise_texture"
 ] }
+lopdf = { version = "0.48.0", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 winsafe = { version = "0.0.29", features = ["user", "shell"] }

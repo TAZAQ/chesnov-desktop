@@ -65,6 +65,9 @@ pub fn install(app: &mut App) {
                 crate::seating::animate,
             )
                 .chain()
+                .run_if(|lib: Option<Res<crate::library::Library>>| {
+                    !lib.is_some_and(|l| l.reading())
+                })
                 .after(crate::input)
                 .before(crate::present),
         )
@@ -461,8 +464,7 @@ fn drag(
     };
     let ray = cursor.and_then(|p| camera.0.viewport_to_world(camera.1, p).ok());
     let click = buttons.just_pressed(MouseButton::Left);
-    let allow_books =
-        !books.is_empty() && walk.opening.is_none() && walk.rest.is_none() && walk.focus <= 0.;
+    let allow_books = !books.is_empty() && walk.opening.is_none() && walk.focus <= 0.;
     let hit = ray
         .filter(|_| {
             active
@@ -485,7 +487,7 @@ fn drag(
         .filter(|&id| books.contains(id));
     if !active
         || !buttons.pressed(MouseButton::Left)
-        || !(hands.enabled || allow_books && hands.book.is_some())
+        || !(hands.enabled || allow_books && walk.rest.is_none() && hands.book.is_some())
     {
         if let Some(grip) = hands.held.take()
             && let Ok((_, body, _, _)) = bodies.get(grip.entity)

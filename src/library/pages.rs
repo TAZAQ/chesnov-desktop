@@ -1,4 +1,4 @@
-//! Read only the ends needed for a binding, on the cover worker. No archive
+//! Shared decoders for bindings and the reader. No archive
 //! entries are extracted to disk and document links never leave the archive.
 use base64::prelude::*;
 use image::{ImageReader, RgbImage};
@@ -36,13 +36,13 @@ pub(super) fn load(path: &Path) -> Option<Pages> {
     }
 }
 
-fn bytes(reader: impl Read) -> Option<Vec<u8>> {
+pub(super) fn bytes(reader: impl Read) -> Option<Vec<u8>> {
     let mut data = Vec::new();
     reader.take(LIMIT + 1).read_to_end(&mut data).ok()?;
     (data.len() <= LIMIT as usize).then_some(data)
 }
 
-fn picture(data: Vec<u8>) -> Option<Page> {
+pub(super) fn picture(data: Vec<u8>) -> Option<Page> {
     let mut reader = ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .ok()?;
@@ -65,50 +65,65 @@ fn picture(data: Vec<u8>) -> Option<Page> {
 
 #[cfg(windows)]
 fn pdf(path: &Path) -> Option<Pages> {
+    with_pdf(path, |doc| {
+        let last = doc.PageCount().ok()?.checked_sub(1)?;
+        Some((Some(pdf_page(&doc, 0, 1024.)?), pdf_page(&doc, last, 1024.)))
+    })
+}
+
+#[cfg(windows)]
+pub(super) fn pdf_page(doc: &windows::Data::Pdf::PdfDocument, i: u32, limit: f32) -> Option<Page> {
     use windows::{
-        Data::Pdf::{PdfDocument, PdfPageRenderOptions},
+        Data::Pdf::PdfPageRenderOptions,
+        Storage::Streams::{DataReader, InMemoryRandomAccessStream},
+    };
+    let page = doc.GetPage(i).ok()?;
+    let size = page.Size().ok()?;
+    let scale = limit / size.Width.max(size.Height);
+    let options = PdfPageRenderOptions::new().ok()?;
+    options
+        .SetDestinationWidth((size.Width * scale).round().clamp(1., limit) as u32)
+        .ok()?;
+    options
+        .SetDestinationHeight((size.Height * scale).round().clamp(1., limit) as u32)
+        .ok()?;
+    options.SetIsIgnoringHighContrast(true).ok()?;
+    let stream = InMemoryRandomAccessStream::new().ok()?;
+    page.RenderWithOptionsToStreamAsync(&stream, &options)
+        .ok()?
+        .join()
+        .ok()?;
+    page.Close().ok()?;
+    let n = stream.Size().ok()?;
+    if n > LIMIT {
+        return None;
+    }
+    let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
+    let count = reader.LoadAsync(n as u32).ok()?.join().ok()?;
+    let mut data = vec![0; count as usize];
+    reader.ReadBytes(&mut data).ok()?;
+    // WinRT paints onto opaque white paper. Skip a second per-pixel alpha pass.
+    Some(Page::Picture(
+        image::load_from_memory(&data).ok()?.into_rgb8(),
+    ))
+}
+
+#[cfg(windows)]
+pub(super) fn with_pdf<T>(
+    path: &Path,
+    mut render: impl FnMut(windows::Data::Pdf::PdfDocument) -> Option<T>,
+) -> Option<T> {
+    use windows::{
+        Data::Pdf::PdfDocument,
         Storage::{
             StorageFile,
-            Streams::{DataReader, DataWriter, InMemoryRandomAccessStream},
+            Streams::{DataWriter, InMemoryRandomAccessStream},
         },
         core::HSTRING,
     };
     let _com = winsafe::CoInitializeEx(winsafe::co::COINIT::MULTITHREADED).ok()?;
-    // A StorageFile may open successfully even when the subsequent PDF
-    // load/render is denied. Retry the whole operation for bounded files.
-    let render = |doc: PdfDocument| -> Option<Pages> {
-        let last = doc.PageCount().ok()?.checked_sub(1)?;
-        let render = |i| -> Option<Page> {
-            let page = doc.GetPage(i).ok()?;
-            let size = page.Size().ok()?;
-            let scale = 1024. / size.Width.max(size.Height);
-            let options = PdfPageRenderOptions::new().ok()?;
-            options
-                .SetDestinationWidth((size.Width * scale).round().clamp(1., 1024.) as u32)
-                .ok()?;
-            options
-                .SetDestinationHeight((size.Height * scale).round().clamp(1., 1024.) as u32)
-                .ok()?;
-            options.SetIsIgnoringHighContrast(true).ok()?;
-            let stream = InMemoryRandomAccessStream::new().ok()?;
-            page.RenderWithOptionsToStreamAsync(&stream, &options)
-                .ok()?
-                .join()
-                .ok()?;
-            page.Close().ok()?;
-            let n = stream.Size().ok()?;
-            if n > LIMIT {
-                return None;
-            }
-            let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
-            let count = reader.LoadAsync(n as u32).ok()?.join().ok()?;
-            let mut data = vec![0; count as usize];
-            reader.ReadBytes(&mut data).ok()?;
-            picture(data)
-        };
-        Some((Some(render(0)?), render(last)))
-    };
-    let from_file = || {
+    // StorageFile permissions may differ from regular file access.
+    let mut from_file = || {
         let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))
             .ok()?
             .join()
@@ -136,7 +151,7 @@ fn pdf(path: &Path) -> Option<Pages> {
     })
 }
 
-fn decode(data: &[u8]) -> String {
+pub(super) fn decode(data: &[u8]) -> String {
     if let Some((enc, n)) = encoding_rs::Encoding::for_bom(data) {
         enc.decode(&data[n..]).0.into_owned()
     } else if let Ok(s) = std::str::from_utf8(data) {
@@ -146,7 +161,7 @@ fn decode(data: &[u8]) -> String {
     }
 }
 
-fn parse(s: &str) -> Option<Document<'_>> {
+pub(super) fn parse(s: &str) -> Option<Document<'_>> {
     Document::parse_with_options(
         s,
         roxmltree::ParsingOptions {
@@ -187,7 +202,7 @@ fn passage(node: Node, last: bool) -> Option<Page> {
     text(&words, last)
 }
 
-fn attribute<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
+pub(super) fn attribute<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
     node.attributes()
         .find(|a| a.name() == name)
         .map(|a| a.value())
@@ -229,7 +244,7 @@ fn fb2(s: &str) -> Option<Pages> {
 }
 
 // EPUB hrefs are relative to the document that owns them, not the ZIP root.
-fn relative(file: &str, href: &str) -> Option<String> {
+pub(super) fn relative(file: &str, href: &str) -> Option<String> {
     let href = href.split(['#', '?']).next()?.replace("%20", " ");
     if href.contains(':') || href.starts_with('/') {
         return None;
@@ -248,8 +263,8 @@ fn relative(file: &str, href: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-type Archive = ZipArchive<File>;
-fn entry(zip: &mut Archive, name: &str) -> Option<Vec<u8>> {
+pub(super) type Archive = ZipArchive<File>;
+pub(super) fn entry(zip: &mut Archive, name: &str) -> Option<Vec<u8>> {
     let item = zip.by_name(name).ok()?;
     if item.size() > LIMIT {
         return None;
@@ -290,7 +305,7 @@ fn leaf(zip: &mut Archive, name: &str, last: bool) -> Option<Page> {
     content
 }
 
-fn epub(path: &Path) -> Option<Pages> {
+pub(super) fn package(path: &Path) -> Option<(Archive, String, String)> {
     let mut zip = ZipArchive::new(File::open(path).ok()?).ok()?;
     let container = decode(&entry(&mut zip, "META-INF/container.xml")?);
     let container = parse(&container)?;
@@ -299,13 +314,18 @@ fn epub(path: &Path) -> Option<Pages> {
         .find(|n| n.tag_name().name() == "rootfile")?
         .attribute("full-path")?;
     let package = decode(&entry(&mut zip, opf)?);
+    Some((zip, opf.to_owned(), package))
+}
+
+fn epub(path: &Path) -> Option<Pages> {
+    let (mut zip, opf, package) = package(path)?;
     let doc = parse(&package)?;
     let cover_id = doc
         .descendants()
         .find(|n| n.attribute("name") == Some("cover"))
         .and_then(|n| n.attribute("content"));
     let items = || doc.descendants().filter(|n| n.tag_name().name() == "item");
-    let file = |item: Node| relative(opf, item.attribute("href")?);
+    let file = |item: Node| relative(&opf, item.attribute("href")?);
     let explicit = items()
         .find(|n| {
             n.attribute("properties")

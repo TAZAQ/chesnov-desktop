@@ -147,7 +147,7 @@ fn input(
     (hands, library): (Option<Res<handling::Hands>>, Option<Res<library::Library>>),
 ) {
     let (window, cursor) = &mut *window;
-    if library.is_some_and(|lib| lib.confirming()) {
+    if library.is_some_and(|lib| lib.confirming() || lib.reading()) {
         cursor.visible = true;
         cursor.grab_mode = CursorGrabMode::None;
         return;
@@ -264,6 +264,7 @@ fn setup_view(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
         .and_then(|dir| std::fs::read(std::path::Path::new(&dir).join("Fonts/seguisb.ttf")).ok())
         .map(|bytes| fonts.add(Font::from_bytes(bytes)).into())
         .unwrap_or_default();
+    commands.insert_resource(library::reader::Face(font.clone()));
     library::panel(&mut commands, font.clone());
     commands.spawn((
         Hud,
@@ -334,16 +335,16 @@ fn present(
         camera.1.is_active = bulb.is_some();
     }
     let loading = bulb.is_none() || forest.is_none();
-    hud.set_if_neq(
-        if library.confirming()
-            || (walk.hud && walk.opening.is_none())
-            || (loading && bulb.is_none())
-        {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        },
-    );
+    hud.set_if_neq(if library.reading() {
+        Visibility::Hidden
+    } else if library.confirming()
+        || (walk.hud && walk.opening.is_none())
+        || (loading && bulb.is_none())
+    {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
     let label = if library.confirming() {
         library.hint().unwrap_or_default()
     } else if loading {

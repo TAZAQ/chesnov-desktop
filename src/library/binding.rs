@@ -19,6 +19,9 @@ use swash::{
 #[derive(Component, Default)]
 pub(super) struct Cover(f32);
 
+#[derive(Component)]
+pub(super) struct Tab(pub std::path::PathBuf);
+
 pub(super) fn orient(
     books: Query<(&Book, &Children)>,
     mut bindings: Query<(&mut Transform, &mut Cover)>,
@@ -71,7 +74,14 @@ pub(super) struct Art<'w> {
 }
 
 impl Art<'_> {
-    pub fn bind(&mut self, commands: &mut Commands, book: Entity, image: Image) {
+    pub fn bind(
+        &mut self,
+        commands: &mut Commands,
+        book: Entity,
+        image: Image,
+        file: &Path,
+        marked: bool,
+    ) {
         let ink = self.materials.add(StandardMaterial {
             base_color_texture: Some(self.images.add(image)),
             perceptual_roughness: 0.62,
@@ -141,6 +151,24 @@ impl Art<'_> {
             Some(0),
             ink,
         );
+        // A thin adhesive flag rides the same pivot as both boards, even when flipped.
+        commands.spawn((
+            ChildOf(pivot),
+            Tab(file.to_owned()),
+            Mesh3d(self.meshes.add(Cuboid::new(0.0012, 0.038, 0.024))),
+            MeshMaterial3d(self.materials.add(StandardMaterial {
+                base_color: Color::srgb_u8(255, 199, 71),
+                perceptual_roughness: 0.83,
+                ..default()
+            })),
+            Transform::from_xyz(0.004, HEIGHT * 0.5, 0.038)
+                .with_rotation(Quat::from_rotation_z(-0.15)),
+            if marked {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            },
+        ));
     }
 }
 

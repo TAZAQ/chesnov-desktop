@@ -2,6 +2,7 @@
 //! when it moves between that slot and the normal prop simulation.
 mod binding;
 mod pages;
+pub(crate) mod reader;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -131,6 +132,7 @@ fn choose() -> Choice {
 
 #[derive(Resource, Default)]
 pub(crate) struct Library {
+    reader: Option<reader::Reader>,
     files: Vec<Option<PathBuf>>,
     removing: Option<Entity>,
     manifest: Option<PathBuf>,
@@ -162,6 +164,13 @@ impl Library {
 
     pub(crate) fn confirming(&self) -> bool {
         self.removing.is_some()
+    }
+
+    pub(crate) fn turning_page(&self) -> bool {
+        self.reader.as_ref().is_some_and(reader::Reader::animating)
+    }
+    pub(crate) fn reading(&self) -> bool {
+        self.reader.is_some()
     }
 
     fn file(&self, slot: usize) -> Option<&Path> {
@@ -232,6 +241,7 @@ impl Library {
 }
 
 pub(super) fn install(app: &mut App) {
+    reader::install(app);
     let library = if cfg!(test) {
         Library::default()
     } else {
@@ -308,7 +318,11 @@ fn populate(
                 Visibility::Inherited,
             ))
             .id();
-        art.bind(&mut commands, id, image);
+        let marked = library
+            .manifest
+            .as_deref()
+            .is_some_and(|m| reader::marked(m, path));
+        art.bind(&mut commands, id, image, path, marked);
         if failed {
             library.notice = Some((
                 format!("Не удалось прочитать обложку PDF «{title}»"),
@@ -582,6 +596,20 @@ pub(crate) fn update(
     let near = nearby(&walk, pose.transform_point(center));
     let selected = hands.book.and_then(|id| books.get(id).ok());
     let was_confirming = lib.confirming();
+    if window.focused
+        && !was_confirming
+        && lib.picker.is_none()
+        && !hands.busy()
+        && keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::KeyO])
+        && let Some((_, book)) = selected
+        && let (Some(file), Some(index)) = (lib.file(book.slot), lib.manifest.as_deref())
+    {
+        lib.reader = Some(reader::Reader::open(file, index));
+        lib.hint.clear();
+        lib.near_shelf = false;
+        ui.panel.0.set_if_neq(Visibility::Hidden);
+        return;
+    }
     if !was_confirming
         && window.focused
         && lib.picker.is_none()
@@ -723,7 +751,7 @@ pub(crate) fn update(
         let action = if hands.busy() {
             "Отпусти ЛКМ, чтобы положить    ·    V   Перевернуть    ·    Q / E   Повернуть"
         } else {
-            "Удерживай ЛКМ, чтобы взять"
+            "Enter   Читать    ·    ЛКМ   Взять"
         };
         let back = if book.shelved {
             ""

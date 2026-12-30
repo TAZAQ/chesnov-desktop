@@ -57,7 +57,7 @@ fn choose(focused: bool, hidden: bool, quiet: Duration) -> Mode {
 pub fn adapt(
     _main_thread: NonSendMarker,
     (window, time): (Single<(Entity, &Window)>, Res<Time<Real>>),
-    walk: Res<Walk>,
+    (walk, library): (Res<Walk>, Option<Res<crate::library::Library>>),
     bulb: Option<Res<Bulb>>,
     moving_ball: Query<(), (With<crate::handling::Ball>, Changed<Transform>)>,
     mut last_action: Local<Option<Duration>>,
@@ -68,6 +68,7 @@ pub fn adapt(
         *last_action = None;
     } else if last_action.is_none()
         || walk.is_changed()
+        || library.is_some_and(|lib| lib.turning_page())
         || !moving_ball.is_empty()
         || bulb.is_none_or(|b| b.is_added())
     {

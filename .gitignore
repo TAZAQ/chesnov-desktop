@@ -3,6 +3,8 @@
 /.local/
 library.json
 library.json.tmp
+reading.json
+reading.json.tmp
 .env
 .env.*
 *.dmp
