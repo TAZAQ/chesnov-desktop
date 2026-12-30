@@ -7,6 +7,7 @@ use crate::{
 };
 use bevy::prelude::*;
 mod ride;
+mod standing;
 #[cfg(test)]
 mod tests;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -189,6 +190,8 @@ impl View {
 
 #[derive(Clone, Copy)]
 enum Phase {
+    Standing(standing::Station),
+    StepAway,
     Entering,
     Seated,
     Leaving {
@@ -274,8 +277,20 @@ impl Walk {
         if self.lift_blocked {
             return Some("Стол остановлен   ·   Убери препятствие");
         }
+        if self.work_blocked && self.can_work_standing() {
+            return Some("Освободи место перед столом    ·    F   Повторить");
+        }
+        if self.can_work_standing() {
+            return Some(
+                "F   Работать стоя    ·    PgUp / PgDn   Высота    ·    M + 1 / 2 / 3   Запомнить",
+            );
+        }
         if let Some(r) = &self.rest {
             return Some(match r.phase {
+                Phase::Standing(_) => {
+                    "Стоя    ·    ПКМ   Осмотр    ·    PgUp / PgDn   Высота    ·    F / WASD   Отойти"
+                }
+                Phase::StepAway => "Отходим от стола…",
                 Phase::Bed => "Ложимся спать    ·    R   Отменить",
                 Phase::Leaving { .. } => "Встаём…",
                 Phase::Entering => "Садимся…",
@@ -319,22 +334,12 @@ impl Walk {
             Action::Sit(s) => Some(s),
             Action::Occupied => return,
         };
-        self.rest = Some(Rest {
-            chair,
-            phase: if chair.is_some() {
-                Phase::Entering
-            } else {
-                Phase::Bed
-            },
-            start: View::read(self),
-            elapsed: 0.,
-            destination: None,
-            ride: default(),
-            head: Vec2::ZERO,
-            speed: 0.,
-            leave: false,
-            stuck: false,
-        });
+        let phase = if chair.is_some() {
+            Phase::Entering
+        } else {
+            Phase::Bed
+        };
+        self.rest = Some(Rest::new(chair, phase, self));
     }
 
     pub fn cancel_bed(&mut self) -> bool {
@@ -351,7 +356,7 @@ impl Walk {
 
     pub fn seated_input(&mut self, turn: Vec2, up: bool) {
         if let Some(r) = &mut self.rest
-            && matches!(r.phase, Phase::Seated)
+            && matches!(r.phase, Phase::Seated | Phase::Standing(_))
         {
             r.head = (r.head - turn).clamp(Vec2::new(-1.32, -1.03), Vec2::new(1.32, 0.86));
             r.leave |= up;
@@ -444,6 +449,21 @@ fn blend_pose(from: Transform, to: Transform, k: f32) -> Transform {
 }
 
 impl Rest {
+    fn new(chair: Option<Seat>, phase: Phase, w: &Walk) -> Self {
+        Self {
+            chair,
+            phase,
+            start: View::read(w),
+            elapsed: 0.,
+            destination: None,
+            ride: default(),
+            head: Vec2::ZERO,
+            speed: 0.,
+            leave: false,
+            stuck: false,
+        }
+    }
+
     fn ask_exit(&mut self, seat: Seat, w: &Walk) {
         self.leave = false;
         let (exit, heading) = if seat.is_bench() {
@@ -571,7 +591,7 @@ impl Rest {
                     v.mix(end, (u - 0.4) / 0.6)
                 }
             }
-            Phase::Bed => unreachable!(),
+            Phase::Bed | Phase::Standing(_) | Phase::StepAway => unreachable!(),
         };
         (view, pose, done)
     }
@@ -591,6 +611,10 @@ pub fn animate(
     }
     let dt = time.delta_secs().min(0.05);
     r.elapsed += dt;
+    if w.working() {
+        standing::animate(&mut w, r, &mut objects, keys.just_pressed(KeyCode::F5));
+        return;
+    }
     let Some(initial) = r.chair else {
         let bed = w.room.bed;
         let pos = |x, z| bed.transform_point(Vec3::new(x, 0., z)).xz();

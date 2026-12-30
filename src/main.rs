@@ -192,11 +192,15 @@ fn input(
         axis(KeyCode::KeyD, KeyCode::KeyA),
         axis(KeyCode::KeyS, KeyCode::KeyW),
     );
+    if walk.work_blocked && (movement != Vec2::ZERO || !walk.can_work_standing()) {
+        walk.work_blocked = false;
+    }
+    if keys.just_pressed(KeyCode::KeyF) && !hands.as_ref().is_some_and(|h| h.enabled) {
+        walk.work_at_desk();
+    }
     if walk.rest.is_some() {
-        if keys.just_pressed(KeyCode::KeyF) {
-            walk.drive_to_desk()
-        }
-        let up = keys.any_just_pressed([KeyCode::KeyE, KeyCode::Space]);
+        let up = keys.any_just_pressed([KeyCode::KeyE, KeyCode::Space])
+            || (walk.working() && movement != Vec2::ZERO);
         if up || turn != Vec2::ZERO {
             walk.seated_input(turn, up);
         }

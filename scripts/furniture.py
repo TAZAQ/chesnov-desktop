@@ -209,6 +209,11 @@ def desk():
     seal=material("Guide",(.009,.011,.014),.11,.57)
     node="Motor frame"
     cushion(paint,(0,.694,-.02),(1.05,.043,.048),.12)
+    # Recess the collar through the walnut skirt into the underside of
+    # the oak. The angled keypad meets it across the full width.
+    node="Keypad mount"
+    cushion(seal,(1.09,.732,.505),(.064,.022,.026),.12)
+    node="Motor frame"
     # The moving readout and controls are drawn in lift/panel.rs.
     cushion(seal,(1.09,0.713,0.528),(0.065,0.015,0.029),.13,-0.5)
     for x in [-.99,.99]:

@@ -88,6 +88,161 @@ fn office_route_avoids_the_ball_and_stops_if_blocked() {
 }
 
 #[test]
+fn standing_starts_above_110_and_respects_an_occupied_chair() {
+    let mut w = Walk::default();
+    let seat = *w
+        .room
+        .seats
+        .iter()
+        .find(|s| s.kind == Kind::Office)
+        .unwrap();
+    let desk = w.room.desk.unwrap();
+    aim(&mut w, Vec2::new(-1.37, 1.53), desk.monitor());
+    let raise = |w: &mut Walk, h: f32| {
+        let d = w.room.desk.as_mut().unwrap();
+        d.pose.translation.y += h - d.height();
+    };
+    raise(&mut w, 1.10);
+    w.work_at_desk();
+    assert!(!w.working() && !w.can_work_standing());
+    raise(&mut w, 1.101);
+    assert!(w.can_work_standing());
+    w.ball_at = seat.pose.translation + Vec3::Y * 0.61;
+    w.work_at_desk();
+    assert!(!w.working() && w.work_blocked);
+    w.ball_at = Vec3::new(-2.66, 0.12, 1.84);
+    w.work_at_desk();
+    assert!(w.working() && !w.work_blocked);
+}
+
+#[test]
+#[ignore = "exercise standing with the shipped desk, chair and display"]
+fn check_standing() {
+    use KeyCode::*;
+    let (mut app, handle) = crate::preview::loaded_offscreen();
+    app.world_mut().spawn(Window {
+        focused: true,
+        resolution: (5120, 2160).into(),
+        ..default()
+    });
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+        1. / 30.,
+    )));
+    let office = |app: &App| {
+        *walk(app)
+            .room
+            .seats
+            .iter()
+            .find(|s| s.kind == Kind::Office)
+            .unwrap()
+    };
+    let start = office(&app);
+    let desk = walk(&app).room.desk.unwrap();
+    let front = Vec2::new(-1.37, 1.53);
+    let check = |app: &mut App| {
+        let w = walk(app);
+        assert!(
+            w.working() && w.room.clear(w.position) && w.zoom > 0.999,
+            "station {:?} eye={} zoom={} blocked={}",
+            w.position,
+            w.eye,
+            w.zoom,
+            w.work_blocked
+        );
+        assert!((w.eye - walk::EYE).abs() < 0.001);
+        assert!(
+            w.camera()
+                .forward()
+                .dot((w.room.desk.unwrap().monitor() - w.camera().translation).normalize())
+                > 0.999
+        );
+        check_screen(app);
+    };
+    // Inspect from the right, with the worktop at each travel limit.
+    let side = |app: &mut App, name: &str| {
+        let desk = walk(app).room.desk.unwrap();
+        let target = desk.pose.transform_point(Vec3::new(1.09, 0.731, 0.524));
+        let mut cam = app.world_mut().resource_mut::<Walk>();
+        let from = target + Vec3::new(0.253, 0.018, 0.086);
+        aim(&mut cam, from.xz(), target);
+        cam.eye = from.y;
+        cam.pitch = (target.y - from.y).atan2((target - from).xz().length());
+        shot(app, &handle, name);
+    };
+    at(&mut app, front, desk.monitor());
+    press(&mut app, KeyF);
+    frames(&mut app, 3);
+    assert!(walk(&app).rest.is_none());
+    panel_key(&mut app, Digit1);
+    frames(&mut app, 98);
+    side(&mut app, "mount-low");
+    at(&mut app, front, desk.monitor());
+    panel_key(&mut app, Digit3);
+    frames(&mut app, 245);
+    side(&mut app, "mount-high");
+
+    at(&mut app, front, desk.monitor());
+    press(&mut app, KeyF);
+    for _ in 0..103 {
+        app.update();
+        let w = walk(&app);
+        assert!(
+            w.room.clear(w.position),
+            "approach blocked at {:?}",
+            w.position
+        );
+    }
+    check(&mut app);
+    assert!(
+        office(&app)
+            .pose
+            .translation
+            .distance(start.pose.translation)
+            > 0.5
+    );
+    shot(&mut app, &handle, "standing-monitor");
+    press(&mut app, KeyF);
+    frames(&mut app, 16);
+    assert!(walk(&app).rest.is_none() && walk(&app).zoom == 0.);
+    press(&mut app, KeyF);
+    frames(&mut app, 23);
+    check(&mut app);
+    press(&mut app, KeyS);
+    frames(&mut app, 16);
+    assert!(walk(&app).rest.is_none() && walk(&app).zoom == 0.);
+    // Start over seated, raise the desktop, then rise straight to the display.
+    at(&mut app, front, desk.monitor());
+    panel_key(&mut app, Digit2);
+    frames(&mut app, 171);
+    *app.world_mut().get_mut::<Transform>(start.id).unwrap() = start.pose;
+    at(
+        &mut app,
+        Vec2::new(-1.35, 1.74),
+        Vec3::new(-2.9, 0.66, 1.22),
+    );
+    press(&mut app, KeyE);
+    frames(&mut app, 34);
+    press(&mut app, KeyF);
+    frames(&mut app, 80);
+    assert!(walk(&app).zoom > 0.99 && !walk(&app).working());
+    panel_key(&mut app, Digit3);
+    frames(&mut app, 171);
+    press(&mut app, KeyF);
+    frames(&mut app, 71);
+    check(&mut app);
+    panel_key(&mut app, Digit2);
+    frames(&mut app, 19);
+    check(&mut app);
+    frames(&mut app, 47);
+    assert!(walk(&app).room.desk.unwrap().height() < 1.10);
+    assert!(
+        walk(&app).rest.is_none()
+            && walk(&app).zoom == 0.
+            && walk(&app).room.clear(walk(&app).position)
+    );
+}
+
+#[test]
 fn window_frames_and_terrace_bounds() {
     for r in [0.375, 0.52] {
         assert!(chair_inside(Vec2::new(0., -2.), r));

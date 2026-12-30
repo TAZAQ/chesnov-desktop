@@ -421,6 +421,7 @@ impl Room {
                 if part.id == "workbench" {
                     let (size, at, tilt) = crate::lift::panel::collider();
                     panel(size, at, tilt);
+                    panel([0.128, 0.044, 0.052], Vec3::new(1.09, 0.710, 0.505), 0.);
                 }
                 panel([0.52, 0.037, 0.184], Vec3::new(-0.015, 0.812, 0.215), 0.);
                 panel([0.084, 0.044, 0.134], Vec3::new(0.43, 0.812, 0.217), 0.);
