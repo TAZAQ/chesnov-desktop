@@ -513,6 +513,24 @@ pub struct Live {
 }
 
 impl Live {
+    // Queue the exact snapshot read by the preview, even if the editor saves
+    // again before the next frame. The regular reload system applies it.
+    #[cfg(test)]
+    pub(crate) fn draft(json: &str) -> Result<Self, String> {
+        let layout = Layout::editable(json)?;
+        let task = bevy::tasks::IoTaskPool::get()
+            .spawn(async move { (String::new(), Ok(Some((layout, default()))), false) });
+        Ok(Self {
+            task: Some(task),
+            ..default()
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn draft_pending(&self) -> bool {
+        self.task.is_some()
+    }
+
     #[cfg(test)]
     pub(crate) fn benchmark(dir: PathBuf) -> Self {
         Self {

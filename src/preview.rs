@@ -192,11 +192,12 @@ fn input_only_moves_and_grabs_the_cursor_when_focused() {
 
 // The POC uses one native 21:9 target for rendering, timing and capture.
 const SIZE: UVec2 = UVec2::new(5120, 2160);
+const PILOT: UVec2 = UVec2::new(1920, 810);
 
 // Only scouting shots can run smaller. Measurements always use SIZE.
 fn preview_size() -> UVec2 {
     if std::env::var("CHESNOV_PILOT").as_deref() == Ok("1") {
-        UVec2::new(1920, 810)
+        PILOT
     } else {
         SIZE
     }
@@ -205,6 +206,10 @@ fn preview_size() -> UVec2 {
 #[test]
 #[ignore = "take selected stills without recompiling camera positions"]
 fn peek_views() {
+    if std::env::var("CHESNOV_WATCH").as_deref() == Ok("1") {
+        watch_views();
+        return;
+    }
     // Standing position (x, z) and look-at point (x, y, z), in metres.
     let views: Vec<[f32; 5]> = match std::env::var("CHESNOV_VIEWS") {
         Ok(json) => serde_json::from_str(&json).expect("expected [[x,z,tx,ty,tz], ...]"),
@@ -213,6 +218,101 @@ fn peek_views() {
     assert!(!views.is_empty(), "at least one view is required");
     let size = preview_size();
     let (mut app, handle) = loaded_profile(None, size);
+    capture_views(&mut app, &handle, size, views);
+}
+
+// Keep the GPU scene between edits, but submit no frames while idle.
+fn watch_views() {
+    use std::fs;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Shot {
+        full: bool,
+        views: Vec<[f32; 5]>,
+    }
+    let dir = std::path::Path::new("target/preview/live");
+    fs::create_dir_all(dir).unwrap();
+    let camera = dir.join("views.json");
+    let layout = dir.join("layout.json");
+    if !layout.exists() {
+        fs::copy("assets/world/layout.json", &layout).unwrap();
+    }
+    // An empty list is a stop request from the previous session.
+    if !camera.exists()
+        || fs::read_to_string(&camera)
+            .ok()
+            .and_then(|json| serde_json::from_str::<Shot>(json.trim_start_matches('\u{feff}')).ok())
+            .is_some_and(|shot| shot.views.is_empty())
+    {
+        fs::write(&camera, r#"{"full":false,"views":[[0,-3.1,0,1.1,-13]]}"#).unwrap();
+    }
+    println!("Watching {dir:?} for edits. An empty views list stops the session.");
+    let (mut app, handle) = loaded_profile(None, PILOT);
+    let mut size = PILOT;
+    let mut previous = None;
+    let mut applied = None;
+    let mut last_edit = Instant::now();
+    while last_edit.elapsed() < Duration::from_secs(120) {
+        std::thread::sleep(Duration::from_millis(80));
+        // Editors may briefly replace or truncate a file during save.
+        let (Ok(json), Ok(scene)) = (fs::read_to_string(&camera), fs::read_to_string(&layout))
+        else {
+            continue;
+        };
+        let request = (json, scene);
+        if previous.as_ref() == Some(&request) {
+            continue;
+        }
+        let (json, scene) = previous.insert(request);
+        last_edit = Instant::now();
+        let Shot { full, views } = match serde_json::from_str(json.trim_start_matches('\u{feff}')) {
+            Ok(shot) => shot,
+            Err(error) => {
+                eprintln!("views.json: {error}");
+                continue;
+            }
+        };
+        if views.is_empty() {
+            return;
+        }
+        if applied.as_ref() != Some(scene) {
+            let live = match world::Live::draft(scene) {
+                Ok(live) => live,
+                Err(error) => {
+                    eprintln!("layout.json: {error}");
+                    continue;
+                }
+            };
+            app.insert_resource(live);
+            while app.world().resource::<world::Live>().draft_pending() {
+                assert!(
+                    last_edit.elapsed() < Duration::from_secs(10),
+                    "layout timeout"
+                );
+                app.update();
+            }
+            app.world_mut().remove_resource::<world::Live>();
+            applied = Some(scene.clone());
+        }
+        let target = if full { SIZE } else { PILOT };
+        if target != size {
+            size = target;
+            app.world_mut()
+                .resource_mut::<Assets<Image>>()
+                .get_mut(&handle)
+                .unwrap()
+                .resize(bevy::render::render_resource::Extent3d {
+                    width: size.x,
+                    height: size.y,
+                    depth_or_array_layers: 1,
+                });
+        }
+        capture_views(&mut app, &handle, size, views);
+        println!("Preview ready at {size} in {:?}", last_edit.elapsed());
+    }
+}
+
+fn capture_views(app: &mut App, handle: &Handle<Image>, size: UVec2, views: Vec<[f32; 5]>) {
     for (i, [x, z, tx, ty, tz]) in views.into_iter().enumerate() {
         {
             let mut walk = app.world_mut().resource_mut::<Walk>();
@@ -225,14 +325,19 @@ fn peek_views() {
         for _ in 0..12 {
             app.update();
         }
-        let frame = snapshot(&mut app, &handle);
+        let frame = snapshot(app, handle);
         assert_eq!(frame.size(), size);
         frame
             .try_into_dynamic()
             .unwrap()
             .into_rgb8()
-            .save(format!("target/preview/view-{i}.png"))
+            .save(format!("target/preview/view-{i}.part.png"))
             .unwrap();
+        std::fs::rename(
+            format!("target/preview/view-{i}.part.png"),
+            format!("target/preview/view-{i}.png"),
+        )
+        .unwrap();
     }
 }
 
