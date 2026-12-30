@@ -133,7 +133,7 @@ pub fn furnish(
     registry.insert_asset(
         "assets/desktop.png".into(),
         "desktop.png".as_ref(),
-        include_bytes!("../assets/desktop.png"),
+        asset_bytes!("desktop.png"),
     );
     // Six contiguous 1024px faces in WebGPU order (+X, -X, +Y, -Y, +Z, -Z).
     let mut cube = Image::new(
@@ -143,7 +143,7 @@ pub fn furnish(
             depth_or_array_layers: 6,
         },
         TextureDimension::D2,
-        include_bytes!("../assets/creekwood.rgb9e5").to_vec(),
+        asset_bytes!("creekwood.rgb9e5").to_vec(),
         TextureFormat::Rgb9e5Ufloat,
         default(),
     );

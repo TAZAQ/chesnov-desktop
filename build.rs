@@ -15,7 +15,7 @@ fn main() {
             if path.extension().is_some_and(|s| s == "glb" || s == "jpg") {
                 let key = path.strip_prefix("assets/world").unwrap();
                 let key = key.to_str().unwrap().replace('\\', "/");
-                entries.push(format!(r#"("{key}", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/world/{key}")) as &[u8])"#));
+                entries.push(format!(r#"("{key}", || asset_bytes!("world/{key}"))"#));
             }
         }
     }

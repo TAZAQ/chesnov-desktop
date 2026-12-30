@@ -9,11 +9,11 @@ const MATTRESS: f32 = 0.542;
 const CENTER: Vec2 = Vec2::new(40., 55.);
 
 static TOP: LazyLock<Vec<f32>> = LazyLock::new(|| {
-    let (_, bytes) = ASSETS
+    let (_, load) = ASSETS
         .iter()
         .find(|(path, _)| *path == "furniture/bed.glb")
         .expect("bed model");
-    let glb = gltf::Gltf::from_slice(bytes).expect("embedded bed");
+    let glb = gltf::Gltf::from_slice(load()).expect("bed model");
     let mut heights = vec![MATTRESS; COUNT];
     // The wooden frame has its own collider. Only sample the linens.
     for p in glb.meshes().skip(1).flat_map(|m| m.primitives()) {

@@ -1,0 +1,14 @@
+[alias]
+quick-check = [
+    "check", "--locked", "--tests", "--features", "dev-assets",
+    "--config", "profile.dev.debug=0", "--config", "profile.test.debug=0",
+]
+quick = [
+    "test", "--locked", "--release", "--target", "x86_64-pc-windows-msvc",
+    "--bin", "chesnov-desktop", "--features", "dev-assets", "--config", ".cargo/quick.toml",
+    "--", "--test-threads=1",
+]
+quick-build = [
+    "build", "--locked", "--release", "--target", "x86_64-pc-windows-msvc",
+    "--bin", "chesnov-desktop", "--features", "dev-assets", "--config", ".cargo/quick.toml",
+]

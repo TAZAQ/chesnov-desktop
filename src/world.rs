@@ -9,7 +9,8 @@ use bevy::{asset::io::embedded::EmbeddedAssetRegistry, prelude::*};
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock, time::Duration};
 
-const ASSETS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/models.rs"));
+type AssetSource = (&'static str, fn() -> &'static [u8]);
+const ASSETS: &[AssetSource] = include!(concat!(env!("OUT_DIR"), "/models.rs"));
 const DEFAULT: &str = include_str!("../assets/world/layout.json");
 // High walnut shelf built into house/shell.glb.
 const WALL_SHELF: Transform = Transform::from_xyz(-4.32, 2.0085, 2.82);
@@ -696,8 +697,8 @@ fn spawn(
     server: Res<AssetServer>,
     live: Option<ResMut<Live>>,
 ) {
-    for &(path, bytes) in ASSETS {
-        registry.insert_asset(format!("assets/world/{path}").into(), path.as_ref(), bytes);
+    for &(path, load) in ASSETS {
+        registry.insert_asset(format!("assets/world/{path}").into(), path.as_ref(), load());
     }
     let layout = live
         .and_then(|mut l| l.initial())

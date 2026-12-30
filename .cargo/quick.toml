@@ -1,0 +1,6 @@
+# Only the two local aliases opt in. Reuse the normal optimized Bevy dependencies.
+[profile.release.package.chesnov-desktop]
+opt-level = 0
+incremental = true
+debug-assertions = true
+overflow-checks = true

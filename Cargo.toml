@@ -7,6 +7,10 @@ version = "0.14.3-dev"
 edition = "2024"
 publish = false
 
+[features]
+# Local iteration only. Default builds remain self-contained.
+dev-assets = []
+
 [dependencies]
 gltf = { version = "1.4", default-features = false, features = ["utils"] }
 serde = { version = "1", features = ["derive"] }

@@ -1,5 +1,24 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+// Keep the same embedded:// paths and loaders in both modes. During local
+// iteration, read each large asset once per process instead of linking it.
+macro_rules! asset_bytes {
+    ($path:literal) => {{
+        #[cfg(feature = "dev-assets")]
+        {
+            const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/", $path);
+            static BYTES: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+                std::fs::read(PATH).unwrap_or_else(|e| panic!("Cannot read {PATH}: {e}"))
+            });
+            BYTES.as_slice()
+        }
+        #[cfg(not(feature = "dev-assets"))]
+        {
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/", $path)).as_slice()
+        }
+    }};
+}
+
 mod ambience;
 mod breeze;
 mod garden;

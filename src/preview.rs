@@ -191,16 +191,56 @@ fn input_only_moves_and_grabs_the_cursor_when_focused() {
 }
 
 // The POC uses one native 21:9 target for rendering, timing and capture.
-const SIZE: UVec2 = if option_env!("CHESNOV_PILOT").is_some() {
-    UVec2::new(1920, 810)
-} else {
-    UVec2::new(5120, 2160)
-};
+const SIZE: UVec2 = UVec2::new(5120, 2160);
+
+// Only scouting shots can run smaller. Measurements always use SIZE.
+fn preview_size() -> UVec2 {
+    if std::env::var("CHESNOV_PILOT").as_deref() == Ok("1") {
+        UVec2::new(1920, 810)
+    } else {
+        SIZE
+    }
+}
+
+#[test]
+#[ignore = "take selected stills without recompiling camera positions"]
+fn peek_views() {
+    // Standing position (x, z) and look-at point (x, y, z), in metres.
+    let views: Vec<[f32; 5]> = match std::env::var("CHESNOV_VIEWS") {
+        Ok(json) => serde_json::from_str(&json).expect("expected [[x,z,tx,ty,tz], ...]"),
+        Err(_) => vec![[0., -3.1, 0., 1.1, -13.]],
+    };
+    assert!(!views.is_empty(), "at least one view is required");
+    let size = preview_size();
+    let (mut app, handle) = loaded_profile(None, size);
+    for (i, [x, z, tx, ty, tz]) in views.into_iter().enumerate() {
+        {
+            let mut walk = app.world_mut().resource_mut::<Walk>();
+            walk.position = Vec2::new(x, z);
+            let delta = Vec3::new(tx, ty, tz) - walk.camera().translation;
+            walk.yaw = (-delta.x).atan2(-delta.z);
+            walk.pitch = delta.y.atan2(delta.xz().length());
+            walk.hud = false;
+        }
+        for _ in 0..12 {
+            app.update();
+        }
+        let frame = snapshot(&mut app, &handle);
+        assert_eq!(frame.size(), size);
+        frame
+            .try_into_dynamic()
+            .unwrap()
+            .into_rgb8()
+            .save(format!("target/preview/view-{i}.png"))
+            .unwrap();
+    }
+}
 
 #[test]
 #[ignore = "GPU walkthrough"]
 fn check_outing() {
-    let (mut app, handle) = loaded_offscreen();
+    let size = preview_size();
+    let (mut app, handle) = loaded_profile(None, size);
     for (i, (name, x, z, tx, tz, pitch)) in [
         ("vestibule", 0.17, 2.72, 2.45, 5.25, -0.27),
         ("shoes", 2.32, 3.49, 2.06, 4.52, -0.943),
@@ -266,7 +306,7 @@ fn check_outing() {
             .try_into_dynamic()
             .unwrap()
             .into_rgb8();
-        assert_eq!(image.dimensions(), (SIZE.x, SIZE.y));
+        assert_eq!(image.dimensions(), (size.x, size.y));
         image.save(format!("target/preview/{name}.png")).unwrap();
         let w = app.world_mut();
         let (visible, transform) = w
@@ -301,17 +341,14 @@ fn check_outing() {
             println!("Depth substitutes {original} -> {depth} triangles before culling");
             assert!(original > 1_000_000 && depth > 0 && depth * 2 < original);
         }
-        println!("GARDEN {name} {}x{}", SIZE.x, SIZE.y);
+        println!("GARDEN {name} {}x{}", size.x, size.y);
     }
-}
-
-fn offscreen(with_event_loop: bool) -> (App, Handle<Image>) {
-    render_target(with_event_loop, true)
 }
 
 fn render_target(
     with_event_loop: bool,
     synchronous_pipeline_compilation: bool,
+    size: UVec2,
 ) -> (App, Handle<Image>) {
     let mut app = App::new();
     let plugins = DefaultPlugins
@@ -357,7 +394,7 @@ fn render_target(
         })
         .in_set(RenderSystems::Cleanup),
     );
-    let mut target = Image::new_target_texture(SIZE.x, SIZE.y, TextureFormat::Rgba8UnormSrgb, None);
+    let mut target = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
     target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let handle = app.world_mut().resource_mut::<Assets<Image>>().add(target);
     let view = RenderTarget::from(handle.clone());
@@ -408,7 +445,7 @@ fn measure_pacing() {
     use bevy::winit::{EventLoopProxyWrapper, WinitSettings, WinitUserEvent};
     use pacing::Mode::*;
     use walk::Light::*;
-    let (mut app, _image) = offscreen(true);
+    let (mut app, _image) = render_target(true, true, SIZE);
     pacing::install(&mut app);
     let phases = [
         (Active, Day),
@@ -657,7 +694,7 @@ fn measure_portal() {
 #[ignore = "exercise startup, asynchronous scene loading and camera handoff at 5120 x 2160"]
 fn measure_opening() {
     // Match the executable's default asynchronous pipeline compilation.
-    let (mut app, _target) = render_target(false, false);
+    let (mut app, _target) = render_target(false, false, SIZE);
     app.insert_resource(walk::begin());
     app.world_mut().spawn(Window {
         focused: true,
@@ -821,11 +858,11 @@ fn check_passage() {
 }
 
 pub(crate) fn loaded_offscreen() -> (App, Handle<Image>) {
-    loaded_profile(None)
+    loaded_profile(None, SIZE)
 }
 
-fn loaded_profile(profile: Option<world::Live>) -> (App, Handle<Image>) {
-    let (mut app, handle) = offscreen(false);
+fn loaded_profile(profile: Option<world::Live>, size: UVec2) -> (App, Handle<Image>) {
+    let (mut app, handle) = render_target(false, true, size);
     if let Some(live) = profile {
         app.insert_resource(live);
     }
@@ -1489,7 +1526,7 @@ fn film_visits_both_surfaces() {
 #[ignore = "measure walking at native resolution"]
 fn measure_hike() {
     // Match startup, GPU warmup and asynchronous pipeline creation in the EXE.
-    let (mut app, handle) = render_target(false, false);
+    let (mut app, handle) = render_target(false, false, SIZE);
     app.insert_resource(walk::begin());
     app.world_mut().spawn(Window {
         focused: true,
@@ -2091,7 +2128,7 @@ fn check_live_profile() {
     fs::write(&file, &source).unwrap();
     let mut profile = world::Live::benchmark(root.into());
     profile.path = Some(file.clone());
-    let (mut app, _) = loaded_profile(Some(profile));
+    let (mut app, _) = loaded_profile(Some(profile), SIZE);
     fn find(app: &mut App, id: &str) -> Option<Entity> {
         let w = app.world_mut();
         w.query::<(Entity, &world::Object)>()

@@ -167,6 +167,40 @@ Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest -ErrorAction St
 
 Нужны Git, rustup с хостом x64 MSVC, Visual Studio Build Tools с C++ и Windows SDK, PowerShell 7.3 или новее. Точную версию Rust задаёт `rust-toolchain.toml`. Запускай из корня проекта без прав администратора.
 
+### Короткий цикл разработки
+
+При правках расстановки открой копию JSON через `--layout` и редактируй её на ходу, как описано в разделе [«Предметы и моды»](#предметы-и-моды). Для правок Rust выбери нужную команду.
+
+| Команда | Когда применять |
+| --- | --- |
+| `cargo quick-check` | Проверить типы в коде и тестах без линковки |
+| `cargo quick library::` | Запустить тесты одного модуля. Проверь число выполненных тестов |
+| `cargo quick` | Прогнать все обычные тесты приложения без интеграционного запуска EXE |
+| `cargo quick --ignored borrow_and_return` | Проверить перенос и возврат книги на GPU. Для другой механики подставь имя её теста |
+| `cargo quick-build` | Собрать локальный EXE для игры без упаковки |
+
+Для проверки вида задай один или несколько ракурсов в метрах. Первые два числа задают положение игрока по X и Z, остальные три задают точку взгляда по X, Y, Z. Команда сохраняет `target/preview/view-0.png`, `view-1.png` и так далее за одну загрузку сцены. При смене координат и разрешения перекомпиляция не нужна.
+
+```powershell
+$env:CHESNOV_VIEWS='[[0.82,3.58,1.06,0.84,4.996],[0,-3.1,0,1.1,-13]]'
+try {
+    $env:CHESNOV_PILOT='1'
+    cargo quick --ignored peek_views
+    Remove-Item Env:CHESNOV_PILOT
+    cargo quick --ignored peek_views
+} finally {
+    Remove-Item Env:CHESNOV_VIEWS,Env:CHESNOV_PILOT -ErrorAction SilentlyContinue
+}
+```
+
+Для небольших правок достаточно профильных тестов и при необходимости одного контрольного кадра. Видео записываем по запросу. Замеры FPS проводим на обычной оптимизированной сборке.
+
+`quick` и `quick-build` используют готовые зависимости Windows x64 из `target`. При первом запуске Cargo может собирать их несколько минут. [Локальный профиль](.cargo/quick.toml) включает инкрементальную сборку, проверки переполнения и отладочные проверки для кода приложения. Модели, текстуры и небо с флагом `dev-assets` читаются из исходного каталога при запуске. Для обновления этих файлов перезапусти приложение. При изменении списка файлов повтори сборку.
+
+**Локальный EXE привязан к этой копии проекта.** `cargo quick-build` пишет в `target/x86_64-pc-windows-msvc/release/chesnov-desktop.exe`, как и обычная сборка. Для передачи на другой компьютер используй проверенный архив из `dist/`.
+
+### Полная проверка перед слиянием или выпуском
+
 ```powershell
 powershell.exe -NoProfile -File .\tests\RestorePoint.Tests.ps1
 pwsh -NoProfile -File .\scripts\Build.ps1
@@ -193,7 +227,7 @@ ffmpeg -n -f s16le -ar 24000 -ac 2 -i target/steps.pcm -af volume=21dB target/st
 
 ### Проверить сцену на GPU
 
-Графические проверки по умолчанию идут в 5120 × 2160. Чтобы быстро проверить ракурсы в 1920 × 810, задай `$env:CHESNOV_PILOT=1`, запусти только `check_outing`, затем выполни `Remove-Item Env:CHESNOV_PILOT` перед полным прогоном. Размер задан константой `SIZE` в [src/preview.rs](src/preview.rs). Основное приложение использует текущее разрешение своего окна. На машине с графическим адаптером выполни из корня проекта
+Графические проверки идут в 5120 × 2160. Переменная `$env:CHESNOV_PILOT=1` включает 1920 × 810 только для `peek_views` и `check_outing`. Основное приложение использует текущее разрешение своего окна. На машине с графическим адаптером выбери нужную проверку из корня проекта
 
 ```powershell
 cargo test --locked --release --target x86_64-pc-windows-msvc --bin chesnov-desktop render_walkthrough -- --ignored --nocapture
