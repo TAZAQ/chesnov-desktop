@@ -240,25 +240,15 @@ fn paint(data: &mut [u8], state: Display) {
     c.block(8, 9, 168, 82, 9, [4, 17, 20, 255]);
     let ink = if state.blocked { AMBER } else { MINT };
     let cm = state.cm as usize;
-    let x = if cm < 100 { 32 } else { 23 };
-    if cm >= 100 {
-        c.digit(x - 10, 20, 1, 3, ink);
-    }
-    c.digit(x + 26, 20, cm / 10 % 10, 3, ink);
-    c.digit(x + 62, 20, cm % 10, 3, ink);
-    // Compact cm mark next to the readout.
-    let x = x + 99;
-    for (a, b) in [
-        ((0, 0), (10, 0)),
-        ((0, 0), (0, 14)),
-        ((0, 14), (10, 14)),
-        ((17, 0), (17, 14)),
-        ((17, 0), (33, 0)),
-        ((25, 0), (25, 14)),
-        ((33, 0), (33, 14)),
-    ] {
-        c.line((x + a.0, 60 + a.1), (x + b.0, 60 + b.1), ink);
-    }
+    // The leading 1 uses only the right edge of a seven-segment digit.
+    let tens = if cm >= 100 {
+        c.digit(29, 20, 1, 3, ink);
+        65
+    } else {
+        59
+    };
+    c.digit(tens, 20, cm / 10 % 10, 3, ink);
+    c.digit(tens + 36, 20, cm % 10, 3, ink);
     for i in 0..6 {
         let x = 220 + 74 * i as i32;
         let active = state.selected == Some(i) || i == 2 && state.memory;
