@@ -72,18 +72,65 @@ fn silhouette(mesh: &Mesh) -> Option<Mesh> {
     )
 }
 
+// The ceiling cup and cable share a metal primitive in the scan. Separate
+// their faces once so the cable pivots without rotating the ceiling cup.
+#[derive(Component)]
+pub(crate) struct CeilingCup;
+
+fn mounting(mesh: &Mesh) -> Option<(Mesh, Mesh)> {
+    let VertexAttributeValues::Float32x3(xyz) =
+        mesh.try_attribute(Mesh::ATTRIBUTE_POSITION).ok()?
+    else {
+        return None;
+    };
+    let mut hanging = Vec::new();
+    let mut fixed = Vec::new();
+    let indices: Vec<_> = mesh.indices()?.iter().collect();
+    for face in indices.as_chunks::<3>().0 {
+        let dst = if face.iter().all(|&i| xyz[i][1] >= 1.12) {
+            &mut fixed
+        } else {
+            &mut hanging
+        };
+        dst.extend(face.map(|i| i as u32));
+    }
+    if fixed.is_empty() || hanging.is_empty() {
+        return None;
+    }
+    let piece = |faces| mesh.clone().with_inserted_indices(Indices::U32(faces));
+    Some((piece(hanging), piece(fixed)))
+}
+
 pub fn prepare(
     event: On<WorldInstanceReady>,
     children: Query<&Children>,
     mut commands: Commands,
-    objects: Query<(&Mesh3d, &GltfMaterialName)>,
+    objects: Query<(
+        &Mesh3d,
+        &GltfMaterialName,
+        &MeshMaterial3d<StandardMaterial>,
+    )>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let mut shared = std::collections::HashMap::new();
     for entity in children.iter_descendants(event.entity) {
-        let Ok((source, name)) = objects.get(entity) else {
+        let Ok((source, name, material)) = objects.get(entity) else {
             continue;
         };
+        if name.0 == "modern_ceiling_lamp_01"
+            && let Some((moving, fixed)) = meshes.get(&source.0).and_then(mounting)
+        {
+            commands
+                .entity(entity)
+                .insert(Mesh3d(meshes.add(moving)))
+                .with_child((
+                    CeilingCup,
+                    Mesh3d(meshes.add(fixed)),
+                    material.clone(),
+                    NotShadowCaster,
+                ));
+            continue;
+        }
         if !matches!(
             name.0.as_str(),
             "rock_moss_set_01"

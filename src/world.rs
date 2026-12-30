@@ -1,8 +1,9 @@
 //! Layout is authoring data. The live pose belongs to the ECS entity, not
 //! its render meshes. Only the visual child inherits the scan's unit scale.
 mod geometry;
+mod linen;
 mod packs;
-use crate::{scene, walk::Walk};
+use crate::{handling::Target, scene, walk::Walk};
 use bevy::{asset::io::embedded::EmbeddedAssetRegistry, prelude::*};
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock, time::Duration};
@@ -94,12 +95,43 @@ impl Part {
     }
     fn interaction_body(&self) -> Option<Body> {
         // Only the clamp touches the desk. Keep the full arm for ball impacts.
-        self.body.map(|b| {
-            if self.model == "props/lamp" {
-                Body::fixed([0.064, 0.5, 0.064].map(|v| v * self.scale))
-            } else {
-                b
-            }
+        let b = self.body?;
+        match self.model.as_str() {
+            "props/lamp" => Some(Body::fixed([0.064, 0.5, 0.064].map(|v| v * self.scale))),
+            "house/hall" => None,
+            "furniture/bed" => Some(Body {
+                surface: true,
+                ..Body::fixed([1.52, 0.542, 2.2].map(|v| v * self.scale))
+            }),
+            _ => Some(b),
+        }
+    }
+
+    // Board origins and tops in the unscaled GLB's local frame.
+    fn boards(&self) -> impl Iterator<Item = (Body, Transform)> + '_ {
+        let panels: &[([f32; 3], [f32; 3], bool)] = match self.model.as_str() {
+            "furniture/bed" => &[([0., 0.33, 1.041], [1.507, 0.848, 0.118], false)],
+            "house/hall" => &[
+                ([-0.205, 0., -0.074], [0.07, 3.33, 1.405], false),
+                ([0.05, 0.402, -0.05], [0.441, 0.068, 1.256], true),
+                ([0.045, 1.924, -0.05], [0.4, 0.051, 1.341], true),
+                ([0.05, 0., -0.61], [0.385, 0.402, 0.06], false),
+                ([0.05, 0., 0.51], [0.385, 0.402, 0.06], false),
+                ([-0.149, 1.497, -0.05], [0.042, 0.084, 1.532], false),
+                ([-0.039, 1.517, -0.53], [0.186, 0.076, 0.038], false),
+                ([-0.039, 1.517, -0.06], [0.186, 0.076, 0.038], false),
+                ([-0.039, 1.517, 0.41], [0.186, 0.076, 0.038], false),
+            ],
+            _ => &[],
+        };
+        panels.iter().map(|&(at, size, surface)| {
+            (
+                Body {
+                    surface,
+                    ..Body::fixed(size.map(|v| v * self.scale))
+                },
+                Transform::from_translation(Vec3::from(at) * self.scale),
+            )
         })
     }
     fn cloneable(&self) -> bool {
@@ -211,9 +243,11 @@ pub struct Room {
     pub lamp: Vec3,
     pub display: Transform,
     pub bed: Transform,
+    beds: Vec<(Transform, f32)>,
     rug: Transform,
     pub solids: Vec<(Body, Transform)>,
     pub ball_parts: Vec<(Body, Transform)>,
+    pub targets: Vec<Target>,
     pub desk_parts: Vec<(Body, Transform)>,
 }
 impl Room {
@@ -233,7 +267,26 @@ impl Room {
         }
     }
 
-    fn record(&mut self, part: &Part, pose: Transform) {
+    pub fn bedding(&self, base: Transform) -> Option<f32> {
+        self.beds
+            .iter()
+            .find(|(t, _)| t.translation.distance_squared(base.translation) < 1e-8)
+            .map(|&(_, s)| s)
+    }
+
+    pub fn top(&self, surface: Body, base: Transform, item: Body, pose: Transform) -> f32 {
+        if let Some(scale) = self.bedding(base) {
+            let at = base.rotation.inverse() * (pose.translation - base.translation) / scale;
+            let turn = (base.rotation.inverse() * pose.rotation)
+                .to_euler(EulerRot::YXZ)
+                .0;
+            return base.translation.y
+                + scale * linen::support(at.xz(), item.half().xz() / scale, turn, item.round);
+        }
+        base.translation.y + surface.size[1]
+    }
+
+    fn record(&mut self, id: Entity, part: &Part, pose: Transform) {
         match part.id.as_str() {
             "lamp" => self.lamp = pose.transform_point(Vec3::new(0., 0.692, -0.177)),
             "laptop" => self.display = pose * Transform::from_xyz(0., 0.137, -0.156),
@@ -242,12 +295,27 @@ impl Room {
             _ => {}
         }
         // The player can step over small props. The ball still hits them.
-        if let Some(b) = part.body {
+        if part.model == "furniture/bed" {
+            self.beds.push((pose, part.scale));
+        }
+        self.solids
+            .extend(part.boards().map(|(b, t)| (b, pose * t)));
+        let collision = if part.model == "props/lamp" {
+            part.body
+        } else {
+            part.interaction_body()
+        };
+        if let Some(b) = collision {
             if b.mode != Mode::Carry {
                 self.solids.push((b, pose));
-            } else if part.model != "props/laptop" {
-                self.ball_parts.push((b, pose));
+            } else {
+                self.targets
+                    .push(Target::prop(id, b, pose, part.model == "props/laptop"));
             }
+        }
+        if part.model == "house/pendant" {
+            self.targets
+                .push(Target::pendant(id, pose, part.pose(), part.scale));
         }
 
         // Local dimensions taken from the GLBs. These follow the same live
@@ -270,10 +338,6 @@ impl Room {
                 panel([0.067, 0.398, 0.042], Vec3::new(0.005, 0.812, -0.299), 0.);
                 panel([0.38, 0.016, 0.25], Vec3::new(0.005, 0.806, -0.275), 0.);
             }
-            "props/laptop" => {
-                panel([0.382, 0.021, 0.261], Vec3::ZERO, 0.);
-                panel([0.382, 0.242, 0.012], Vec3::new(0., 0.018, -0.128), -0.278);
-            }
             "house/deck" => {
                 // Slats are closer together than the diameter of the ball.
                 // Keep the opening on the west side for the stairs.
@@ -293,7 +357,7 @@ impl Room {
                     Some(name) => BAKED.0[name].pose() * part.pose(),
                     None => part.pose(),
                 };
-                room.record(part, pose);
+                room.record(Entity::PLACEHOLDER, part, pose);
             }
             room
         });
@@ -304,17 +368,25 @@ impl Room {
 fn sync_room(
     changes: Query<(), (With<Object>, Changed<GlobalTransform>)>,
     mut removed: RemovedComponents<Object>,
-    objects: Query<(&Object, &GlobalTransform)>,
+    objects: Query<(Entity, &Object, &GlobalTransform)>,
     layout: Res<Layout>,
     mut walk: ResMut<Walk>,
 ) {
-    if removed.read().count() == 0 && changes.is_empty() && !layout.is_changed() {
+    if removed.read().count() == 0
+        && changes.is_empty()
+        && !layout.is_changed()
+        && !walk
+            .room
+            .targets
+            .first()
+            .is_some_and(|p| p.id == Entity::PLACEHOLDER)
+    {
         return;
     }
     let mut room = Room::with_stand();
-    for (id, pose) in &objects {
+    for (entity, id, pose) in &objects {
         if let Some(part) = layout.0.get(&id.0) {
-            room.record(part, pose.compute_transform());
+            room.record(entity, part, pose.compute_transform());
         }
     }
     walk.room = room;
@@ -484,6 +556,9 @@ fn add(commands: &mut Commands, server: &AssetServer, p: &Part) -> Entity {
         entity.insert(scene::Sandals(p.pose()));
     }
     let id = entity.id();
+    for (body, local) in p.boards() {
+        commands.spawn((ChildOf(id), body, local));
+    }
     visual(commands, server, id, p);
     scene::attach_lights(commands, id, &p.id);
     id
@@ -524,12 +599,12 @@ fn spawn(
 // the state of anything the artist did not change, even during a drag.
 pub(crate) fn reload(
     mut commands: Commands,
-    server: Res<AssetServer>,
+    (server, ready): (Res<AssetServer>, Option<Res<scene::Bulb>>),
     (time, keys): (Res<Time<Real>>, Res<ButtonInput<KeyCode>>),
     (mut live, mut current): (ResMut<Live>, ResMut<Layout>),
     objects: Query<(Entity, &Object, &Children, Option<&ChildOf>)>,
     visuals: Query<(), With<Visual>>,
-    ready: Option<Res<scene::Bulb>>,
+    boards: Query<(), (With<Body>, Without<Object>)>,
 ) {
     let force = keys.just_pressed(KeyCode::F5);
     if ready.is_none() {
@@ -561,7 +636,7 @@ pub(crate) fn reload(
         }
         commands
             .entity(entity)
-            .remove::<crate::handling::Falling>()
+            .remove::<crate::handling::Motion>()
             .insert(p.pose());
         if let Some(parent) = &p.parent {
             commands
@@ -579,10 +654,21 @@ pub(crate) fn reload(
             commands.entity(entity).insert(scene::Sandals(p.pose()));
         }
         if p.model != prev.model || p.scale != prev.scale || p.geometry != prev.geometry {
+            let mut pieces = p.boards();
             for child in children.iter() {
+                if boards.contains(child) {
+                    if let Some(piece) = pieces.next() {
+                        commands.entity(child).insert(piece);
+                    } else {
+                        commands.entity(child).despawn();
+                    }
+                }
                 if visuals.contains(child) {
                     commands.entity(child).despawn();
                 }
+            }
+            for (b, t) in pieces {
+                commands.spawn((ChildOf(entity), b, t));
             }
             visual(&mut commands, &server, entity, p);
         }

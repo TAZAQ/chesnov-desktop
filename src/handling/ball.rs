@@ -1,14 +1,17 @@
 //! The basketball is one persistent entity. Picking it up suspends the
 //! fixed-step integrator until release, including a walk through either exit.
-use super::{Hands, open_space, stand};
-use crate::{garden, walk::Walk, world::Room};
+use super::{impact::Target, open_space, stand};
+use crate::{
+    garden,
+    world::{Body, Room},
+};
 use bevy::{
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 
 pub(super) const RADIUS: f32 = 0.12;
-const MASS: f32 = 0.62;
+pub(super) const MASS: f32 = 0.62;
 pub(super) const HOME: Vec3 = Vec3::new(
     stand::BASE.1.translation.x,
     stand::BASE.0.size[1] + RADIUS,
@@ -36,7 +39,7 @@ fn clear(p: Vec2) -> bool {
 
 #[derive(Component, Default)]
 pub(crate) struct Ball {
-    velocity: Vec3,
+    pub(super) velocity: Vec3,
     spin: Vec3,
 }
 
@@ -130,10 +133,15 @@ impl Ball {
         let steps = (delta.length() / (RADIUS * 0.42)).ceil().max(1.) as usize;
         for _ in 0..steps {
             self.displace(p, delta / steps as f32, room);
+            for prop in &room.targets {
+                if let Some((n, depth)) = prop.contact(*p) {
+                    *p += n * depth;
+                }
+            }
         }
     }
 
-    fn step(&mut self, t: &mut Transform, dt: f32, room: &Room) {
+    pub(super) fn step(&mut self, t: &mut Transform, dt: f32, room: &mut Room) {
         // A returned ball rests on a fixed mount until picked up.
         if t.translation == HOME && self.velocity == Vec3::ZERO && self.spin == Vec3::ZERO {
             return;
@@ -144,6 +152,9 @@ impl Ball {
         for _ in 0..steps {
             self.velocity.y -= 9.81 * h;
             self.displace(p, self.velocity * h, room);
+            for target in &mut room.targets {
+                self.impact(p, target);
+            }
             t.rotation = (Quat::from_scaled_axis(self.spin * h) * t.rotation).normalize();
         }
         if self.velocity.length_squared() < 0.0004 && self.spin.length_squared() < 0.1 {
@@ -180,35 +191,128 @@ impl Ball {
             .chain(&room.ball_parts)
             .chain(&room.desk_parts)
         {
-            let half = body.half();
-            let local = base.rotation.inverse() * (*p - base.translation) - Vec3::Y * half.y;
-            let closest = if body.round {
-                let xz = local.xz().clamp_length_max(half.x);
-                Vec3::new(xz.x, local.y.clamp(-half.y, half.y), xz.y)
-            } else {
-                local.clamp(-half, half)
-            };
-            let delta = local - closest;
-            if let Some(n) = delta.try_normalize() {
-                self.contact(p, base.rotation * n, RADIUS - delta.length(), 0.74);
+            let soft = body.surface && room.bedding(base).is_some();
+            let mut shape = body;
+            if soft
+                && p.xz().distance_squared(base.translation.xz())
+                    < (body.half().length() + RADIUS).powi(2)
+            {
+                let patch = Body {
+                    round: true,
+                    ..Body::fixed([0.11, 0.12, 0.11])
+                };
+                shape.size[1] = room.top(body, base, patch, Transform::from_translation(*p))
+                    - base.translation.y;
+            }
+            if let Some((n, depth)) = overlap(*p, shape, base) {
+                self.contact(p, n, depth, if soft { 0.24 } else { 0.74 });
+            }
+        }
+    }
+
+    pub(super) fn impact(&mut self, p: &mut Vec3, target: &mut Target) {
+        let Some((n, depth)) = target.contact(*p) else {
+            return;
+        };
+        *p += n * depth;
+        let point = *p - n * RADIUS;
+        let (speed, inverse_mass) = target.response(point, n);
+        let closing = speed - self.velocity.dot(n);
+        if closing <= 0. {
+            return;
+        }
+        let restitution = if closing > 0.43 { 0.62 } else { 0. };
+        let j = (1. + restitution) * closing / (MASS.recip() + inverse_mass);
+        self.velocity += n * (j / MASS);
+        target.push(point, -n * j);
+        let along = self.velocity - n * self.velocity.dot(n);
+        self.velocity -= along * 0.025;
+        self.spin = self.spin.lerp(n.cross(along) / RADIUS, 0.24);
+    }
+
+    // If a downward sweep traps the ball against a support, keep the base
+    // above it and let the ball roll out instead of forcing it through the deck.
+    pub(super) fn under_base(&mut self, p: Vec3, item: &mut Target) -> bool {
+        if p.y > item.pose.translation.y || p.y + RADIUS <= item.pose.translation.y {
+            return false;
+        }
+        let Some((n, _)) = item.contact(p) else {
+            return false;
+        };
+        if n.y >= -0.1 {
+            return false;
+        }
+        let away = (p - item.pose.translation)
+            .with_y(0.)
+            .normalize_or(item.pose.rotation * Vec3::Z);
+        self.velocity += away * (0.78 - self.velocity.dot(away)).max(0.);
+        item.pose.translation.y = p.y + RADIUS;
+        true
+    }
+
+    // Substep even a one-frame jump from the floor to the cursor. A thin
+    // laptop base can otherwise pass all the way through a resting ball.
+    pub(super) fn sweep(
+        &mut self,
+        p: &mut Vec3,
+        prop: &mut Target,
+        to: Transform,
+        dt: f32,
+        room: &Room,
+    ) {
+        let from = prop.pose;
+        let delta = to.translation - from.translation;
+        let steps = ((delta.length() + from.rotation.angle_between(to.rotation) * 0.25)
+            / (RADIUS * 0.35))
+            .ceil()
+            .clamp(1., 160.) as usize;
+        let velocity = (delta / dt.max(0.001)).clamp_length_max(3.);
+        let mut stopped = false;
+        for step in 1..=steps {
+            let k = step as f32 / steps as f32;
+            prop.pose.translation = from.translation.lerp(to.translation, k);
+            prop.pose.rotation = from.rotation.slerp(to.rotation, k);
+            if delta.y < 0. && !stopped && self.under_base(*p, prop) {
+                stopped = true;
+            }
+            if stopped {
+                prop.pose.translation.y = p.y + RADIUS;
+                continue;
+            }
+            if let Some((n, depth)) = prop.contact(*p) {
+                *p += n * depth;
+                self.velocity += n * (velocity - self.velocity).dot(n).max(0.);
+                self.displace(p, Vec3::ZERO, room);
             }
         }
     }
 }
 
-pub(super) fn step_ball(
-    time: Res<Time<Fixed>>,
-    walk: Res<Walk>,
-    hands: Res<Hands>,
-    mut ball: Single<(&mut Ball, &mut Transform)>,
-) {
-    if hands.holding_ball() {
-        return;
+pub(super) fn overlap(p: Vec3, body: Body, base: Transform) -> Option<(Vec3, f32)> {
+    let half = body.half();
+    let local = base.rotation.inverse() * (p - base.translation) - Vec3::Y * half.y;
+    if (local.abs() - half).max_element() >= RADIUS {
+        return None;
     }
-    let (b, t) = &mut *ball;
-    let mut next = **t;
-    b.step(&mut next, time.delta_secs(), &walk.room);
-    t.set_if_neq(next);
+    let closest = if body.round {
+        let xz = local.xz().clamp_length_max(half.x);
+        Vec3::new(xz.x, local.y.clamp(-half.y, half.y), xz.y)
+    } else {
+        local.clamp(-half, half)
+    };
+    let delta = local - closest;
+    let distance = delta.length();
+    if distance >= RADIUS {
+        return None;
+    }
+    if let Some(n) = delta.try_normalize() {
+        return Some((base.rotation * n, RADIUS - distance));
+    }
+    let gaps = half - local.abs();
+    let i = gaps.min_position();
+    let mut axis = Vec3::ZERO;
+    axis[i] = local[i].signum();
+    Some((base.rotation * axis, RADIUS + gaps[i]))
 }
 
 #[cfg(test)]
@@ -216,11 +320,12 @@ mod tests {
     use super::*;
     #[test]
     fn rebounds_from_monitor_and_open_laptop() {
-        let room = Room::initial();
+        let mut room = Room::initial();
         let laptop = room.display;
-        for (center, front) in [
-            (Vec3::new(-2.66, 1.27, -0.185), Vec3::Z),
-            (laptop.translation, laptop.rotation * Vec3::Z),
+        for (center, front, min_rebound) in [
+            (Vec3::new(-2.66, 1.27, -0.185), Vec3::Z, 3.),
+            // The laptop, unlike the mounted monitor, takes some momentum.
+            (laptop.translation, laptop.rotation * Vec3::Z, 0.6),
         ] {
             let start = center + front * 0.39 + Vec3::Y * 0.047;
             let mut t = Transform::from_translation(start);
@@ -229,10 +334,14 @@ mod tests {
                 ..default()
             };
             for _ in 0..4 {
-                ball.step(&mut t, 1. / 60., &room);
+                ball.step(&mut t, 1. / 60., &mut room);
                 assert!((t.translation - center).dot(front) > 0.079, "{t:?}");
             }
-            assert!(ball.velocity.dot(front) > 3., "rebound {:?}", ball.velocity);
+            assert!(
+                ball.velocity.dot(front) > min_rebound,
+                "rebound {:?}",
+                ball.velocity
+            );
             let mut held = start;
             for _ in 0..3 {
                 ball.carry(&mut held, center - front * 0.2, 1. / 30., &room);
@@ -243,7 +352,7 @@ mod tests {
 
     #[test]
     fn rail_stops_low_throws_but_allows_lobs_on_three_sides() {
-        let room = Room::initial();
+        let mut room = Room::initial();
         for (edge, away) in [
             (Vec3::new(0., 0., -6.), Vec3::NEG_Z),
             (Vec3::new(4.43, 0., -3.84), Vec3::X),
@@ -254,7 +363,7 @@ mod tests {
                 let mut ball = Ball::default();
                 ball.launch(away);
                 for _ in 0..16 {
-                    ball.step(&mut t, 1. / 60., &room);
+                    ball.step(&mut t, 1. / 60., &mut room);
                 }
                 let travel = (t.translation - edge).dot(away);
                 assert!(
@@ -267,18 +376,18 @@ mod tests {
         let mut ball = Ball::default();
         ball.launch(Vec3::NEG_X);
         for _ in 0..12 {
-            ball.step(&mut t, 1. / 60., &room);
+            ball.step(&mut t, 1. / 60., &mut room);
         }
         assert!(t.translation.x < -4.7);
     }
 
     #[test]
     fn seated_ball_stays_put() {
-        let room = Room::initial();
+        let mut room = Room::initial();
         let mut t = home_pose();
         let mut ball = Ball::default();
         for _ in 0..240 {
-            ball.step(&mut t, 1. / 60., &room);
+            ball.step(&mut t, 1. / 60., &mut room);
         }
         assert_eq!(t, home_pose());
     }
@@ -288,10 +397,10 @@ mod tests {
         // A clear patch at the near corner, away from the laptop and phone.
         let mut t = Transform::from_xyz(1.80, 1.7, 1.08);
         let mut ball = Ball::default();
-        let room = Room::initial();
+        let mut room = Room::initial();
         let mut bounced = false;
         for _ in 0..360 {
-            ball.step(&mut t, 1. / 60., &room);
+            ball.step(&mut t, 1. / 60., &mut room);
             assert!(t.translation.y >= 0.49 + RADIUS - 0.001);
             bounced |= ball.velocity.y > 1.;
         }
@@ -301,13 +410,13 @@ mod tests {
     }
     #[test]
     fn reaches_deck_through_opening_but_not_through_glass() {
-        let room = Room::initial();
+        let mut room = Room::initial();
         for x in [0., -2.] {
             let mut t = Transform::from_xyz(x, 1., -1.);
             let mut ball = Ball::default();
             ball.launch(Vec3::NEG_Z);
             for _ in 0..24 {
-                ball.step(&mut t, 1. / 60., &room);
+                ball.step(&mut t, 1. / 60., &mut room);
             }
             assert_eq!(t.translation.z < crate::walk::WINDOWS, x == 0.);
         }
