@@ -1,6 +1,9 @@
 //! A single Bevy source mixes the continuous forest and occasional calls on
 //! the audio thread, even while the renderer is waiting for input.
-use crate::{Walk, walk::Light};
+use crate::{
+    Walk,
+    walk::{Footfall, Light},
+};
 #[path = "acoustics.rs"]
 mod acoustics;
 #[cfg(test)]
@@ -50,7 +53,7 @@ impl Listener {
             walk.yaw
         };
         self.yaw.store(yaw.to_bits(), Relaxed);
-        self.footfall.store(walk.footfall, Relaxed);
+        self.footfall.store(contact_word(walk.footfall), Relaxed);
         self.night.store(walk.light == Light::Dusk, Relaxed);
         self.audible.store(focused && !walk.muted, Relaxed);
     }
@@ -120,8 +123,16 @@ const STEPS: [&[u8; CONTACT * 2 * 5]; 2] = [
     include_bytes!("../assets/audio/stone.pcm"),
     include_bytes!("../assets/audio/grass.pcm"),
 ];
+// Publish both surface weights and the shoe state with the same sequence
+// number. A new contact needs just one atomic write, never a partial update.
+fn contact_word(f: Footfall) -> u32 {
+    (u32::from(f.number) << 9) | (u32::from(f.barefoot) << 8) | u32::from(f.grass)
+}
+
 #[derive(Default)]
 struct Steps {
+    gains: [f32; 2],
+    pan: f32,
     last: u32,
     variant: usize,
     offset: usize,
@@ -140,15 +151,24 @@ impl Steps {
                 self.remaining = 0;
                 return;
             }
-            self.variant = (self.variant + 1 + ((serial >> 3) as usize % 4)) % 5;
+            let number = serial >> 9;
+            let grass = (serial & 255) as f32 / 255.;
+            let volume = if serial & 256 == 0 { 1. } else { 0.20 };
+            self.gains = [(1. - grass).sqrt() * volume, grass.sqrt() * volume];
+            self.pan = if number.is_multiple_of(2) {
+                0.08
+            } else {
+                -0.08
+            };
+            self.variant = (self.variant + 1 + (number as usize / 4) % 4) % 5;
             self.offset = self.variant * CONTACT;
             self.remaining = CONTACT;
         }
         if self.remaining > 0 {
-            let dry = sample(STEPS[serial as usize & 1], self.offset);
-            let pan = if serial & 2 == 0 { 0.12 } else { -0.12 };
-            frame[0] += dry * (1. - pan);
-            frame[1] += dry * (1. + pan);
+            let dry = sample(STEPS[0], self.offset) * self.gains[0]
+                + sample(STEPS[1], self.offset) * self.gains[1];
+            frame[0] += dry * (1. - self.pan);
+            frame[1] += dry * (1. + self.pan);
             self.offset += 1;
             self.remaining -= 1;
         }

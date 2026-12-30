@@ -174,25 +174,95 @@ fn listen_through_the_door_and_check_the_night_transition() {
 #[test]
 fn footsteps_are_short_quiet_and_do_not_queue_while_muted() {
     let mut feet = Steps::default();
-    for event in [2, 5, 6, 9, 10, 13, 14, 17, 18, 21] {
+    for number in 1..=20 {
+        let event = contact_word(Footfall {
+            number,
+            grass: if number % 2 == 0 { 0 } else { 255 },
+            barefoot: false,
+        });
         let mut energy = 0.;
-        for _ in 0..CONTACT {
+        let mut attack = 0.;
+        for i in 0..CONTACT {
             let mut frame = [0.; 2];
             feet.mix(event, true, &mut frame);
             for v in frame {
-                assert!(v.abs() < 0.14);
+                assert!(v.abs() < 0.021);
                 energy += v * v;
+                if i < RATE / 200 {
+                    attack += v * v;
+                }
             }
         }
-        assert!((0.08..0.9).contains(&energy), "energy {energy}");
+        // 350 ms of sound, then quiet before the next contact at 430+ ms.
+        assert!((0.07..0.15).contains(&energy), "energy {energy}");
+        assert!(attack < energy * 0.005);
         let mut frame = [0.; 2];
         feet.mix(event, true, &mut frame);
         assert_eq!(frame, [0.; 2]);
     }
     let mut frame = [0.; 2];
-    feet.mix(24, false, &mut frame);
+    let event = contact_word(Footfall {
+        number: 21,
+        ..default()
+    });
+    feet.mix(event, false, &mut frame);
     for _ in 0..CONTACT {
-        feet.mix(24, true, &mut frame);
+        feet.mix(event, true, &mut frame);
     }
     assert_eq!(frame, [0.; 2]);
+}
+
+#[test]
+fn both_materials_are_audible_and_bare_feet_are_quieter() {
+    let play = |grass, barefoot| {
+        let event = contact_word(Footfall {
+            number: 1,
+            grass,
+            barefoot,
+        });
+        let mut feet = Steps::default();
+        (0..CONTACT)
+            .map(|_| {
+                let mut frame = [0.; 2];
+                feet.mix(event, true, &mut frame);
+                frame[0]
+            })
+            .collect::<Vec<_>>()
+    };
+    let stone = play(0, false);
+    let grass = play(255, false);
+    for fraction in [0, 119, 255] {
+        let shod = play(fraction, false);
+        let bare = play(fraction, true);
+        let f = fraction as f32 / 255.;
+        for i in 0..CONTACT {
+            let blend = stone[i] * (1. - f).sqrt() + grass[i] * f.sqrt();
+            assert!((shod[i] - blend).abs() < 1e-7);
+            assert!((bare[i] - shod[i] * 0.2).abs() < 1e-7);
+        }
+    }
+}
+
+#[test]
+#[ignore = "export isolated contacts from the same mixer as the game"]
+fn listen_to_the_paving_edge() {
+    let mut pcm = Vec::new();
+    let mut feet = Steps::default();
+    // Two passes at game speed: paving, verge, grass, then barefoot.
+    for i in 0..24 {
+        let grass = [0, 0, 0, 0, 51, 102, 153, 204, 255, 255, 255, 255][i % 12];
+        let event = contact_word(Footfall {
+            number: i as u16 + 1,
+            grass,
+            barefoot: i >= 12,
+        });
+        for _ in 0..if i % 2 == 0 { 10310 } else { 10824 } {
+            let mut frame = [0.; 2];
+            feet.mix(event, true, &mut frame);
+            for v in frame {
+                pcm.extend_from_slice(&((v * 32767.).round() as i16).to_le_bytes());
+            }
+        }
+    }
+    std::fs::write("target/steps.pcm", pcm).unwrap();
 }

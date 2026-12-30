@@ -106,6 +106,10 @@ fn input(
     if keys.just_pressed(KeyCode::KeyR) {
         *walk = Walk {
             muted: walk.muted,
+            sandals: match walk.sandals {
+                walk::Sandals::Worn => walk::Sandals::Hall,
+                parked => parked,
+            },
             ..default()
         };
         return;
