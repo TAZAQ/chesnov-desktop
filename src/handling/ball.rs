@@ -1,6 +1,6 @@
 //! The basketball is one persistent entity. Picking it up suspends the
 //! fixed-step integrator until release, including a walk through either exit.
-use super::{Hands, open_space};
+use super::{Hands, open_space, stand};
 use crate::{garden, walk::Walk, world::Room};
 use bevy::{
     prelude::*,
@@ -9,7 +9,30 @@ use bevy::{
 
 pub(super) const RADIUS: f32 = 0.12;
 const MASS: f32 = 0.62;
-pub(super) const HOME: Vec3 = Vec3::new(3.28, RADIUS, -1.29);
+pub(super) const HOME: Vec3 = Vec3::new(
+    stand::BASE.1.translation.x,
+    stand::BASE.0.size[1] + RADIUS,
+    stand::BASE.1.translation.z,
+);
+
+pub(super) fn home_pose() -> Transform {
+    Transform::from_translation(HOME).with_rotation(Quat::from_euler(
+        EulerRot::YXZ,
+        -0.83,
+        -0.48,
+        0.44,
+    ))
+}
+
+// Past the window line, use physical slats and the deck skirt instead of
+// the pedestrian boundary. The door, walls and glazing still block throws.
+fn clear(p: Vec2) -> bool {
+    if p.y < crate::walk::WINDOWS - RADIUS - 0.03 {
+        garden::forest_clear(p)
+    } else {
+        open_space(p, RADIUS)
+    }
+}
 
 #[derive(Component, Default)]
 pub(crate) struct Ball {
@@ -67,12 +90,7 @@ pub(super) fn spawn(
     commands.spawn((
         Name::new("Basketball"),
         Ball::default(),
-        Transform::from_translation(HOME).with_rotation(Quat::from_euler(
-            EulerRot::YXZ,
-            -0.83,
-            -0.48,
-            0.44,
-        )),
+        home_pose(),
         Mesh3d(meshes.add(Sphere::new(RADIUS).mesh().uv(80, 48))),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color_texture: Some(images.add(leather())),
@@ -104,52 +122,71 @@ impl Ball {
         self.spin = self.spin.lerp(n.cross(tangent) / RADIUS, 0.24);
     }
 
+    pub(super) fn carry(&mut self, p: &mut Vec3, target: Vec3, dt: f32, room: &Room) {
+        *self = default();
+        let delta = (target - *p).clamp_length_max(9. * dt);
+        // Keep close-range throws on the near side of a screen, even if
+        // the cursor would otherwise place the held ball behind it.
+        let steps = (delta.length() / (RADIUS * 0.42)).ceil().max(1.) as usize;
+        for _ in 0..steps {
+            self.displace(p, delta / steps as f32, room);
+        }
+    }
+
     fn step(&mut self, t: &mut Transform, dt: f32, room: &Room) {
+        // A returned ball rests on a fixed mount until picked up.
+        if t.translation == HOME && self.velocity == Vec3::ZERO && self.spin == Vec3::ZERO {
+            return;
+        }
         let steps = ((self.velocity.length() * dt / (RADIUS * 0.42)).ceil() as usize).clamp(1, 12);
         let h = dt / steps as f32;
         let p = &mut t.translation;
         for _ in 0..steps {
             self.velocity.y -= 9.81 * h;
-            let prev = *p;
-            *p += self.velocity * h;
+            self.displace(p, self.velocity * h, room);
             t.rotation = (Quat::from_scaled_axis(self.spin * h) * t.rotation).normalize();
-            if !open_space(p.xz(), RADIUS) {
-                if !open_space(Vec2::new(p.x, prev.z), RADIUS) {
-                    p.x = prev.x;
-                    self.velocity.x *= -0.69;
-                }
-                if !open_space(p.xz(), RADIUS) {
-                    p.z = prev.z;
-                    self.velocity.z *= -0.69;
-                }
-            }
-            let floor = room.floor(p.xz());
-            let bounce = if garden::soft_ground(p.xz()) {
-                0.41
-            } else {
-                0.79
-            };
-            self.contact(p, Vec3::Y, floor + RADIUS - p.y, bounce);
-            if garden::indoors(p.xz()) {
-                self.contact(p, Vec3::NEG_Y, p.y + RADIUS - 3.4, 0.7);
-            }
-            for &(body, base) in &room.solids {
-                let half = body.half();
-                let local = base.rotation.inverse() * (*p - base.translation) - Vec3::Y * half.y;
-                let closest = if body.round {
-                    let xz = local.xz().clamp_length_max(half.x);
-                    Vec3::new(xz.x, local.y.clamp(-half.y, half.y), xz.y)
-                } else {
-                    local.clamp(-half, half)
-                };
-                let delta = local - closest;
-                if let Some(n) = delta.try_normalize() {
-                    self.contact(p, base.rotation * n, RADIUS - delta.length(), 0.74);
-                }
-            }
         }
         if self.velocity.length_squared() < 0.0004 && self.spin.length_squared() < 0.1 {
             *self = default();
+        }
+    }
+
+    fn displace(&mut self, p: &mut Vec3, delta: Vec3, room: &Room) {
+        let prev = *p;
+        *p += delta;
+        if !clear(p.xz()) {
+            if !clear(Vec2::new(p.x, prev.z)) {
+                p.x = prev.x;
+                self.velocity.x *= -0.69;
+            }
+            if !clear(p.xz()) {
+                p.z = prev.z;
+                self.velocity.z *= -0.69;
+            }
+        }
+        let floor = room.floor(p.xz());
+        let bounce = if garden::soft_ground(p.xz()) {
+            0.41
+        } else {
+            0.79
+        };
+        self.contact(p, Vec3::Y, floor + RADIUS - p.y, bounce);
+        if garden::indoors(p.xz()) {
+            self.contact(p, Vec3::NEG_Y, p.y + RADIUS - 3.4, 0.7);
+        }
+        for &(body, base) in room.solids.iter().chain(&room.ball_parts) {
+            let half = body.half();
+            let local = base.rotation.inverse() * (*p - base.translation) - Vec3::Y * half.y;
+            let closest = if body.round {
+                let xz = local.xz().clamp_length_max(half.x);
+                Vec3::new(xz.x, local.y.clamp(-half.y, half.y), xz.y)
+            } else {
+                local.clamp(-half, half)
+            };
+            let delta = local - closest;
+            if let Some(n) = delta.try_normalize() {
+                self.contact(p, base.rotation * n, RADIUS - delta.length(), 0.74);
+            }
         }
     }
 }
@@ -173,8 +210,78 @@ pub(super) fn step_ball(
 mod tests {
     use super::*;
     #[test]
+    fn rebounds_from_monitor_and_open_laptop() {
+        let room = Room::initial();
+        let laptop = room.display;
+        for (center, front) in [
+            (Vec3::new(-2.66, 1.27, -0.185), Vec3::Z),
+            (laptop.translation, laptop.rotation * Vec3::Z),
+        ] {
+            let start = center + front * 0.39 + Vec3::Y * 0.047;
+            let mut t = Transform::from_translation(start);
+            let mut ball = Ball {
+                velocity: -front * 9.,
+                ..default()
+            };
+            for _ in 0..4 {
+                ball.step(&mut t, 1. / 60., &room);
+                assert!((t.translation - center).dot(front) > 0.079, "{t:?}");
+            }
+            assert!(ball.velocity.dot(front) > 3., "rebound {:?}", ball.velocity);
+            let mut held = start;
+            for _ in 0..3 {
+                ball.carry(&mut held, center - front * 0.2, 1. / 30., &room);
+            }
+            assert!((held - center).dot(front) > 0.045, "held {held:?}");
+        }
+    }
+
+    #[test]
+    fn rail_stops_low_throws_but_allows_lobs_on_three_sides() {
+        let room = Room::initial();
+        for (edge, away) in [
+            (Vec3::new(0., 0., -6.), Vec3::NEG_Z),
+            (Vec3::new(4.43, 0., -3.84), Vec3::X),
+            (Vec3::new(-4.43, 0., -4.65), Vec3::NEG_X),
+        ] {
+            for y in [0.6, 1.55] {
+                let mut t = Transform::from_translation(edge - away * 0.85 + Vec3::Y * y);
+                let mut ball = Ball::default();
+                ball.launch(away);
+                for _ in 0..16 {
+                    ball.step(&mut t, 1. / 60., &room);
+                }
+                let travel = (t.translation - edge).dot(away);
+                assert!(
+                    if y > 1. { travel > 0.45 } else { travel < -0.4 },
+                    "edge {edge:?}, height {y}, end {t:?}"
+                );
+            }
+        }
+        let mut t = Transform::from_xyz(-3.7, 0.33, garden::WEST);
+        let mut ball = Ball::default();
+        ball.launch(Vec3::NEG_X);
+        for _ in 0..12 {
+            ball.step(&mut t, 1. / 60., &room);
+        }
+        assert!(t.translation.x < -4.7);
+    }
+
+    #[test]
+    fn seated_ball_stays_put() {
+        let room = Room::initial();
+        let mut t = home_pose();
+        let mut ball = Ball::default();
+        for _ in 0..240 {
+            ball.step(&mut t, 1. / 60., &room);
+        }
+        assert_eq!(t, home_pose());
+    }
+
+    #[test]
     fn bounces_and_settles_on_table() {
-        let mut t = Transform::from_xyz(2.10, 1.7, 1.3);
+        // A clear patch at the near corner, away from the laptop and phone.
+        let mut t = Transform::from_xyz(1.80, 1.7, 1.08);
         let mut ball = Ball::default();
         let room = Room::initial();
         let mut bounced = false;

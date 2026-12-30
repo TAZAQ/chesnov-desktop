@@ -193,9 +193,10 @@ fn input(
         walk.look(turn);
     }
     if movement != Vec2::ZERO {
-        walk.walk(movement, dt);
+        let fast = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        walk.walk(movement, dt * if fast { 1.8 } else { 1. });
     }
-    if keys.just_pressed(KeyCode::KeyE) && !hands.is_some_and(|h| h.enabled) {
+    if keys.just_pressed(KeyCode::KeyE) && !hands.is_some_and(|h| h.enabled || h.can_recall) {
         walk.interact();
     }
     if walk.inspecting && walk.focus < 1. || !walk.inspecting && walk.focus > 0. {
@@ -287,6 +288,8 @@ fn present(
         profile.message.as_str()
     } else if hands.holding_ball() {
         "Баскетбол    ·    G   Бросить    ·    Отпусти ЛКМ, чтобы уронить мяч"
+    } else if hands.can_recall {
+        "E    Вернуть мяч на стойку"
     } else if hands.enabled {
         "Предметы    ·    Удерживай ЛКМ   Взять    ·    Q / E   Повернуть    ·    F2   Готово"
     } else if walk.inspecting {
@@ -305,7 +308,7 @@ fn present(
         if garden::shelter(walk.position) {
             "Беседка     /     M   Звук     ·     R   Домой     ·     Esc   Выйти"
         } else {
-            "Сад     /     WASD   Идти     ·     B   Ветер     ·     M   Звук     ·     R   Домой     ·     Esc   Выйти"
+            "Сад     /     WASD   Идти     ·     Shift   Быстрее     ·     B   Ветер     ·     M   Звук     ·     R   Домой     ·     Esc   Выйти"
         }
     } else if walk.on_deck() {
         if walk.wind {
@@ -314,7 +317,7 @@ fn present(
             "Терраса   ·   Лестница слева у стены      /      B   Включить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
         }
     } else {
-        "WASD   Ходить    ·    ПКМ или стрелки   Осмотр    ·    E   Лампа    ·    M   Звук    ·    T   Время суток    ·    F2   Предметы    ·    F11   Полный экран    ·    Esc   Выход"
+        "WASD   Ходить    ·    Shift   Быстрее    ·    ПКМ или стрелки   Осмотр    ·    E   Действие    ·    M   Звук    ·    T   Время суток    ·    F2   Предметы    ·    F11   Полный экран    ·    Esc   Выход"
     };
     if hint.0 != label {
         hint.0 = label.into();

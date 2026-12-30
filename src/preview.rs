@@ -145,7 +145,20 @@ fn input_only_moves_and_grabs_the_cursor_when_focused() {
     assert!(!app.world().resource::<Walk>().hud);
     assert!(app.world().resource::<Walk>().muted);
     assert_eq!(app.world().resource::<Walk>().light, walk::Light::Sunset);
-    assert!(position.y < Walk::default().position.y);
+    let distance = Walk::default().position.y - position.y;
+    assert!(distance > 0.);
+    for shift in [KeyCode::ShiftLeft, KeyCode::ShiftRight] {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.clear();
+        keys.press(shift);
+        app.update();
+        let sprint = app.world().resource::<Walk>().position;
+        assert!((position.y - sprint.y - distance * 1.8).abs() < 1e-5);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(shift);
+        app.world_mut().resource_mut::<Walk>().position = position;
+    }
     assert!(!app.world().get::<CursorOptions>(id).unwrap().visible);
     assert_eq!(
         app.world().get::<Window>(id).unwrap().mode,

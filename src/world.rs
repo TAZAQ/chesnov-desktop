@@ -35,6 +35,16 @@ pub struct Body {
 }
 
 impl Body {
+    pub const fn fixed(size: [f32; 3]) -> Self {
+        Self {
+            size,
+            mode: Mode::Fixed,
+            round: false,
+            surface: false,
+            kg: 0.,
+        }
+    }
+
     pub fn half(self) -> Vec3 {
         Vec3::from(self.size) * 0.5
     }
@@ -193,8 +203,16 @@ pub struct Room {
     pub bed: Transform,
     rug: Transform,
     pub solids: Vec<(Body, Transform)>,
+    pub ball_parts: Vec<(Body, Transform)>,
 }
 impl Room {
+    fn with_stand() -> Self {
+        Self {
+            solids: vec![crate::handling::stand::BASE],
+            ..default()
+        }
+    }
+
     pub fn floor(&self, p: Vec2) -> f32 {
         let local = self.rug.rotation.inverse() * (Vec3::new(p.x, 0., p.y) - self.rug.translation);
         if local.x.abs() < 1.51 && local.z.abs() < 2.11 {
@@ -204,29 +222,61 @@ impl Room {
         }
     }
 
-    fn record(&mut self, id: &str, pose: Transform, body: Option<Body>) {
-        match id {
+    fn record(&mut self, part: &Part, pose: Transform) {
+        match part.id.as_str() {
             "lamp" => self.lamp = pose.transform_point(Vec3::new(0., 0.692, -0.177)),
             "laptop" => self.display = pose * Transform::from_xyz(0., 0.137, -0.156),
             "bed" => self.bed = pose,
             "rug" => self.rug = pose,
             _ => {}
         }
-        if let Some(b) = body
-            && b.mode != Mode::Carry
-        {
-            self.solids.push((b, pose));
+        // The player can step over small props. The ball still hits them.
+        if let Some(b) = part.body {
+            if b.mode != Mode::Carry {
+                self.solids.push((b, pose));
+            } else if part.model != "props/laptop" {
+                self.ball_parts.push((b, pose));
+            }
+        }
+
+        // Local dimensions taken from the GLBs. These follow the same live
+        // pose as their visual child, including a moved or modded desk.
+        let mut panel = |size: [f32; 3], offset: Vec3, tilt: f32| {
+            let frame = Transform::from_translation(offset * part.scale)
+                .with_rotation(Quat::from_rotation_x(tilt));
+            self.ball_parts
+                .push((Body::fixed(size.map(|v| v * part.scale)), pose * frame));
+        };
+        match part.model.as_str() {
+            "furniture/desk" => {
+                panel([1.023, 0.481, 0.049], Vec3::new(0.005, 1.0285, -0.234), 0.);
+                panel([0.067, 0.398, 0.042], Vec3::new(0.005, 0.812, -0.299), 0.);
+                panel([0.38, 0.016, 0.25], Vec3::new(0.005, 0.806, -0.275), 0.);
+            }
+            "props/laptop" => {
+                panel([0.382, 0.021, 0.261], Vec3::ZERO, 0.);
+                panel([0.382, 0.242, 0.012], Vec3::new(0., 0.018, -0.128), -0.278);
+            }
+            "house/deck" => {
+                // Slats are closer together than the diameter of the ball.
+                // Keep the opening on the west side for the stairs.
+                panel([9.02, 1.79, 0.14], Vec3::new(0., -0.69, -5.985), 0.);
+                panel([0.14, 1.79, 3.98], Vec3::new(4.431, -0.69, -4.), 0.);
+                panel([0.14, 1.79, 2.68], Vec3::new(-4.431, -0.69, -4.647), 0.);
+                panel([0.14, 1.79, 0.156], Vec3::new(-4.431, -0.69, -2.085), 0.);
+            }
+            _ => {}
         }
     }
     pub fn initial() -> Self {
         static ROOM: LazyLock<Room> = LazyLock::new(|| {
-            let mut room = Room::default();
+            let mut room = Room::with_stand();
             for part in BAKED.0.values() {
                 let pose = match &part.parent {
                     Some(name) => BAKED.0[name].pose() * part.pose(),
                     None => part.pose(),
                 };
-                room.record(&part.id, pose, part.body);
+                room.record(part, pose);
             }
             room
         });
@@ -237,15 +287,18 @@ impl Room {
 fn sync_room(
     changes: Query<(), (With<Object>, Changed<GlobalTransform>)>,
     mut removed: RemovedComponents<Object>,
-    objects: Query<(&Object, &GlobalTransform, Option<&Body>)>,
+    objects: Query<(&Object, &GlobalTransform)>,
+    layout: Res<Layout>,
     mut walk: ResMut<Walk>,
 ) {
-    if removed.read().count() == 0 && changes.is_empty() {
+    if removed.read().count() == 0 && changes.is_empty() && !layout.is_changed() {
         return;
     }
-    let mut room = Room::default();
-    for (id, pose, body) in &objects {
-        room.record(&id.0, pose.compute_transform(), body.copied());
+    let mut room = Room::with_stand();
+    for (id, pose) in &objects {
+        if let Some(part) = layout.0.get(&id.0) {
+            room.record(part, pose.compute_transform());
+        }
     }
     walk.room = room;
 }
