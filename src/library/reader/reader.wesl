@@ -18,10 +18,11 @@ fn fragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let turning=phase<1.0;
     let blank=u32(motion.w);
     let opening=motion.z>0.5;
+    let opacity=select(1.0,clamp(motion.z-1.0,0.0,1.0),opening);
     let flex=sin(phase*pi);
     let angle=phase*pi;
     let c=cos(angle);
-    let shift=select(0.0,0.5*(1.0+min(c,0.0)),opening);
+    let shift=select(0.0,0.5*(1.0-smoothstep(0.2,1.0,phase)),opening);
     let p=vec2<f32>((uv.x-0.5)*2.088+shift,(uv.y-0.5)*1.08);
     let x=abs(p.x);
     let side=select(-1.0,1.0,p.x>=0.0);
@@ -43,7 +44,9 @@ fn fragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         let u=clamp(local+flex*arc*0.042,0.0,1.0);
         let st=vec2<f32>(select(1.0-u,u,wing>0.0),p.y/(2.0*sheet_h)+0.5);
         let first=extent>0.0;
-        rgb=select(page_color(reverse_page,st),page_color(front,st),first);
+        // Same front board as the physical volume, in its 1024 x 512 binding atlas.
+        let face=select(st,vec2<f32>((112.5+399.0*st.x)/1024.0,st.y),opening);
+        rgb=select(page_color(reverse_page,st),page_color(front,face),first);
         if((blank & select(8u,4u,first))!=0u) {rgb=vec3<f32>(0.92,0.93,0.90);}
         let sheen=0.86+0.13*arc+0.10*cos(pi*local+angle);
         rgb*=mix(1.0,sheen,flex)*(1.0-0.24*exp(-x*16.0));
@@ -63,7 +66,7 @@ fn fragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         rgb=vec3(0.026,0.094,0.088)*(1.1-0.47*exp(-abs(outside-0.016)*1200.0));
     } else {
         let d=max(x-1.018,(abs(p.y-0.012)-h)*1.45-0.018);
-        return vec4<f32>(0.0,0.0,0.0,select(0.0,0.55*exp(-max(d,0.0)*115.0),under));
+        return vec4<f32>(0.0,0.0,0.0,select(0.0,opacity*0.55*exp(-max(d,0.0)*115.0),under));
     }
-    return vec4<f32>(rgb*vec3(1.0,0.996,0.981),1.0);
+    return vec4<f32>(rgb*vec3(1.0,0.996,0.981),opacity);
 }

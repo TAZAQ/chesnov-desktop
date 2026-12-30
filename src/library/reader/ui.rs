@@ -27,6 +27,7 @@ impl UiMaterial for Spread {
 #[derive(Default)]
 pub(super) struct View {
     root: Option<Entity>,
+    sheet: Option<Entity>,
     size: Vec2,
     paper: Rect,
     buttons: Vec<(Rect, Action)>,
@@ -46,6 +47,7 @@ impl View {
             commands.entity(id).despawn();
         }
         self.buttons.clear();
+        self.sheet = None;
     }
 }
 
@@ -87,6 +89,21 @@ fn trim(title: &str, limit: usize) -> String {
 }
 
 impl Reader {
+    fn page_size(&self, ratio: f32) -> Vec2 {
+        let size = self.view.size;
+        let h = (size.y - 146.).min((size.x - 142.) / (2. * ratio)).max(1.);
+        Vec2::new(h * ratio, h)
+    }
+    pub(in crate::library) fn height_fraction(&self) -> f32 {
+        let ratio = crate::library::WIDTH / crate::library::HEIGHT;
+        self.page_size(ratio).y / self.view.size.y.max(1.)
+    }
+    fn cover_scale(&self, t: f32) -> UiTransform {
+        // The printed board has a fixed format. Grow into the document aspect as it unfolds.
+        let board = self.page_size(crate::library::WIDTH / crate::library::HEIGHT);
+        let page = self.view.paper.size() * Vec2::new(0.5, 1.);
+        UiTransform::from_scale((board / page).lerp(Vec2::ONE, t))
+    }
     pub(super) fn link(&self, p: Vec2) -> Option<Action> {
         if self.turn.is_some() || self.menu.is_some() || self.number.is_some() {
             return None;
@@ -111,8 +128,14 @@ impl Reader {
             .find(|l| l.page == page && l.rect.contains(xy))
             .map(|l| Action::Jump(l.to))
     }
-    fn spread(&self, t: f32) -> Spread {
-        let photo = |n: &usize| self.cache.get(n).unwrap_or(&self.cache[&1]).image.clone();
+    fn spread(&self, t: f32, fade: f32) -> Spread {
+        let photo = |n: &usize| {
+            self.cache
+                .get(n)
+                .unwrap_or(&self.cache[&self.shown])
+                .image
+                .clone()
+        };
         let f = self.folios();
         let [a, b] = f.pair(self.shown);
         let from = self
@@ -139,12 +162,16 @@ impl Reader {
             motion: Vec4::new(
                 t,
                 if backward { -1. } else { 1. },
-                if opening { 1. } else { 0. },
+                if opening { 1. + fade } else { 0. },
                 blank,
             ),
             l: photo(&l),
             r: photo(&r),
-            front: photo(&front),
+            front: if opening {
+                self.jacket.clone()
+            } else {
+                photo(&front)
+            },
             back: photo(&back),
         }
     }
@@ -157,17 +184,41 @@ impl Reader {
         dt: f32,
         cursor: Option<Vec2>,
     ) {
+        if self.shown == 0 && self.error.is_none() {
+            self.view.size = size;
+            return;
+        }
         let mut t = 1.;
+        let mut fade = 1.;
+        let shade = |a: f32| BackgroundColor(Color::srgba(0.012, 0.024, 0.022, 0.64 * a));
         if let Some(turn) = &mut self.turn {
             turn.elapsed += dt;
-            let f = (turn.elapsed / if turn.from == 0 { 0.64 } else { 0.34 }).min(1.);
+            let opening = turn.from == 0;
+            let f = if opening {
+                fade = (turn.elapsed / super::HANDOFF_SECONDS).min(1.);
+                if let Some(root) = self.view.root
+                    && turn.elapsed <= super::HANDOFF_SECONDS + dt
+                {
+                    commands.entity(root).insert(shade(fade));
+                }
+                ((turn.elapsed - super::HANDOFF_SECONDS) / 0.48).clamp(0., 1.)
+            } else {
+                (turn.elapsed / 0.34).min(1.)
+            };
             t = f * f * (3. - 2. * f);
             if f >= 1. {
                 self.turn = None;
                 self.dirty = true;
             } else if let Some(mut page) = materials.get_mut(&self.view.material) {
                 page.motion.x = t;
+                if opening {
+                    page.motion.z = 1. + fade;
+                }
             }
+        }
+        let opening = self.turn.as_ref().is_some_and(|turn| turn.from == 0);
+        if opening && let Some(sheet) = self.view.sheet {
+            commands.entity(sheet).insert(self.cover_scale(t));
         }
         let hover = cursor.and_then(|p| self.view.hit(p).or_else(|| self.link(p)));
         if !self.dirty && self.view.size == size && self.view.hover == hover {
@@ -182,7 +233,7 @@ impl Reader {
             .spawn((
                 node(Rect::from_corners(Vec2::ZERO, size)),
                 GlobalZIndex(80),
-                BackgroundColor(Color::srgba(0.012, 0.024, 0.022, 0.64)),
+                shade(fade),
             ))
             .id();
         self.view.root = Some(root);
@@ -192,18 +243,24 @@ impl Reader {
         let mid = center.x;
         if self.shown != 0 {
             let ratio = self.cache[&self.shown].ratio.clamp(0.28, 2.4);
-            let h = (size.y - 146.).min((size.x - 142.) / (2. * ratio)).max(1.);
-            let page = Vec2::new(h * ratio, h);
+            let page = self.page_size(ratio);
             self.view.paper = Rect::from_center_size(center, page * Vec2::new(2., 1.));
-            self.view.material = materials.add(self.spread(t));
-            commands.spawn((
-                ChildOf(root),
-                node(Rect::from_center_size(
-                    center,
-                    page * Vec2::new(2.088, 1.08),
-                )),
-                MaterialNode(self.view.material.clone()),
-            ));
+            self.view.material = materials.add(self.spread(t, fade));
+            let sheet = commands
+                .spawn((
+                    ChildOf(root),
+                    node(Rect::from_center_size(
+                        center,
+                        page * Vec2::new(2.088, 1.08),
+                    )),
+                    self.cover_scale(if opening { t } else { 1. }),
+                    MaterialNode(self.view.material.clone()),
+                ))
+                .id();
+            if opening {
+                self.view.sheet = Some(sheet);
+                return;
+            }
         }
         let paper = self.view.paper;
         let target = cursor.and_then(|p| self.link(p));
@@ -229,10 +286,12 @@ impl Reader {
             }
         };
         use Action::*;
-        if self.shown == 0 {
+        if self.shown == 0
+            && let Some(message) = self.error
+        {
             button(
                 area(mid - 215., center.y - 22., 430., 44.),
-                self.error.unwrap_or("Открываем книгу…").into(),
+                message.into(),
                 None,
                 white,
                 22.,
@@ -284,8 +343,6 @@ impl Reader {
             message.into()
         } else if !self.saved {
             "Ошибка записи".into()
-        } else if self.shown != self.wanted {
-            format!("Открываем {}…", f.label(self.wanted))
         } else if start == end {
             format!("{start}   /   {}", f.number(self.count))
         } else {

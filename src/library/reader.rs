@@ -90,7 +90,12 @@ struct Turn {
     from: usize,
     elapsed: f32,
 }
+const LIFT_SECONDS: f32 = 0.43;
+const HANDOFF_SECONDS: f32 = 0.12;
 pub(super) struct Reader {
+    pub(super) book: Entity,
+    jacket: Handle<Image>,
+    raised: f32,
     file: PathBuf,
     journal: PathBuf,
     source: Source,
@@ -167,13 +172,16 @@ impl Folios {
     }
 }
 impl Reader {
-    pub(super) fn open(file: &Path, manifest: &Path) -> Self {
+    pub(super) fn open(file: &Path, manifest: &Path, book: Entity, jacket: Handle<Image>) -> Self {
         let journal_path = manifest.with_file_name("reading.json");
         let place = journal(&journal_path)
             .unwrap_or_default()
             .remove(file)
             .unwrap_or_default();
         Self {
+            book,
+            jacket,
+            raised: 0.,
             file: file.to_owned(),
             journal: journal_path,
             source: Source::open(file.to_owned()),
@@ -195,8 +203,19 @@ impl Reader {
             first_frame: true,
         }
     }
+    pub(super) fn lift(&self) -> f32 {
+        (self.raised / LIFT_SECONDS).min(1.)
+    }
+    pub(super) fn unfolded(&self) -> bool {
+        self.shown != 0
+            && !self
+                .turn
+                .as_ref()
+                .is_some_and(|t| t.from == 0 && t.elapsed < HANDOFF_SECONDS)
+    }
     pub(super) fn animating(&self) -> bool {
-        self.turn.is_some() || self.shown != self.wanted
+        self.turn.is_some()
+            || self.error.is_none() && (self.shown == 0 || self.shown != self.wanted)
     }
     fn save(&mut self) {
         self.saved = store(&self.journal, &self.file, &self.place).is_ok();
@@ -216,8 +235,7 @@ impl Reader {
         let base = f.first(self.wanted);
         let range = f.prev(base)..=f.last(f.next(base).min(self.count));
         self.cache.retain(|p, _| {
-            *p == 1
-                || range.contains(p)
+            range.contains(p)
                 || f.first(*p) == f.first(self.shown)
                 || self
                     .turn
@@ -225,7 +243,8 @@ impl Reader {
                     .is_some_and(|turn| f.first(*p) == f.first(turn.from))
         });
         let mut batch = Vec::new();
-        for n in [1, base, f.next(base), f.prev(base)] {
+        // The jacket is already on the GPU. Decode the requested spread first.
+        for n in [base, f.next(base), f.prev(base)] {
             if n > self.count {
                 continue;
             }
@@ -258,14 +277,12 @@ impl Reader {
                     let changed = index.prefix != f.prefix && self.wanted > 1;
                     self.index = Some(index);
                     if changed {
-                        self.shown = 0;
-                        self.turn = None;
                         self.request(self.wanted);
                     }
                     self.dirty = true;
                 }
                 Reply::Leaf(n, Some(image)) => {
-                    if n == 1 || n.abs_diff(self.wanted) <= 3 {
+                    if n.abs_diff(self.wanted) <= 3 {
                         let ratio = image.width() as f32 / image.height() as f32;
                         self.cache.insert(
                             n,
@@ -277,7 +294,7 @@ impl Reader {
                     }
                 }
                 Reply::Leaf(n, None) => {
-                    if f.first(n) == f.first(self.wanted) || self.shown == 0 && n == 1 {
+                    if f.first(n) == f.first(self.wanted) {
                         self.error = Some("Не удалось прочитать страницу");
                         self.dirty = true;
                     }
@@ -297,7 +314,8 @@ impl Reader {
             return;
         }
         let f = self.folios();
-        if !self.cache.contains_key(&1)
+        if self.lift() < 1.
+            || (self.index.is_none() && self.wanted > 1)
             || !(f.first(self.wanted)..=f.last(self.wanted)).all(|n| self.cache.contains_key(&n))
         {
             return;
@@ -367,6 +385,9 @@ impl Reader {
                 return None;
             }
             return Some(Close);
+        }
+        if self.shown == 0 && self.error.is_none() {
+            return None;
         }
         if buttons.just_pressed(MouseButton::Left)
             && let Some(p) = cursor
@@ -534,13 +555,8 @@ fn update(
         r.act(action);
     }
     r.first_frame = false;
+    let dt = time.delta_secs().min(0.05);
+    r.raised = (r.raised + dt).min(LIFT_SECONDS);
     r.receive(&mut images);
-    r.show(
-        &mut commands,
-        &mut materials,
-        &font.0,
-        size,
-        time.delta_secs().min(0.05),
-        cursor,
-    );
+    r.show(&mut commands, &mut materials, &font.0, size, dt, cursor);
 }

@@ -508,6 +508,7 @@ type BubbleAnchor<'w, 's> =
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Controls<'w, 's> {
     panel: BubbleAnchor<'w, 's>,
+    jackets: Query<'w, 's, &'static binding::Jacket>,
     camera: Single<'w, 's, &'static Camera, With<Camera3d>>,
     scale: Res<'w, UiScale>,
     buttons: Query<
@@ -601,10 +602,11 @@ pub(crate) fn update(
         && lib.picker.is_none()
         && !hands.busy()
         && keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::KeyO])
-        && let Some((_, book)) = selected
+        && let Some((id, book)) = selected
+        && let Ok(jacket) = ui.jackets.get(id)
         && let (Some(file), Some(index)) = (lib.file(book.slot), lib.manifest.as_deref())
     {
-        lib.reader = Some(reader::Reader::open(file, index));
+        lib.reader = Some(reader::Reader::open(file, index, id, jacket.0.clone()));
         lib.hint.clear();
         lib.near_shelf = false;
         ui.panel.0.set_if_neq(Visibility::Hidden);

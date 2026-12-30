@@ -169,7 +169,33 @@ fn read_spread() {
         }
         assert!(start.elapsed() < Duration::from_secs(20));
     };
-    let open = |app: &mut App| {
+    let pivot = app
+        .world()
+        .get::<Children>(id)
+        .unwrap()
+        .iter()
+        .find(|&child| {
+            app.world()
+                .get::<crate::library::binding::Cover>(child)
+                .is_some()
+        })
+        .unwrap();
+    let point = app
+        .world()
+        .get::<GlobalTransform>(pivot)
+        .unwrap()
+        .translation();
+    {
+        let mut walk = app.world_mut().resource_mut::<crate::walk::Walk>();
+        walk.position = Vec2::new(0.82, 3.58);
+        let d = point - walk.camera().translation;
+        walk.yaw = (-d.x).atan2(-d.z);
+        walk.pitch = d.y.atan2(d.xz().length());
+    }
+    app.update();
+    let rest = *app.world().get::<Transform>(pivot).unwrap();
+    let support = *app.world().get::<Transform>(id).unwrap();
+    let start_reading = |app: &mut App| {
         let w = app.world_mut();
         w.resource_mut::<Hands>().book = Some(id);
         w.resource_mut::<ButtonInput<KeyCode>>()
@@ -177,10 +203,26 @@ fn read_spread() {
         w.run_system_once(crate::library::update).unwrap();
         w.resource_mut::<ButtonInput<KeyCode>>()
             .reset(KeyCode::Enter);
-        settle(app);
     };
+    start_reading(&mut app);
+    for _ in 0..7 {
+        app.update();
+    }
+    assert!(reader(&app).lift() > 0. && reader(&app).lift() < 1.);
+    assert_eq!(reader(&app).shown, 0);
+    assert_ne!(*app.world().get::<Transform>(pivot).unwrap(), rest);
+    assert_eq!(*app.world().get::<Transform>(id).unwrap(), support);
+    key(&mut app, KeyCode::Escape);
+    app.update();
+    assert!(!app.world().resource::<Library>().reading());
+    assert_eq!(*app.world().get::<Transform>(pivot).unwrap(), rest);
     let clock = Instant::now();
-    open(&mut app);
+    start_reading(&mut app);
+    settle(&mut app);
+    assert_eq!(
+        app.world().get::<Visibility>(pivot),
+        Some(&Visibility::Hidden)
+    );
     let r = reader(&app);
     let index = r.index.as_ref().unwrap();
     println!(
@@ -222,7 +264,32 @@ fn read_spread() {
             .unwrap()
     };
     assert_eq!(tab(&mut app), Visibility::Inherited);
-    open(&mut app);
+    app.update();
+    assert_eq!(
+        app.world().get::<Visibility>(pivot),
+        Some(&Visibility::Inherited)
+    );
+    start_reading(&mut app);
+    if std::env::var_os("CHESNOV_LIFT_FRAMES").is_some() {
+        fs::create_dir_all("target/preview").unwrap();
+        for (frame, steps) in [("rise", 9), ("raised", 3), ("match", 4), ("swing", 6)].into_iter() {
+            for _ in 0..steps {
+                app.update();
+            }
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+            let image = crate::preview::snapshot(&mut app, &handle)
+                .try_into_dynamic()
+                .unwrap()
+                .into_rgb8();
+            image
+                .save(format!("target/preview/reader-{frame}.png"))
+                .unwrap();
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+                1. / 30.,
+            )));
+        }
+    }
+    settle(&mut app);
     assert_eq!(reader(&app).shown, page);
     assert!(reader(&app).place.marks.contains(&page));
     let frame = crate::preview::snapshot(&mut app, &handle)

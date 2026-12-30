@@ -20,19 +20,24 @@ use swash::{
 pub(super) struct Cover(f32);
 
 #[derive(Component)]
+pub(super) struct Jacket(pub Handle<Image>);
+
+#[derive(Component)]
 pub(super) struct Tab(pub std::path::PathBuf);
 
 pub(super) fn orient(
-    books: Query<(&Book, &Children)>,
-    mut bindings: Query<(&mut Transform, &mut Cover)>,
+    books: Query<(Entity, &Book, &Children, &GlobalTransform)>,
+    mut bindings: Query<(&mut Transform, &mut Cover, &mut Visibility)>,
+    library: Res<super::Library>,
+    camera: Single<(&GlobalTransform, &Projection), With<Camera3d>>,
     time: Res<Time>,
 ) {
     let flat = Quat::from_mat3(&Mat3::from_cols(Vec3::Y, Vec3::NEG_Z, Vec3::NEG_X));
     let step = time.delta_secs() * 3.8;
-    for (book, children) in &books {
+    for (id, book, children, parent) in &books {
         for child in children.iter() {
-            if let Ok((mut t, mut flip)) = bindings.get_mut(child) {
-                let pose = if book.shelved {
+            if let Ok((mut t, mut flip, mut visibility)) = bindings.get_mut(child) {
+                let mut pose = if book.shelved {
                     flip.0 = 0.;
                     Transform::from_xyz(0., HEIGHT * 0.5, 0.)
                 } else {
@@ -43,6 +48,43 @@ pub(super) fn orient(
                     Transform::from_xyz(0., y, 0.)
                         .with_rotation(Quat::from_rotation_z(angle) * flat)
                 };
+                let reader = library.reader.as_ref().filter(|r| r.book == id);
+                let hidden = reader.is_some_and(|r| r.unfolded());
+                visibility.set_if_neq(if hidden {
+                    Visibility::Hidden
+                } else {
+                    Visibility::Inherited
+                });
+                if let Some(reader) = reader
+                    && !hidden
+                    && let Projection::Perspective(lens) = camera.1
+                {
+                    // Animate the cover pivot only. Its support, collider and shelf slot stay put.
+                    let u = reader.lift();
+                    let ease = |v: f32| v * v * (3. - 2. * v);
+                    let view = camera.0.compute_transform();
+                    let start = parent.mul_transform(pose).compute_transform();
+                    let depth = HEIGHT / (2. * (lens.fov * 0.5).tan() * reader.height_fraction());
+                    let end = view.translation
+                        + view.forward() * (depth.max(lens.near + 0.01) + THICK * 0.5);
+                    let pull = if book.shelved {
+                        start.rotation * Vec3::Z * WIDTH
+                    } else {
+                        Vec3::Y * 0.11
+                    };
+                    let raised = start.translation + pull * ease((u / 0.4).min(1.));
+                    // Settle earlier in depth: a centimetre near the lens fills many more pixels.
+                    let travel = ease(((u - 0.18) / 0.82).max(0.));
+                    let p = travel * (2. - travel);
+                    let mut world = Transform::from_translation(
+                        raised.lerp(end, p) + Vec3::Y * (0.16 * p * (1. - p)),
+                    );
+                    world.rotation = start.rotation.slerp(
+                        view.rotation * Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2),
+                        ease(((u - 0.31) / 0.69).max(0.)),
+                    );
+                    pose = GlobalTransform::from(world).reparented_to(parent);
+                }
                 t.set_if_neq(pose);
             }
         }
@@ -82,8 +124,10 @@ impl Art<'_> {
         file: &Path,
         marked: bool,
     ) {
+        let jacket = self.images.add(image);
+        commands.entity(book).insert(Jacket(jacket.clone()));
         let ink = self.materials.add(StandardMaterial {
-            base_color_texture: Some(self.images.add(image)),
+            base_color_texture: Some(jacket),
             perceptual_roughness: 0.62,
             ..default()
         });
