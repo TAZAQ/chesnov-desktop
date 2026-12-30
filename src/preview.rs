@@ -1678,9 +1678,7 @@ fn record_garden(app: &mut App, handle: &Handle<Image>) {
             ff.args([
                 "-map",
                 "0:a:0",
-                // Keep the relative indoor attenuation in the quieter video mix.
-                "-af",
-                "volume=9dB",
+                // The master already contains the game mix at playback level.
                 "-c:a",
                 "aac",
                 "-b:a",
