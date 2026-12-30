@@ -6,7 +6,7 @@ use crate::walk::{BACK, HALF_WIDTH, OPENING, WINDOWS};
 use bevy::prelude::*;
 
 const HISTORY: usize = 2048;
-const PATHS: usize = 14;
+const PATHS: usize = 16;
 const SAMPLES_PER_M: f32 = RATE as f32 / 343.;
 
 #[derive(Default, Clone, Copy)]
@@ -36,7 +36,15 @@ fn matrix(ear: Vec3, yaw: f32) -> [Tap; PATHS] {
             3 => (Vec3::new(2. * HALF_WIDTH - x, y, z), 0.22, 0.28),
             4 => (Vec3::new(x, -y, z), 0.11, 0.185),
             5 => (Vec3::new(x, 7. - y, z), 0.17, 0.31),
-            _ => (Vec3::new(x, y, 2. * BACK - z), 0.19, 0.225),
+            6 => (Vec3::new(x, y, 2. * BACK - z), 0.19, 0.225),
+            _ => {
+                let exposure = ((ear.x - 0.64) / 1.5).clamp(0., 1.);
+                (
+                    Vec3::new(crate::garden::DOOR + side * 0.32, y, BACK + 0.29),
+                    0.38 * exposure,
+                    0.64,
+                )
+            }
         };
         let ray = source - ear;
         let d = ray.length().max(0.10);
@@ -80,12 +88,27 @@ impl Default for Room {
 
 impl Room {
     pub fn locate(&mut self, ear: Vec3, yaw: f32) {
-        self.target = matrix(ear, yaw);
+        // Outside, mirror taps carry no energy. Clamp their geometry to
+        // the room so a walk into the woods cannot overrun the delay line.
+        self.target = matrix(
+            ear.clamp(
+                Vec3::new(-HALF_WIDTH, 0., WINDOWS - 1.),
+                Vec3::new(HALF_WIDTH, 3.5, BACK + 1.),
+            ),
+            yaw,
+        );
         // The middle opening couples to the terrace. Side panes remain
         // closed even when standing directly in front of the glass.
         let side = (ear.x.abs() - OPENING).max(0.);
         self.open = ((WINDOWS + 0.42 - ear.z - side * 0.68) / 1.07).clamp(0., 1.);
         self.open = self.open.max(((WINDOWS - ear.z) / 0.65).clamp(0., 1.));
+        let rear = (ear.x - crate::garden::DOOR).abs();
+        self.open = self
+            .open
+            .max(((ear.z - BACK + 0.53 - rear * 0.5) / 1.04).clamp(0., 1.));
+        if ear.x.abs() > HALF_WIDTH || ear.z > BACK + 0.51 {
+            self.open = 1.;
+        }
         if !self.initialized {
             self.taps = self.target;
             self.direct = self.open;

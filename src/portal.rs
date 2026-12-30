@@ -43,23 +43,84 @@ fn warm_up(
     }
 }
 
-// The room has one glazed facade. Test a conservative box against the
-// four planes through its edges and the eye. Include margin for wind.
-fn through_glass(eye: Vec3, c: Vec3, r: Vec3) -> bool {
-    let dz = eye.z - WINDOWS;
+// Transform each opening to local coordinates, where the normal faces
+// +Z into the room. Keep meshes touching any of its four edge planes.
+fn portal(eye: Vec3, c: Vec3, r: Vec3, width: f32, bottom: f32, top: f32) -> bool {
+    let dz = eye.z;
     if dz <= 0.05 {
         return true;
     }
-    let depth = eye.z - c.z + r.z;
-    if depth < dz {
-        return false;
+    // Outside the span of a narrow opening the near corner can be
+    // the most permissive one, e.g. looking back through the porch.
+    let far = dz - c.z + r.z;
+    let near = (dz - c.z - r.z).max(dz);
+    let extent = |edge: f32| edge * if edge >= 0. { far } else { near };
+    far >= dz
+        && (c.x - r.x - eye.x) * dz <= extent(width - eye.x)
+        && (eye.x - c.x - r.x) * dz <= extent(width + eye.x)
+        && (c.y - r.y - eye.y) * dz <= extent(top - eye.y)
+        && (eye.y - c.y - r.y) * dz <= extent(eye.y - bottom)
+}
+
+fn through_glass(eye: Vec3, c: Vec3, r: Vec3) -> bool {
+    let front = Vec3::Z * WINDOWS;
+    portal(eye - front, c - front, r, HALF_WIDTH + 0.12, -0.15, 3.65)
+}
+
+fn openings(eye: Vec3, c: Vec3, r: Vec3) -> bool {
+    let rear = |p: Vec3| Vec3::new(p.x - crate::garden::DOOR, p.y, crate::walk::BACK - p.z);
+    let west = |p: Vec3| Vec3::new(p.z - 1.79, p.y, p.x + HALF_WIDTH);
+    through_glass(eye, c, r)
+        || portal(rear(eye), rear(c), r, 0.83, -0.13, 2.52)
+        || portal(west(eye), west(c), r.zyx(), 3.12, 2.23, 3.16)
+}
+// From outside, the opaque walls work in reverse. Reject a garden
+// box only when its whole projection lies inside a solid wall panel.
+// Inside a rectangle at both depths implies inside throughout the box.
+fn behind_wall(eye: Vec3, c: Vec3, r: Vec3) -> bool {
+    let covers = |distance: f32,
+                  depth: f32,
+                  radius: f32,
+                  source: Vec2,
+                  delta: Vec2,
+                  extent: Vec2,
+                  panel: Rect| {
+        let near = depth - radius;
+        distance > 0.
+            && near > distance
+            && [near, depth + radius].into_iter().all(|d| {
+                let k = distance / d;
+                panel.contains(source + (delta - extent) * k)
+                    && panel.contains(source + (delta + extent) * k)
+            })
+    };
+    let delta = c - eye;
+    let side = eye.x.signum();
+    if eye.x.abs() > 4.7
+        && covers(
+            eye.x.abs() - 4.58,
+            -delta.x * side,
+            r.x,
+            eye.zy(),
+            delta.zy(),
+            r.zy(),
+            Rect::new(-1.98, 0.02, 5.47, if side < 0. { 2.30 } else { 3.42 }),
+        )
+    {
+        return true;
     }
-    // Positive depth terms are largest at the farthest corner.
-    let width = HALF_WIDTH + 0.12;
-    (c.x - r.x - eye.x) * dz <= (width - eye.x) * depth
-        && (eye.x - c.x - r.x) * dz <= (width + eye.x) * depth
-        && (c.y - r.y - eye.y) * dz <= (3.65 - eye.y) * depth
-        && (eye.y - c.y - r.y) * dz <= (eye.y + 0.15) * depth
+    let back = |x1, x2| {
+        covers(
+            eye.z - 5.59,
+            -delta.z,
+            r.z,
+            eye.xy(),
+            delta.xy(),
+            r.xy(),
+            Rect::new(x1, 0.02, x2, 3.42),
+        )
+    };
+    eye.z > 5.7 && (back(-4.46, 1.71) || back(3.21, 4.46))
 }
 
 fn clip(
@@ -76,7 +137,8 @@ fn clip(
         return;
     }
     let eye = tf.translation();
-    if eye.z <= WINDOWS + 0.05 {
+    let inside = crate::garden::indoors(eye.xz());
+    if !inside && eye.x.abs() <= 4.7 && eye.z <= 5.7 {
         return;
     }
     visible.get_mut(TypeId::of::<Mesh3d>()).retain(|&entity| {
@@ -86,7 +148,12 @@ fn clip(
         let m = world.affine();
         let c = m.transform_point3a(bounds.center);
         let r = m.matrix3.abs() * bounds.half_extents;
-        through_glass(eye, c.into(), Vec3::from(r) + Vec3::splat(0.17))
+        let r = Vec3::from(r) + Vec3::splat(0.17);
+        if inside {
+            openings(eye, c.into(), r)
+        } else {
+            !behind_wall(eye, c.into(), r)
+        }
     })
 }
 
@@ -104,4 +171,21 @@ fn keep_edge_and_above_moving_crowns() {
         Vec3::new(7., 0., 8.),
         r
     ));
+}
+#[test]
+fn keep_door_window_and_ridge_views() {
+    let r = Vec3::splat(0.1);
+    let rear = Vec3::new(2.46, 1.6, 8.);
+    assert!(!behind_wall(rear, Vec3::new(2.46, 1.45, -8.), r));
+    assert!(behind_wall(
+        Vec3::new(-2., 1.66, 9.),
+        Vec3::new(-3., 2., -8.),
+        r
+    ));
+    let west = Vec3::new(-6., 1.5, 0.);
+    assert!(behind_wall(west, Vec3::new(7., 0.2, 0.), r));
+    assert!(!behind_wall(west, Vec3::new(7., 10., 0.), r));
+    let inside = Vec3::new(2.46, 1.55, 3.2);
+    assert!(openings(inside, Vec3::new(2.5, 1.95, 8.), r));
+    assert!(openings(inside, Vec3::new(-7., 3., 1.), r));
 }

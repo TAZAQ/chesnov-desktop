@@ -178,7 +178,98 @@ fn input_only_moves_and_grabs_the_cursor_when_focused() {
 }
 
 // The POC uses one native 21:9 target for rendering, timing and capture.
-const SIZE: UVec2 = UVec2::new(5120, 2160);
+const SIZE: UVec2 = if option_env!("CHESNOV_PILOT").is_some() {
+    UVec2::new(1920, 810)
+} else {
+    UVec2::new(5120, 2160)
+};
+
+#[test]
+#[ignore = "GPU walkthrough"]
+fn check_outing() {
+    let (mut app, handle) = loaded_offscreen();
+    for (i, (name, x, z, tx, tz, pitch)) in [
+        ("vestibule", 0.17, 2.72, 2.45, 5.25, -0.27),
+        ("shoes", 2.32, 3.49, 2.06, 4.52, -0.943),
+        ("threshold", 2.45, 6.23, 2.23, 4.85, -0.68),
+        ("arrival", 0.12, 9.23, 2.16, 5.75, 0.202),
+        ("porch", 2.46, 5.94, 1.53, 8.48, -0.36),
+        ("sidewalk", -5.91, 5.83, -5.58, -1.7, -0.09),
+        ("landing", -5.82, -2.61, -4.31, -2.735, 0.02),
+        ("stairs", -2.5, -2.76, -4.9, -2.735, -0.464),
+        ("trail", -5.78, -5.86, -3.35, -9.6, -0.18),
+        ("crossroads", -2., -9.5, 4.45, -11.6, -0.113),
+        ("tea", 3.42, -10.16, 6.7, -13.42, 0.019),
+        ("arbor", 6.196, -12.63, 0., -4.8, 0.088),
+        ("windfall", -2.82, -20., -3.54, -21.37, -0.14),
+        ("home", 0.53, -14., -0.18, -2., 0.141),
+        ("woodpile", 6.05, 4.48, 4.97, 2.43, -0.29),
+        ("welcome", 2.14, 8.78, 2.46, 5.34, 0.122),
+        ("hall", 2.58, 2.81, 2.18, 5.06, -0.25),
+        ("entry-night", 2.52, 9.16, 2.41, 5.41, 0.102),
+        ("steps-down", -4.17, -2.78, -5.84, -2.73, -0.887),
+        ("windthrow", -5.98, 7.07, -7.43, 8.43, -0.35),
+        ("sunlit", 4.74, -10.47, 0., -3.2, 0.17),
+        ("evening-walk", 0.45, -12.05, 0., -2., 0.096),
+        ("pines", -1.56, -18.68, 0., -22., 0.24),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = Vec2::new(x - tx, z - tz);
+        *app.world_mut().resource_mut::<Walk>() = Walk {
+            position: Vec2::new(x, z),
+            yaw: dir.x.atan2(dir.y),
+            pitch,
+            hud: false,
+            light: if matches!(name, "evening-walk" | "entry-night") {
+                walk::Light::Dusk
+            } else {
+                walk::Light::Day
+            },
+            ..default()
+        };
+        for _ in 0..if i == 0 { 65 } else { 14 } {
+            app.update();
+        }
+        let image = snapshot(&mut app, &handle)
+            .try_into_dynamic()
+            .unwrap()
+            .into_rgb8();
+        assert_eq!(image.dimensions(), (SIZE.x, SIZE.y));
+        image.save(format!("target/preview/{name}.png")).unwrap();
+        let w = app.world_mut();
+        let visible = w
+            .query_filtered::<&Visibility, With<scene::Sandals>>()
+            .single(w)
+            .unwrap();
+        assert_eq!(
+            *visible != Visibility::Hidden,
+            w.resource::<Walk>().indoors()
+        );
+        if i == 0 {
+            use bevy::camera::visibility::RenderLayers;
+            let mut query = w.query::<(&RenderLayers, &Mesh3d, &ChildOf)>();
+            let meshes = w.resource::<Assets<Mesh>>();
+            let triangles =
+                |mesh: &Mesh3d| meshes.get(&mesh.0).unwrap().indices().unwrap().len() / 3;
+            let (mut original, mut depth) = (0, 0);
+            for (layer, proxy, parent) in query.iter(w) {
+                assert!(!layer.intersects(&RenderLayers::default()));
+                assert!(layer.intersects(&crate::silhouette::lights()));
+                assert!(
+                    w.get::<bevy::light::NotShadowCaster>(parent.parent())
+                        .is_some()
+                );
+                original += triangles(w.get::<Mesh3d>(parent.parent()).unwrap());
+                depth += triangles(proxy);
+            }
+            println!("Depth substitutes {original} -> {depth} triangles before culling");
+            assert!(original > 1_000_000 && depth > 0 && depth * 2 < original);
+        }
+        println!("GARDEN {name} {}x{}", SIZE.x, SIZE.y);
+    }
+}
 
 fn offscreen(with_event_loop: bool) -> (App, Handle<Image>) {
     render_target(with_event_loop, true)
@@ -1099,7 +1190,8 @@ fn render_walkthrough() {
                 .iter(w)
                 .filter(|lamp| lamp.intensity > 0.)
                 .count();
-            assert_eq!(points, if lit { 9 } else { 0 });
+            // Eight indoor/deck fixtures, one porch spill and the desk lamp.
+            assert_eq!(points, if lit { 10 } else { 0 });
             let lamp = w.query::<&SpotLight>().single(w).unwrap();
             assert_eq!(lamp.intensity > 0., lit);
             assert_eq!(lamp.shadow_maps_enabled, lit);
@@ -1166,77 +1258,216 @@ fn render_walkthrough() {
     }
     rotate(&mut app, 1200);
     if std::env::var_os("CHESNOV_FILM").is_some() {
-        record_terrace(&mut app, &handle);
+        record_garden(&mut app, &handle);
     }
 }
 
-// Optional 60 Hz camera path through the opening, then along the rail.
+// The clip and moving benchmark share a route. Ranges are separate takes,
+// joined by cuts. Within each take use Walk::walk, including contacts.
+const CUTS: [usize; 7] = [0, 240, 378, 558, 816, 996, 1176];
+fn excursion() -> Vec<Walk> {
+    let mut cameras = Vec::with_capacity(1320);
+    let mut visitor = Walk {
+        hud: false,
+        ..default()
+    };
+    for frame in 0..1320 {
+        let t = frame as f32 / 60.;
+        let ease = |lo: f32, hi: f32| {
+            let a = ((t - lo) / (hi - lo)).clamp(0., 1.);
+            a * a * (3. - 2. * a)
+        };
+        let v = Vec2::new;
+        let (pos, yaw, pitch) = match frame {
+            0..240 => {
+                let a = ease(0.6, 4.24);
+                (
+                    v(2.42, 3.54 + 4.42 * a),
+                    3.00 + 0.141 * ease(0.26, 1.66) - 0.994 * ease(2.94, 4.29),
+                    -0.986 + 0.791 * ease(0.40, 2.13) - 0.151 * ease(2.69, 3.84),
+                )
+            }
+            240..378 => {
+                let a = ease(3.92, 6.51);
+                (
+                    v(2.46 - 2.65 * a, 7.931 + 0.846 * a),
+                    -0.03 - 0.58 * a,
+                    -0.433 + 0.648 * a,
+                )
+            }
+            378..558 => {
+                let a = (t - 6.3) / 3.;
+                (
+                    v(-5.89, 2.131 - 5.07 * a),
+                    -0.04 - 0.20 * ease(7.7, 9.3),
+                    -0.12 - 0.113 * ease(7.7, 9.3),
+                )
+            }
+            558..816 => {
+                let a = (t - 9.3) / 4.3;
+                (
+                    v(
+                        -5.824 + 4.87 * a - 0.29 * (a * std::f32::consts::TAU).sin(),
+                        -5.64 - 4.444 * a - 0.849 * (a * std::f32::consts::PI).sin(),
+                    ),
+                    -0.293 - 0.968 * ease(9.3, 12.76),
+                    -0.226 + 0.148 * ease(10.43, 13.43),
+                )
+            }
+            816..996 => {
+                let a = ease(13.13, 16.6);
+                (
+                    v(2.568 + 3.455 * a, -10.03 - 2.126 * a * a),
+                    -0.914 + 0.294 * a,
+                    0.011 - 0.139 * a,
+                )
+            }
+            996..1176 => {
+                let a = ease(16.44, 19.81);
+                (
+                    v(2.56 - 2.33 * a, -12.97 + 1.079 * a),
+                    2.84 + 0.238 * a,
+                    0.157 - 0.116 * a,
+                )
+            }
+            _ => {
+                let a = ease(19.05, 22.58);
+                visitor.light = walk::Light::Dusk;
+                visitor.lit = true;
+                (
+                    v(-1.79 + 1.78 * a, -12.92 + 0.35 * a),
+                    3.341 - 0.178 * a,
+                    0.115,
+                )
+            }
+        };
+        visitor.yaw = yaw;
+        visitor.pitch = pitch;
+        if CUTS.contains(&frame) {
+            visitor.position = pos;
+            visitor.stride = 0.;
+        } else {
+            let delta = pos - visitor.position;
+            let speed = if visitor.indoors() || visitor.on_deck() {
+                3.
+            } else {
+                1.96
+            };
+            visitor.walk(Mat2::from_angle(yaw) * delta * 60. / speed, 1. / 60.);
+            assert!(
+                pos.distance(visitor.position) < 0.245,
+                "camera {frame} blocked at {:?} heading to {pos}",
+                visitor.position
+            );
+        }
+        cameras.push(visitor.clone())
+    }
+    cameras
+}
+
+#[test]
+fn film_visits_both_surfaces() {
+    let shots = excursion();
+    assert!(shots[0].indoors());
+    assert!(!shots[185].indoors());
+    for grass in [0, 1] {
+        let n = shots
+            .windows(2)
+            .filter(|s| s[1].footfall != s[0].footfall && s[1].footfall & 1 == grass)
+            .count();
+        assert!(n > 1, "surface {grass} contacts {n}");
+    }
+}
+
+#[test]
+#[ignore = "measure walking at native resolution"]
+fn measure_hike() {
+    // Match startup, GPU warmup and asynchronous pipeline creation in the EXE.
+    let (mut app, handle) = render_target(false, false);
+    app.insert_resource(walk::begin());
+    app.world_mut().spawn(Window {
+        focused: true,
+        visible: false,
+        resolution: (SIZE.x, SIZE.y).into(),
+        ..default()
+    });
+    app.add_systems(Update, walk::opening.before(present));
+    pacing::install(&mut app);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while app.plugins_state() == PluginsState::Adding {
+        assert!(Instant::now() < deadline);
+        bevy::tasks::tick_global_task_pools_on_main_thread();
+    }
+    app.finish();
+    app.cleanup();
+    app.update();
+    while app.world().resource::<Walk>().opening.is_some() {
+        assert!(Instant::now() < deadline);
+        app.update();
+    }
+    let shots = excursion();
+    let mut csv = String::from("section,frame,x,z,milliseconds\n");
+    let mut full = vec![];
+    for (name, start, end) in [
+        ("porch", 0, 240),
+        ("arrival", 240, 378),
+        ("side", 378, 558),
+        ("junction", 558, 816),
+        ("shelter", 816, 996),
+        ("lawn", 996, 1176),
+        ("night", 1176, 1320),
+    ] {
+        *app.world_mut().resource_mut::<Walk>() = shots[start].clone();
+        for _ in 0..if start == 0 { 105 } else { 32 } {
+            app.update();
+        }
+        let mut intervals = Vec::new();
+        let mut prev = Instant::now();
+        for camera in &shots[start..end] {
+            *app.world_mut().resource_mut::<Walk>() = camera.clone();
+            app.update();
+            let end = Instant::now();
+            intervals.push(end - prev);
+            prev = end;
+        }
+        for (k, dt) in intervals.iter().enumerate() {
+            use std::fmt::Write;
+            let p = shots[start + k].position;
+            writeln!(
+                csv,
+                "{name},{k},{:.4},{:.4},{:.4}",
+                p.x,
+                p.y,
+                dt.as_secs_f64() * 1000.
+            )
+            .unwrap();
+        }
+        full.extend(&intervals);
+        println!(
+            "Hike {name} {:.2} fps",
+            intervals.len() as f64 / intervals.iter().sum::<Duration>().as_secs_f64()
+        );
+        report_intervals(&mut intervals);
+    }
+    assert_eq!(snapshot(&mut app, &handle).size(), SIZE);
+    println!(
+        "Hike TOTAL {:.2} fps",
+        full.len() as f64 / full.iter().sum::<Duration>().as_secs_f64()
+    );
+    report_intervals(&mut full);
+    std::fs::write("target/hike.csv", csv).unwrap();
+}
+
+// Optional 60 Hz camera takes from the hall to the garden.
 // Readbacks take several app updates. Keep time fixed for each frame.
-fn record_terrace(app: &mut App, handle: &Handle<Image>) {
+fn record_garden(app: &mut App, handle: &Handle<Image>) {
     use bevy::time::TimeUpdateStrategy;
     use std::{
         io::Write,
         process::{Command, Stdio},
     };
-    let cameras: Vec<_> = (0..1320)
-        .map(|i| {
-            let ease = |a: f32, b: f32| {
-                let t = ((i as f32 / 60. - a) / (b - a)).clamp(0., 1.);
-                t * t * (3. - 2. * t)
-            };
-            let t = i as f32 / 60.;
-            let mut first = walk::begin();
-            first.hud = false;
-            first.rise(t);
-            if t < walk::RISE {
-                return first;
-            }
-            if t < 12.0 {
-                let forward = ease(walk::RISE, 9.84);
-                let pan = ease(9.38, 12.);
-                return Walk {
-                    position: first.position.lerp(Vec2::new(0., -5.58), forward)
-                        + Vec2::new(0.65 * pan, 0.06 * pan),
-                    yaw: first.yaw * (1. - forward) - 0.41 * pan,
-                    pitch: first.pitch - 0.145 * ease(7.52, 9.55) + 0.518 * pan,
-                    hud: false,
-                    ..default()
-                };
-            }
-            let mut view = Walk {
-                hud: false,
-                ..default()
-            };
-            if t < 14. {
-                view.position = Vec2::new(-1.69 - 0.18 * ease(12., 14.), 2.77);
-                view.yaw = 2.49 + 0.07 * ease(12., 14.);
-                view.pitch = -0.57;
-            } else if t < 15.5 {
-                view.position = Vec2::new(2.302, 1.267);
-                view.eye = 0.639;
-                view.yaw = 1.29;
-                view.pitch = -0.83;
-            } else if t < 18.5 {
-                view.position = Vec2::new(2.302, 1.656);
-                view.eye = 0.686;
-                view.yaw = walk::LAPTOP_YAW;
-                view.pitch = -0.357;
-                view.focus = ease(15.5, 16.9);
-            } else if t < 20.5 {
-                view.position = Vec2::new(0.25, -5.5);
-                view.yaw = -0.46;
-                view.pitch = 0.322 - 0.234 * ease(18.5, 20.5);
-                view.next_light();
-            } else {
-                view.position = Vec2::new(0., 0.38);
-                view.pitch = 0.02;
-                view.next_light();
-                view.next_light();
-            }
-            view
-        })
-        .collect();
-    ambience::tests::record("target/studio-film.pcm", &cameras, false);
+    let cameras = excursion();
+    ambience::tests::record("target/walk-film.pcm", &cameras, false);
     // Stream the full-resolution frames to FFmpeg to avoid a 30 GB temporary file.
     let mut encoder = Command::new("ffmpeg")
         .args([
@@ -1261,7 +1492,7 @@ fn record_terrace(app: &mut App, handle: &Handle<Image>) {
             "-ac",
             "2",
             "-i",
-            "target/studio-film.pcm",
+            "target/walk-film.pcm",
             "-c:a",
             "pcm_s16le",
             "-vf",
@@ -1280,7 +1511,7 @@ fn record_terrace(app: &mut App, handle: &Handle<Image>) {
             "veryfast",
             "-crf",
             "15",
-            "target/studio-master.mkv",
+            "target/walk-master.mkv",
         ])
         .stdin(Stdio::piped())
         .spawn()
@@ -1291,7 +1522,7 @@ fn record_terrace(app: &mut App, handle: &Handle<Image>) {
         let time = Duration::from_secs_f64(frame as f64 / 60.);
         app.insert_resource(TimeUpdateStrategy::ManualInstant(start + time));
         *app.world_mut().resource_mut::<Walk>() = camera;
-        if matches!(frame, 0 | 720 | 840 | 930 | 1110 | 1230) {
+        if CUTS.contains(&frame) {
             for _ in 0..if frame == 0 { 42 } else { 18 } {
                 app.update();
             }
@@ -1307,7 +1538,7 @@ fn record_terrace(app: &mut App, handle: &Handle<Image>) {
     assert!(encoder.wait().unwrap().success(), "FFmpeg failed");
     // Reserve room for stereo audio and MP4 overhead in a decimal 10 MB budget.
     // Two-pass allocation lets the walk borrow bits from the static close-ups.
-    let output = "target/studio.mp4";
+    let output = "target/walk.mp4";
     for pass in ["1", "2"] {
         let mut ff = Command::new("ffmpeg");
         ff.args([
@@ -1317,7 +1548,7 @@ fn record_terrace(app: &mut App, handle: &Handle<Image>) {
             "-nostdin",
             "-n",
             "-i",
-            "target/studio-master.mkv",
+            "target/walk-master.mkv",
             "-map",
             "0:v:0",
             "-c:v",
@@ -1333,7 +1564,7 @@ fn record_terrace(app: &mut App, handle: &Handle<Image>) {
             "-pass",
             pass,
             "-passlogfile",
-            "target/studio-encode",
+            "target/walk-encode",
         ]);
         if pass == "1" {
             ff.args(["-an", "-f", "null", "-"]);
@@ -1360,7 +1591,7 @@ fn record_terrace(app: &mut App, handle: &Handle<Image>) {
         assert!(ff.status().unwrap().success(), "video pass {pass} failed");
     }
     let bytes = std::fs::metadata(output).unwrap().len();
-    println!("Studio clip: {bytes} bytes, 2560x1080 30 fps + stereo");
+    println!("Garden clip: {bytes} bytes, 2560x1080 30 fps + stereo");
     assert!(bytes <= 10_000_000);
 }
 

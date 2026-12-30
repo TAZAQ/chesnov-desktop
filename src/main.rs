@@ -2,11 +2,13 @@
 
 mod ambience;
 mod breeze;
+mod garden;
 mod pacing;
 mod portal;
 #[cfg(test)]
 mod preview;
 mod scene;
+mod silhouette;
 mod walk;
 
 use bevy::{
@@ -69,6 +71,7 @@ fn setup(app: &mut App) {
             Update,
             (
                 present,
+                scene::show_sandals,
                 scene::switch_light,
                 scene::daylight,
                 breeze::switch,
@@ -245,11 +248,19 @@ fn present(
         } else {
             "E    Включить лампу"
         }
+    } else if walk.indoors() && walk.position.x > 1.8 && walk.position.y > 3.32 {
+        "Прихожая     /     Пройди через дверь, чтобы выйти в сад     ·     M   Звук     ·     Esc   Выйти"
+    } else if !walk.indoors() && !walk.on_deck() {
+        if garden::shelter(walk.position) {
+            "Беседка     /     M   Звук     ·     R   Домой     ·     Esc   Выйти"
+        } else {
+            "Сад     /     WASD   Идти     ·     B   Ветер     ·     M   Звук     ·     R   Домой     ·     Esc   Выйти"
+        }
     } else if walk.on_deck() {
         if walk.wind {
-            "Терраса      /      B   Выключить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
+            "Терраса   ·   Лестница слева у стены      /      B   Выключить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
         } else {
-            "Терраса      /      B   Включить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
+            "Терраса   ·   Лестница слева у стены      /      B   Включить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
         }
     } else {
         "WASD   Ходить    ·    ПКМ или стрелки   Осмотр    ·    E   Лампа    ·    M   Звук    ·    T   Время суток    ·    F1   Подсказки    ·    F11   Полный экран    ·    Esc   Выход"
