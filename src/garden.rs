@@ -137,6 +137,11 @@ pub fn outside_clear(p: Vec2) -> bool {
     if (5.04..5.72).contains(&p.x) && (0.85..3.74).contains(&p.y) {
         return false;
     }
+    forest_clear(p)
+}
+
+// The ball shares the woodland boundary, but has its own finite deck rails.
+pub fn forest_clear(p: Vec2) -> bool {
     if flags(p) & 2 != 0 {
         return false;
     }

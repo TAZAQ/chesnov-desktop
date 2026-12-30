@@ -7,11 +7,13 @@ use crate::{
 use bevy::prelude::*;
 
 mod ball;
+pub(crate) mod stand;
 pub(crate) use ball::Ball;
 
 #[derive(Resource, Default)]
 pub struct Hands {
     pub enabled: bool,
+    pub can_recall: bool,
     held: Option<Grip>,
 }
 
@@ -32,7 +34,7 @@ impl Hands {
 
 pub fn install(app: &mut App) {
     app.init_resource::<Hands>()
-        .add_systems(Startup, ball::spawn)
+        .add_systems(Startup, (stand::spawn, ball::spawn))
         .add_systems(
             Update,
             (toggle, drag)
@@ -157,7 +159,6 @@ type Bodies<'w, 's> = Query<
         &'static GlobalTransform,
         Option<&'static ChildOf>,
     ),
-    With<Object>,
 >;
 
 fn pick(ray: Ray3d, bodies: &Bodies, ball: Entity, center: Vec3) -> Option<Grip> {
@@ -278,9 +279,16 @@ fn drag(
         time,
     } = input;
     let (ball_id, physics, bt) = &mut *ball;
-    if window.focused && keys.just_pressed(KeyCode::F5) {
+    hands.can_recall = window.focused
+        && hands.held.is_none()
+        && bt.translation.distance_squared(ball::HOME) > 0.001
+        && stand::in_sight(&walk);
+    if window.focused && keys.just_pressed(KeyCode::F5)
+        || hands.can_recall && keys.just_pressed(KeyCode::KeyE)
+    {
         **physics = default();
-        bt.translation = ball::HOME;
+        **bt = ball::home_pose();
+        hands.can_recall = false;
     }
     if !hands.enabled
         || !window.focused
@@ -321,17 +329,7 @@ fn drag(
     let dt = time.delta_secs().min(1. / 30.);
     let turn = f32::from(keys.pressed(KeyCode::KeyQ)) - f32::from(keys.pressed(KeyCode::KeyE));
     if grip.ball {
-        **physics = default();
-        let mut target = ray.get_point(0.85);
-        target.y = target.y.max(walk.room.floor(target.xz()) + ball::RADIUS);
-        let shift = (target - bt.translation).clamp_length_max(9. * dt);
-        if within_reach(
-            bt.translation.xz(),
-            (bt.translation + shift).xz(),
-            ball::RADIUS,
-        ) {
-            bt.translation += shift;
-        }
+        physics.carry(&mut bt.translation, ray.get_point(0.85), dt, &walk.room);
         bt.rotate_y(turn * 2.35 * dt);
         if keys.just_pressed(KeyCode::KeyG) {
             physics.launch(*ray.direction);
@@ -587,6 +585,14 @@ mod tests {
             assert!(delta.x * dx.signum() > 0.08, "{id} had delta {delta:?}");
             if id == "workbench" {
                 assert!((pose(w, "lamp").translation - lamp).distance(delta) < 0.001);
+                let monitor = pose(w, id).transform_point(Vec3::new(0.005, 1.0285, -0.234));
+                assert!(
+                    w.resource::<Walk>()
+                        .room
+                        .ball_parts
+                        .iter()
+                        .any(|(_, t)| t.translation.distance(monitor) < 0.001)
+                );
                 assert!(
                     w.resource::<Walk>()
                         .room
@@ -762,5 +768,38 @@ mod tests {
                 .distance(ball::HOME)
                 > 0.1
         );
+        assert!(w.resource::<Hands>().can_recall);
+        let angle = w.resource::<Walk>().yaw;
+        w.resource_mut::<Walk>().yaw += std::f32::consts::PI;
+        w.resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyE);
+        w.run_system_once(drag).unwrap();
+        assert!(!w.resource::<Hands>().can_recall);
+        assert!(
+            w.get::<Transform>(entity)
+                .unwrap()
+                .translation
+                .distance(ball::HOME)
+                > 0.1
+        );
+        w.resource_mut::<ButtonInput<KeyCode>>()
+            .reset(KeyCode::KeyE);
+        w.resource_mut::<Walk>().yaw = angle;
+        let desk = pose(w, "workbench");
+        let planter = pose(w, "planter");
+        w.resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyE);
+        w.run_system_once(drag).unwrap();
+        assert_eq!(*w.get::<Transform>(entity).unwrap(), ball::home_pose());
+        assert!(!w.resource::<Hands>().can_recall);
+        w.resource_mut::<ButtonInput<KeyCode>>()
+            .reset(KeyCode::KeyE);
+        for _ in 0..12 {
+            app.update();
+        }
+        let w = app.world_mut();
+        assert_eq!(pose(w, "workbench"), desk);
+        assert_eq!(pose(w, "planter"), planter);
+        assert_eq!(*w.get::<Transform>(entity).unwrap(), ball::home_pose());
     }
 }
