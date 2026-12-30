@@ -6,45 +6,10 @@ pub const BACK: f32 = 5.5;
 pub const DECK: f32 = -6.0;
 pub const WINDOWS: f32 = -2.0;
 pub const OPENING: f32 = 1.55;
-pub const LAMP: Vec3 = Vec3::new(-1.68, 1.50, 0.13);
 const EYE: f32 = 1.55;
 pub const RADIUS: f32 = 0.26;
-// Screen front points at the leather armchair by the bookcase.
+#[cfg(test)]
 pub const LAPTOP_YAW: f32 = 1.086;
-const DISPLAY: Vec3 = Vec3::new(1.982, 0.627, 1.487);
-fn laptop_front() -> Vec3 {
-    Vec3::new(LAPTOP_YAW.sin(), 0., LAPTOP_YAW.cos())
-}
-
-// Collision footprints in metres, matched to assets/studio.glb.
-pub const DESK: Rect = Rect {
-    min: Vec2::new(-3.85, -0.5),
-    max: Vec2::new(-1.48, 0.55),
-};
-const CHAIRS: [Vec2; 3] = [
-    Vec2::new(3.64, 0.13),
-    Vec2::new(3.6, 2.34),
-    Vec2::new(-2.9, 1.22),
-];
-pub const TABLE: Rect = Rect {
-    min: Vec2::new(1.63, 0.48),
-    max: Vec2::new(2.57, 2.12),
-};
-pub const SHELF: Rect = Rect {
-    min: Vec2::new(-1.28, 4.86),
-    max: Vec2::new(1.28, BACK),
-};
-const PLANTS_AND_LANTERNS: [Vec2; 9] = [
-    Vec2::new(3.85, -1.13),
-    Vec2::new(-3.9, 4.70),
-    Vec2::new(-3.95, -5.18),
-    Vec2::new(-3.67, -1.24),
-    Vec2::new(3.96, -5.3),
-    Vec2::new(-3.67, -3.76),
-    Vec2::new(3.83, 4.77),
-    Vec2::new(2.81, -5.57),
-    Vec2::new(-2.81, -5.57),
-];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Light {
@@ -94,6 +59,7 @@ pub struct Footfall {
 
 #[derive(Resource, Clone)]
 pub struct Walk {
+    pub room: crate::world::Room,
     pub opening: Option<f32>,
     pub eye: f32,
     pub roll: f32,
@@ -115,6 +81,7 @@ pub struct Walk {
 impl Default for Walk {
     fn default() -> Self {
         Self {
+            room: crate::world::Room::initial(),
             opening: None,
             eye: EYE,
             roll: 0.,
@@ -136,11 +103,6 @@ impl Default for Walk {
 }
 
 pub const RISE: f32 = 4.25;
-
-pub const BED: Rect = Rect {
-    min: Vec2::new(-3.495, 2.95),
-    max: Vec2::new(-1.975, 5.15),
-};
 
 pub fn begin() -> Walk {
     let mut walk = Walk::default();
@@ -197,6 +159,15 @@ impl Walk {
             4.65 - 0.57 * sit - 0.126 * stand,
         );
         self.yaw = -0.14 - 0.27 * roll - 0.66 * turn + 0.908 * curve(2.59, 4.19);
+        let bed = self.room.bed;
+        self.position = bed
+            .transform_point(Vec3::new(
+                self.position.x + 2.735,
+                0.,
+                self.position.y - 4.05,
+            ))
+            .xz();
+        self.yaw += bed.rotation.to_euler(EulerRot::YXZ).0;
         self.pitch = 1.485 - 1.42 * roll - 0.798 * curve(1., 2.05) + 0.26 * curve(2.05, 2.75)
             - 0.086 * curve(2.73, 3.06)
             + 0.454 * curve(3., 4.18);
@@ -235,20 +206,24 @@ impl Walk {
         ));
         if self.focus > 0. {
             let t = self.focus * self.focus * (3. - 2. * self.focus);
-            view.translation = view
-                .translation
-                .lerp(DISPLAY + laptop_front() * 0.234 + Vec3::Y * 0.076, t);
-            view.rotation = view
-                .rotation
-                .slerp(Quat::from_euler(EulerRot::YXZ, LAPTOP_YAW, -0.313, 0.), t);
+            view.translation = view.translation.lerp(
+                self.room
+                    .display
+                    .transform_point(Vec3::new(0., 0.076, 0.234)),
+                t,
+            );
+            view.rotation = view.rotation.slerp(
+                self.room.display.rotation * Quat::from_rotation_x(-0.313),
+                t,
+            );
         }
         view
     }
 
     pub fn can_read_screen(&self) -> bool {
         let view = self.camera();
-        let delta = DISPLAY - view.translation;
-        let front = laptop_front();
+        let delta = self.room.display.translation - view.translation;
+        let front = self.room.display.rotation * Vec3::Z;
         delta.length() < 2.12
             && delta.dot(front) < -0.29
             && view.forward().dot(delta.normalize()) > 0.74
@@ -281,7 +256,7 @@ impl Walk {
             let start = self.position;
             for axis in [Vec2::X, Vec2::Y] {
                 let next = self.position + step * axis;
-                if clear(next) {
+                if self.room.clear(next) {
                     self.position = next;
                 }
             }
@@ -311,7 +286,7 @@ impl Walk {
 
     pub fn can_reach_lamp(&self) -> bool {
         let eye = self.camera();
-        let to_lamp = LAMP - eye.translation;
+        let to_lamp = self.room.lamp - eye.translation;
         self.indoors() && to_lamp.length() <= 2.25 && eye.forward().dot(to_lamp.normalize()) > 0.955
     }
 
@@ -332,22 +307,20 @@ impl Walk {
     }
 }
 
+impl crate::world::Room {
+    fn clear(&self, p: Vec2) -> bool {
+        if p.x.abs() > HALF_WIDTH - RADIUS || p.y < DECK + RADIUS || p.y > BACK - RADIUS {
+            return garden::outside_clear(p);
+        }
+        if (p.y - WINDOWS).abs() < RADIUS + 0.055 && p.x.abs() > OPENING - RADIUS {
+            return false;
+        }
+        !self.solids.iter().any(|(b, t)| b.blocks(*t, p, RADIUS))
+    }
+}
+#[cfg(test)]
 fn clear(p: Vec2) -> bool {
-    if p.x.abs() > HALF_WIDTH - RADIUS || p.y < DECK + RADIUS || p.y > BACK - RADIUS {
-        return garden::outside_clear(p);
-    }
-    if (p.y - WINDOWS).abs() < RADIUS + 0.055 && p.x.abs() > OPENING - RADIUS {
-        return false;
-    }
-    let bench = Rect::new(1.26, 3.862, 1.77, 5.44);
-    let door = Rect::new(3.022, 4.123, 3.18, 5.45);
-    ![DESK, TABLE, SHELF, BED, bench, door]
-        .iter()
-        .any(|r| r.inflate(RADIUS).contains(p))
-        && !PLANTS_AND_LANTERNS
-            .iter()
-            .any(|pot| pot.distance(p) < RADIUS + 0.34)
-        && !CHAIRS.iter().any(|c| c.distance(p) < RADIUS + 0.52)
+    crate::world::Room::initial().clear(p)
 }
 
 #[cfg(test)]
@@ -368,7 +341,7 @@ mod tests {
         assert!((walk.eye - EYE).abs() < 0.001);
         walk.walk(Vec2::NEG_Y, 3.);
         assert!(walk.on_deck());
-        assert!(!clear(BED.center()));
+        assert!(!clear(Vec2::new(-2.735, 4.05)));
     }
 
     #[test]
@@ -390,7 +363,7 @@ mod tests {
             ..default()
         };
         visitor.walk(Vec2::NEG_Y, 2.5);
-        assert!(visitor.position.y >= DESK.max.y + RADIUS);
+        assert!(visitor.position.y >= 0.55 + RADIUS);
         visitor.position = Vec2::new(2.0, -0.5);
         visitor.walk(Vec2::NEG_Y, 2.5);
         assert!(!visitor.on_deck());
@@ -413,7 +386,7 @@ mod tests {
         for _ in 0..30 {
             visitor.focus_step(1. / 60.);
         }
-        assert!((visitor.camera().translation - DISPLAY).length() < 0.3);
+        assert!((visitor.camera().translation - Vec3::new(1.982, 0.627, 1.487)).length() < 0.3);
         assert!(!visitor.lit);
         visitor.interact();
         for _ in 0..30 {
@@ -427,7 +400,7 @@ mod tests {
     #[test]
     fn lamp_needs_proximity_and_direction() {
         let mut visitor = Walk {
-            position: Vec2::new(LAMP.x, 3.7),
+            position: Vec2::new(-1.68, 3.7),
             yaw: 0.0,
             ..default()
         };
@@ -474,7 +447,7 @@ mod tests {
         let mut visitor = Walk::default();
         visitor.walk(Vec2::Y, 1.0);
         assert!(visitor.position.y > Walk::default().position.y);
-        assert!(visitor.position.y <= SHELF.min.y - RADIUS);
+        assert!(visitor.position.y <= 4.86 - RADIUS);
     }
 }
 #[cfg(test)]

@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "id": "reading-angle",
+  "requires": ["reading"],
+  "edit": [
+    { "target": "phone", "yaw": 108 },
+    { "target": "reading/notes", "yaw": 62 }
+  ]
+}

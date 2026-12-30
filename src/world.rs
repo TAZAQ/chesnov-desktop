@@ -1,0 +1,517 @@
+//! Layout is authoring data. The live pose belongs to the ECS entity, not
+//! its render meshes. Only the visual child inherits the scan's unit scale.
+mod geometry;
+mod packs;
+use crate::{scene, walk::Walk};
+use bevy::{asset::io::embedded::EmbeddedAssetRegistry, prelude::*};
+use serde::Deserialize;
+use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock, time::Duration};
+
+const ASSETS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/models.rs"));
+const DEFAULT: &str = include_str!("../assets/world/layout.json");
+static BAKED: LazyLock<Layout> = LazyLock::new(|| Layout::parse(DEFAULT).expect("embedded layout"));
+
+#[derive(Clone, Copy, PartialEq, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Fixed,
+    Slide,
+    Carry,
+}
+
+/// Full dimensions in metres from the bottom pivot. Body coordinates never
+/// inherit visual scale. Round footprints are upright cylinders.
+#[derive(Component, Clone, Copy, PartialEq, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Body {
+    pub mode: Mode,
+    pub size: [f32; 3],
+    #[serde(default)]
+    pub round: bool,
+    #[serde(default)]
+    pub surface: bool,
+    #[serde(default)]
+    pub kg: f32,
+}
+
+impl Body {
+    pub fn half(self) -> Vec3 {
+        Vec3::from(self.size) * 0.5
+    }
+    pub fn blocks(self, pose: Transform, p: Vec2, radius: f32) -> bool {
+        if self.mode == Mode::Carry {
+            return false;
+        }
+        let d = p - pose.translation.xz();
+        let half = self.half();
+        if self.round {
+            return d.length_squared() < (half.x + radius).powi(2);
+        }
+        let local = pose.rotation.inverse() * Vec3::new(d.x, 0., d.y);
+        local
+            .xz()
+            .abs()
+            .cmple(half.xz() + Vec2::splat(radius))
+            .all()
+    }
+}
+
+#[derive(Component)]
+pub struct Object(pub String);
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Part {
+    id: String,
+    model: String,
+    at: [f32; 3],
+    yaw: f32,
+    #[serde(default = "unit")]
+    scale: f32,
+    parent: Option<String>,
+    body: Option<Body>,
+    #[serde(skip)]
+    geometry: Option<std::sync::Arc<geometry::Geometry>>,
+}
+fn unit() -> f32 {
+    1.
+}
+
+impl Part {
+    fn pose(&self) -> Transform {
+        Transform::from_translation(self.at.into())
+            .with_rotation(Quat::from_rotation_y(self.yaw.to_radians()))
+    }
+    fn cloneable(&self) -> bool {
+        self.geometry.is_some()
+            || self.model.starts_with("furniture/")
+            || matches!(
+                self.model.as_str(),
+                "props/vase"
+                    | "props/succulent"
+                    | "props/books"
+                    | "props/plant-broad"
+                    | "props/plant-tall"
+                    | "props/notebook"
+            )
+    }
+    fn outside(&self) -> bool {
+        self.model.starts_with("nature/")
+    }
+}
+
+#[derive(Resource, Clone)]
+pub struct Layout(BTreeMap<String, Part>);
+
+impl Layout {
+    fn parse(json: &str) -> Result<Self, String> {
+        let items: Vec<Part> =
+            serde_json::from_str(json.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+        Self::new(items)
+    }
+    fn new(items: impl IntoIterator<Item = Part>) -> Result<Self, String> {
+        let mut map = BTreeMap::new();
+        for part in items {
+            if part.id.is_empty() || map.contains_key(&part.id) {
+                return Err(format!("invalid or duplicate id {}", part.id));
+            }
+            if part.geometry.is_none()
+                && !ASSETS
+                    .iter()
+                    .any(|(name, _)| name.strip_suffix(".glb") == Some(part.model.as_str()))
+            {
+                return Err(format!("unknown model {}", part.model));
+            }
+            if !part.at.iter().all(|v| v.abs() <= 250.)
+                || part.yaw.abs() > 3600.
+                || !(0.01..=10.).contains(&part.scale)
+                || part.body.is_some_and(|b| {
+                    !b.size.iter().all(|v| *v > 0. && *v <= 32.)
+                        || b.mode != Mode::Fixed && !(0.001..=500.).contains(&b.kg)
+                        || b.round && b.size[0] != b.size[2]
+                })
+            {
+                return Err(format!("invalid dimensions/pose for {}", part.id));
+            }
+            map.insert(part.id.clone(), part);
+        }
+        // Support relationships are intentionally shallow. A free object can
+        // rest on a table, but furniture cannot support a cycle of parents.
+        for part in map.values() {
+            if let Some(parent) = &part.parent
+                && !map
+                    .get(parent)
+                    .is_some_and(|p| p.parent.is_none() && p.body.is_some_and(|b| b.surface))
+            {
+                return Err(format!("invalid support for {}", part.id));
+            }
+        }
+        Ok(Self(map))
+    }
+    fn editable(json: &str) -> Result<Self, String> {
+        Self::parse(json)?.validate()
+    }
+    fn validate(self) -> Result<Self, String> {
+        let layout = self;
+        for (id, original) in &BAKED.0 {
+            let item = layout.0.get(id).ok_or_else(|| format!("missing {id}"))?;
+            // Navigation is baked for the forest. Named interaction anchors
+            // and the lighting rig depend on their original models.
+            if original.outside() && item != original
+                || item.model != original.model
+                    && (!original.model.starts_with("furniture/")
+                        || !item.model.starts_with("furniture/"))
+                || item.outside() != original.outside()
+                || item.parent != original.parent
+                || item.body.map(|b| b.mode) != original.body.map(|b| b.mode)
+            {
+                return Err(format!("incompatible module {id}"));
+            }
+        }
+        for item in layout.0.values() {
+            if !BAKED.0.contains_key(&item.id)
+                && (!item.cloneable()
+                    || item
+                        .parent
+                        .as_ref()
+                        .is_some_and(|id| !BAKED.0.contains_key(id)))
+            {
+                return Err(format!("invalid extra instance: {}", item.id));
+            }
+        }
+        Ok(layout)
+    }
+}
+
+/// A snapshot of the actual poses for the walk controller, including
+/// headless path tests. No mesh inspection or entity queries per footstep.
+#[derive(Default, Clone)]
+pub struct Room {
+    pub lamp: Vec3,
+    pub display: Transform,
+    pub bed: Transform,
+    pub solids: Vec<(Body, Transform)>,
+}
+impl Room {
+    fn record(&mut self, id: &str, pose: Transform, body: Option<Body>) {
+        match id {
+            "lamp" => self.lamp = pose.transform_point(Vec3::new(0., 0.692, -0.177)),
+            "laptop" => self.display = pose * Transform::from_xyz(0., 0.137, -0.156),
+            "bed" => self.bed = pose,
+            _ => {}
+        }
+        if let Some(b) = body
+            && b.mode != Mode::Carry
+        {
+            self.solids.push((b, pose));
+        }
+    }
+    pub fn initial() -> Self {
+        static ROOM: LazyLock<Room> = LazyLock::new(|| {
+            let mut room = Room::default();
+            for part in BAKED.0.values() {
+                let pose = match &part.parent {
+                    Some(name) => BAKED.0[name].pose() * part.pose(),
+                    None => part.pose(),
+                };
+                room.record(&part.id, pose, part.body);
+            }
+            room
+        });
+        ROOM.clone()
+    }
+}
+
+fn sync_room(
+    changes: Query<(), (With<Object>, Changed<GlobalTransform>)>,
+    mut removed: RemovedComponents<Object>,
+    objects: Query<(&Object, &GlobalTransform, Option<&Body>)>,
+    mut walk: ResMut<Walk>,
+) {
+    if removed.read().count() == 0 && changes.is_empty() {
+        return;
+    }
+    let mut room = Room::default();
+    for (id, pose, body) in &objects {
+        room.record(&id.0, pose.compute_transform(), body.copied());
+    }
+    walk.room = room;
+}
+
+type LoadResult = Result<Option<(Layout, packs::Report)>, String>;
+#[derive(Resource, Default)]
+pub struct Live {
+    pub path: Option<PathBuf>,
+    pub mods: Option<PathBuf>,
+    last: String,
+    task: Option<bevy::tasks::Task<(String, LoadResult, bool)>>,
+    next: Duration,
+    pub message: String,
+    pub until: Duration,
+}
+
+impl Live {
+    #[cfg(test)]
+    pub(crate) fn benchmark(dir: PathBuf) -> Self {
+        Self {
+            mods: Some(dir),
+            ..default()
+        }
+    }
+    pub fn check(folder: &std::path::Path) -> Result<(), String> {
+        let (scene, report) = packs::load(folder, BAKED.clone())?;
+        println!(
+            "{} objects. Load order: {}",
+            scene.0.len(),
+            report.order.join(", ")
+        );
+        for conflict in report.conflicts {
+            println!("Override: {conflict}");
+        }
+        Ok(())
+    }
+    fn read(
+        path: Option<PathBuf>,
+        mods: Option<PathBuf>,
+        last: &mut String,
+        force: bool,
+    ) -> LoadResult {
+        let base = if let Some(path) = path {
+            let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            if !force && *last == json {
+                return Ok(None);
+            }
+            *last = json;
+            Layout::editable(last)?
+        } else {
+            BAKED.clone()
+        };
+        if let Some(path) = mods {
+            packs::load(&path, base).map(Some)
+        } else {
+            Ok(Some((base, default())))
+        }
+    }
+
+    fn initial(&mut self) -> Option<Layout> {
+        let result = Self::read(self.path.clone(), self.mods.clone(), &mut self.last, true);
+        self.accept(result, Duration::ZERO)
+    }
+
+    fn poll(&mut self, force: bool, now: Duration) -> Option<(Layout, bool)> {
+        if force || (self.task.is_none() && self.path.is_some() && now >= self.next) {
+            self.next = now + Duration::from_millis(300);
+            let path = self.path.clone();
+            let mods = self.mods.clone();
+            let mut last = self.last.clone();
+            self.task = Some(bevy::tasks::IoTaskPool::get().spawn(async move {
+                let result = Self::read(path, mods, &mut last, force);
+                (last, result, force)
+            }));
+        }
+        let (last, result, reset) =
+            bevy::tasks::block_on(bevy::tasks::poll_once(self.task.as_mut()?))?;
+        self.task = None;
+        self.last = last;
+        self.accept(result, now).map(|layout| (layout, reset))
+    }
+
+    fn accept(&mut self, result: LoadResult, now: Duration) -> Option<Layout> {
+        match result {
+            Ok(None) => None,
+            Ok(Some((layout, report))) => {
+                self.message = format!(
+                    "Сцена обновлена   ·   Модов {}   ·   Переопределений {}",
+                    report.order.len(),
+                    report.conflicts.len()
+                );
+                for conflict in report.conflicts {
+                    info!("Override: {conflict}");
+                }
+                if now != Duration::ZERO {
+                    self.until = now + Duration::from_secs(3);
+                }
+                Some(layout)
+            }
+            Err(error) => {
+                self.message = format!(
+                    "Ошибка загрузки   ·   {}",
+                    error.chars().take(78).collect::<String>()
+                );
+                self.until = now + Duration::from_secs(10);
+                warn!("Layout unchanged: {error}");
+                None
+            }
+        }
+    }
+}
+
+pub fn install(app: &mut App) {
+    app.add_systems(Startup, spawn)
+        .add_systems(PostUpdate, sync_room.after(TransformSystems::Propagate))
+        .add_systems(
+            Update,
+            reload.before(crate::input).run_if(resource_exists::<Live>),
+        );
+}
+
+fn visual(commands: &mut Commands, server: &AssetServer, root: Entity, p: &Part) {
+    if let Some(geometry) = &p.geometry {
+        let mesh = geometry.mesh();
+        commands.queue(move |world: &mut World| {
+            let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
+            let mat = world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial {
+                    perceptual_roughness: 0.43,
+                    ..default()
+                });
+            world.spawn((ChildOf(root), Visual, Mesh3d(handle), MeshMaterial3d(mat)));
+        });
+        return;
+    }
+    let path = format!("embedded://{}.glb", p.model);
+    let mut child = commands.spawn((
+        ChildOf(root),
+        Visual,
+        Transform::from_scale(Vec3::splat(p.scale)),
+        WorldAssetRoot(server.load(GltfAssetLabel::Scene(0).from_asset(path))),
+    ));
+    child.observe(crate::silhouette::prepare);
+    if p.outside() {
+        child.observe(scene::forest_loaded);
+    } else {
+        child.observe(scene::loaded);
+    }
+}
+
+#[derive(Component)]
+pub(crate) struct Visual;
+
+fn add(commands: &mut Commands, server: &AssetServer, p: &Part) -> Entity {
+    let mut entity = commands.spawn((
+        Object(p.id.clone()),
+        Name::new(p.id.clone()),
+        p.pose(),
+        Visibility::Inherited,
+    ));
+    if let Some(body) = p.body {
+        entity.insert(body);
+    }
+    if p.id == "sandals" {
+        entity.insert(scene::Sandals(p.pose()));
+    }
+    let id = entity.id();
+    visual(commands, server, id, p);
+    scene::attach_lights(commands, id, &p.id);
+    id
+}
+
+fn spawn(
+    mut commands: Commands,
+    registry: Res<EmbeddedAssetRegistry>,
+    server: Res<AssetServer>,
+    live: Option<ResMut<Live>>,
+) {
+    for &(path, bytes) in ASSETS {
+        registry.insert_asset(format!("assets/world/{path}").into(), path.as_ref(), bytes);
+    }
+    let layout = live
+        .and_then(|mut l| l.initial())
+        .unwrap_or_else(|| BAKED.clone());
+    let mut ids = BTreeMap::new();
+    let forest = layout.0.values().filter(|p| p.outside()).count();
+    let room = layout
+        .0
+        .values()
+        .filter(|p| !p.outside() && p.geometry.is_none())
+        .count();
+    commands.insert_resource(scene::Loading::new(room, forest));
+    for (name, p) in &layout.0 {
+        ids.insert(name, add(&mut commands, &server, p));
+    }
+    for (name, p) in &layout.0 {
+        if let Some(parent) = &p.parent {
+            commands.entity(ids[name]).insert(ChildOf(ids[parent]));
+        }
+    }
+    commands.insert_resource(layout);
+}
+
+// Validate the whole document before touching a single live object. Preserve
+// the state of anything the artist did not change, even during a drag.
+pub(crate) fn reload(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    (time, keys): (Res<Time<Real>>, Res<ButtonInput<KeyCode>>),
+    (mut live, mut current): (ResMut<Live>, ResMut<Layout>),
+    objects: Query<(Entity, &Object, &Children, Option<&ChildOf>)>,
+    visuals: Query<(), With<Visual>>,
+    ready: Option<Res<scene::Bulb>>,
+) {
+    let force = keys.just_pressed(KeyCode::F5);
+    if ready.is_none() {
+        return;
+    }
+    let Some((next, reset)) = live.poll(force, time.elapsed()) else {
+        return;
+    };
+    let ids: BTreeMap<_, _> = objects
+        .iter()
+        .map(|(e, id, _, _)| (id.0.as_str(), e))
+        .collect();
+    let mut obsolete = Vec::new();
+    for (entity, id, children, support) in &objects {
+        let Some(p) = next.0.get(&id.0) else {
+            obsolete.push(entity);
+            continue;
+        };
+        let prev = &current.0[&id.0];
+        // A carried item might have been placed on a modded desk since
+        // loading. Restore its original support before removing the desk.
+        let losing_support = support.is_some_and(|parent| {
+            objects
+                .get(parent.parent())
+                .is_ok_and(|(_, name, _, _)| !next.0.contains_key(&name.0))
+        });
+        if !reset && p == prev && !losing_support {
+            continue;
+        }
+        commands.entity(entity).insert(p.pose());
+        if let Some(parent) = &p.parent {
+            commands
+                .entity(entity)
+                .insert(ChildOf(ids[parent.as_str()]));
+        } else if support.is_some() {
+            commands.entity(entity).remove::<ChildOf>();
+        }
+        if let Some(body) = p.body {
+            commands.entity(entity).insert(body);
+        } else if prev.body.is_some() {
+            commands.entity(entity).remove::<Body>();
+        }
+        if p.id == "sandals" {
+            commands.entity(entity).insert(scene::Sandals(p.pose()));
+        }
+        if p.model != prev.model || p.scale != prev.scale || p.geometry != prev.geometry {
+            for child in children.iter() {
+                if visuals.contains(child) {
+                    commands.entity(child).despawn();
+                }
+            }
+            visual(&mut commands, &server, entity, p);
+        }
+    }
+    for (name, p) in &next.0 {
+        if !ids.contains_key(name.as_str()) {
+            let id = add(&mut commands, &server, p);
+            if let Some(parent) = &p.parent {
+                commands.entity(id).insert(ChildOf(ids[parent.as_str()]));
+            }
+        }
+    }
+    for entity in obsolete {
+        commands.entity(entity).despawn();
+    }
+    *current = next;
+}

@@ -265,7 +265,7 @@ fn check_outing() {
             w.resource::<Walk>().sandals != walk::Sandals::Worn
         );
         assert_eq!(
-            *transform != Transform::IDENTITY,
+            transform.translation.z < 0.,
             w.resource::<Walk>().sandals == walk::Sandals::Terrace
         );
         if i == 0 {
@@ -807,8 +807,15 @@ fn check_passage() {
     }
 }
 
-fn loaded_offscreen() -> (App, Handle<Image>) {
+pub(crate) fn loaded_offscreen() -> (App, Handle<Image>) {
+    loaded_profile(None)
+}
+
+fn loaded_profile(profile: Option<world::Live>) -> (App, Handle<Image>) {
     let (mut app, handle) = offscreen(false);
+    if let Some(live) = profile {
+        app.insert_resource(live);
+    }
     let deadline = Instant::now() + Duration::from_secs(90);
     while app.plugins_state() == PluginsState::Adding {
         assert!(Instant::now() < deadline, "plugins did not initialize");
@@ -831,7 +838,7 @@ fn loaded_offscreen() -> (App, Handle<Image>) {
     (app, handle)
 }
 
-fn snapshot(app: &mut App, handle: &Handle<Image>) -> Image {
+pub(crate) fn snapshot(app: &mut App, handle: &Handle<Image>) -> Image {
     let deadline = Instant::now() + Duration::from_secs(30);
     let (send, receive) = std::sync::mpsc::channel();
     app.world_mut()
@@ -1920,4 +1927,237 @@ fn measure_displays() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "A/B/C mod overlays on the same GPU, native target, same pose"]
+fn measure_mod_frames() {
+    use bevy::ecs::system::RunSystemOnce;
+    use std::{fs, path::Path};
+    let root = Path::new("target/mod-frame-test");
+    fs::create_dir_all(root).unwrap();
+    for id in ["reading", "reading-angle"] {
+        fs::create_dir_all(root.join(id)).unwrap();
+        fs::copy(
+            format!("mods/{id}/mod.json"),
+            root.join(id).join("mod.json"),
+        )
+        .unwrap();
+    }
+    fs::copy("mods/reading/die.glb", root.join("reading/die.glb")).unwrap();
+    let ids: Vec<_> = (0..100).map(|i| format!("patch-{i}")).collect();
+    for (i, id) in ids.iter().enumerate() {
+        fs::create_dir_all(root.join(id)).unwrap();
+        // Last override puts the phone back at its original angle.
+        let yaw = if i == 99 { 73.9115556 } else { i as f64 };
+        let m = serde_json::json!({"schema":1,"id":id,"edit":[{"target":"phone","yaw":yaw}]});
+        fs::write(root.join(id).join("mod.json"), m.to_string()).unwrap();
+    }
+    let (mut app, handle) = loaded_offscreen();
+    *app.world_mut().resource_mut::<Walk>() = Walk {
+        position: Vec2::new(2.99, 2.02),
+        yaw: walk::LAPTOP_YAW,
+        pitch: -0.635,
+        hud: false,
+        ..default()
+    };
+    for _ in 0..55 {
+        app.update();
+    }
+    let mut samples = [vec![], vec![], vec![]];
+    let mut reloads = [vec![], vec![], vec![]];
+    let orders = [
+        "[]".to_owned(),
+        serde_json::to_string(&ids).unwrap(),
+        r#"["reading-angle","reading"]"#.to_owned(),
+    ];
+    let labels = ["base", "100-overlays", "reading"];
+    let mut saved = [false; 3];
+    for index in [0, 1, 2, 1, 2, 0, 2, 0, 1, 0, 2, 1] {
+        fs::write(root.join("load-order.json"), &orders[index]).unwrap();
+        let w = app.world_mut();
+        w.insert_resource(world::Live::benchmark(root.into()));
+        w.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F5);
+        let start = Instant::now();
+        w.run_system_once(world::reload).unwrap();
+        let enqueue = start.elapsed().as_secs_f64() * 1000.;
+        w.resource_mut::<ButtonInput<KeyCode>>().reset(KeyCode::F5);
+        let mut worst = 0_f64;
+        while app.world().resource::<world::Live>().message.is_empty() {
+            let frame = Instant::now();
+            app.update();
+            worst = worst.max(frame.elapsed().as_secs_f64() * 1000.);
+            assert!(start.elapsed() < Duration::from_secs(3));
+        }
+        let total = start.elapsed().as_secs_f64() * 1000.;
+        println!(
+            "F5 {} queued={enqueue:.3} applied={total:.3} longest_update={worst:.3}",
+            labels[index]
+        );
+        reloads[index].push(total);
+        let w = app.world_mut();
+        assert!(
+            w.resource::<world::Live>()
+                .message
+                .contains("Сцена обновлена")
+        );
+        if index == 0 {
+            w.remove_resource::<world::Live>();
+        }
+        for _ in 0..24 {
+            app.update();
+        }
+        let w = app.world_mut();
+        let mut query = w.query::<(&world::Object, &GlobalTransform)>();
+        assert_eq!(query.iter(w).count(), if index == 2 { 51 } else { 48 });
+        let phone = query.iter(w).find(|(k, _)| k.0 == "phone").unwrap().1;
+        let expected = if index == 2 { 108.0 } else { 73.91156_f32 };
+        assert!(
+            phone
+                .rotation()
+                .angle_between(Quat::from_rotation_y(expected.to_radians()))
+                < 0.002
+        );
+        if !saved[index] {
+            let img = snapshot(&mut app, &handle)
+                .try_into_dynamic()
+                .unwrap()
+                .into_rgb8();
+            assert_eq!(img.dimensions(), (5120, 2160));
+            img.save(format!("target/preview/mod-{}.png", labels[index]))
+                .unwrap();
+            saved[index] = true;
+        }
+        for _ in 0..10 {
+            app.update();
+        }
+        let mut start = Instant::now();
+        for _ in 0..150 {
+            app.update();
+            let now = Instant::now();
+            samples[index].push((now - start).as_secs_f64() * 1000.);
+            start = now;
+        }
+    }
+    let mut csv = String::from("case,frame,ms\n");
+    for (i, frames) in samples.iter_mut().enumerate() {
+        for (frame, ms) in frames.iter().enumerate() {
+            csv.push_str(&format!("{},{frame},{ms:.5}\n", labels[i]));
+        }
+        frames.sort_by(f64::total_cmp);
+        let mean = frames.iter().sum::<f64>() / frames.len() as f64;
+        println!(
+            "SCENE {} mean={mean:.3} fps={:.2} p50={:.3} p95={:.3} p99={:.3} reload_ms={:?}",
+            labels[i],
+            1000. / mean,
+            frames[300],
+            frames[570],
+            frames[594],
+            reloads[i]
+        );
+    }
+    fs::write("target/preview/mod-frames.csv", csv).unwrap();
+}
+
+#[test]
+#[ignore = "start with an external GLB, edit live, roll back and remove a support"]
+fn check_live_profile() {
+    use bevy::ecs::system::RunSystemOnce;
+    use std::{fs, path::Path};
+    let root = Path::new("target/live-profile");
+    fs::create_dir_all(root.join("reading")).unwrap();
+    let order = root.join("load-order.json");
+    fs::write(&order, "\u{feff}[\"reading\"]").unwrap();
+    for file in ["mod.json", "die.glb"] {
+        fs::copy(
+            Path::new("mods/reading").join(file),
+            root.join("reading").join(file),
+        )
+        .unwrap();
+    }
+    let file = root.join("layout.json");
+    let source = fs::read_to_string("assets/world/layout.json").unwrap();
+    fs::write(&file, &source).unwrap();
+    let mut profile = world::Live::benchmark(root.into());
+    profile.path = Some(file.clone());
+    let (mut app, _) = loaded_profile(Some(profile));
+    fn find(app: &mut App, id: &str) -> Option<Entity> {
+        let w = app.world_mut();
+        w.query::<(Entity, &world::Object)>()
+            .iter(w)
+            .find_map(|(e, name)| (name.0 == id).then_some(e))
+    }
+    let die = find(&mut app, "reading/die").unwrap();
+    let phone = find(&mut app, "phone").unwrap();
+    let table = find(&mut app, "table").unwrap();
+    // Asset readiness precedes the first full-scene pipeline compilation.
+    let warmup = Instant::now();
+    for _ in 0..32 {
+        app.update();
+    }
+    println!("Initial frames + pipeline warmup {:?}", warmup.elapsed());
+    let start = Instant::now();
+    let until = start + Duration::from_secs(8);
+    fs::write(&file, "{").unwrap();
+    while !app
+        .world()
+        .resource::<world::Live>()
+        .message
+        .contains("Ошибка")
+    {
+        assert!(
+            Instant::now() < until,
+            "{} at {:?}",
+            app.world().resource::<world::Live>().message,
+            app.world().resource::<Time<Real>>().elapsed()
+        );
+        app.update();
+    }
+    assert_eq!(find(&mut app, "reading/die"), Some(die));
+    // Add a temporary table. Place the phone there and remove the table.
+    let mut json: serde_json::Value = serde_json::from_str(&source).unwrap();
+    json.as_array_mut().unwrap().push(serde_json::json!({
+        "id":"spare","model":"furniture/coffee-table","at":[0.,0.,1.],"yaw":0,
+        "body":{"mode":"slide","surface":true,"size":[0.94,0.4641,1.64],"kg":25}
+    }));
+    fs::write(&file, json.to_string()).unwrap();
+    while find(&mut app, "spare").is_none() {
+        assert!(
+            Instant::now() < until,
+            "{} at {:?}",
+            app.world().resource::<world::Live>().message,
+            app.world().resource::<Time<Real>>().elapsed()
+        );
+        app.update();
+    }
+    let extra = find(&mut app, "spare").unwrap();
+    app.world_mut().entity_mut(phone).insert(ChildOf(extra));
+    fs::write(&file, &source).unwrap();
+    while find(&mut app, "spare").is_some() {
+        assert!(
+            Instant::now() < until,
+            "{} at {:?}",
+            app.world().resource::<world::Live>().message,
+            app.world().resource::<Time<Real>>().elapsed()
+        );
+        app.update();
+    }
+    assert_eq!(app.world().get::<ChildOf>(phone).unwrap().parent(), table);
+    fs::write(order, "[]").unwrap();
+    let w = app.world_mut();
+    w.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F5);
+    w.run_system_once(world::reload).unwrap();
+    w.resource_mut::<ButtonInput<KeyCode>>().reset(KeyCode::F5);
+    while find(&mut app, "reading/die").is_some() {
+        assert!(
+            Instant::now() < until,
+            "{} at {:?}",
+            app.world().resource::<world::Live>().message,
+            app.world().resource::<Time<Real>>().elapsed()
+        );
+        app.update();
+    }
+    assert_eq!(find(&mut app, "phone"), Some(phone));
+    assert_eq!(find(&mut app, "table"), Some(table));
+    println!("Three edits + F5 {:?}", start.elapsed());
 }
