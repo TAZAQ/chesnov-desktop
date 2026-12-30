@@ -3,9 +3,21 @@ resolver = "3"
 
 [package]
 name = "chesnov-desktop"
-version = "0.1.0-dev"
+version = "0.9.0-dev"
 edition = "2024"
 publish = false
+
+[dependencies]
+bevy = { version = "0.20.1", default-features = false, features = [
+    "default_app", "bevy_winit", "multi_threaded", "keyboard", "mouse", "bevy_audio",
+    "bevy_pbr", "bevy_core_pipeline", "bevy_light", "bevy_mikktspace",
+    "bevy_ui_render", "default_font", "tonemapping_luts", "zstd_rust", "png",
+    "bevy_gltf", "bevy_scene", "bevy_anti_alias", "bevy_post_process", "jpeg",
+    "hdr", "dfg_lut", "experimental_pbr_pcss", "bluenoise_texture"
+] }
+
+[target.'cfg(windows)'.dependencies]
+winsafe = { version = "0.0.29", features = ["user"] }
 
 [lints.rust]
 unsafe_code = "forbid"

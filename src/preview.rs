@@ -1,0 +1,1606 @@
+use super::*;
+use bevy::{
+    app::PluginsState,
+    camera::RenderTarget,
+    render::{
+        render_resource::{TextureFormat, TextureUsages},
+        view::screenshot::{Screenshot, ScreenshotCaptured},
+    },
+    window::ExitCondition,
+    winit::WinitPlugin,
+};
+use std::time::{Duration, Instant};
+
+#[test]
+fn opening_waits_for_both_scenes_and_can_be_skipped() {
+    let mut app = App::new();
+    app.init_resource::<Time>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .insert_resource(walk::begin())
+        .add_systems(Update, walk::opening);
+    app.world_mut().spawn(Window {
+        focused: true,
+        ..default()
+    });
+    app.world_mut()
+        .resource_mut::<Time>()
+        .advance_by(Duration::from_secs_f32(1. / 60.));
+    app.update();
+    assert_eq!(app.world().resource::<Walk>().opening, Some(0.));
+    app.init_resource::<scene::Bulb>();
+    for _ in 0..90 {
+        app.update();
+    }
+    let wait = app.world().resource::<Walk>();
+    assert!(wait.pitch > 1.3 && wait.opening.unwrap() < 0.5);
+    app.insert_resource(scene::ForestReady);
+    for _ in 0..260 {
+        app.update();
+    }
+    let awake = app.world().resource::<Walk>();
+    assert!(awake.opening.is_none());
+    let end = awake.camera();
+    app.insert_resource(walk::begin());
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Space);
+    app.update();
+    assert_eq!(end, app.world().resource::<Walk>().camera());
+}
+
+#[test]
+fn idle_input_and_focus_drive_the_actual_pacing_system() {
+    use bevy::winit::WinitSettings;
+    use pacing::Mode::*;
+    let mut app = App::new();
+    app.init_resource::<Walk>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<AccumulatedMouseMotion>()
+        .init_resource::<Time>()
+        .init_resource::<Time<Real>>()
+        .init_resource::<scene::Bulb>()
+        .init_resource::<WinitSettings>()
+        .add_systems(Update, (input, pacing::adapt).chain());
+    let id = app
+        .world_mut()
+        .spawn(Window {
+            focused: true,
+            visible: false,
+            ..default()
+        })
+        .id();
+    let check = |app: &mut App, millis, mode| {
+        let dt = Duration::from_millis(millis);
+        app.world_mut().resource_mut::<Time<Real>>().advance_by(dt);
+        app.world_mut().resource_mut::<Time>().advance_by(dt);
+        app.update();
+        let focused = app.world().get::<Window>(id).unwrap().focused;
+        assert_eq!(
+            app.world().resource::<WinitSettings>().update_mode(focused),
+            pacing::settings(mode).update_mode(focused)
+        );
+    };
+    check(&mut app, 0, Active);
+    check(&mut app, 700, Still);
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyW);
+    check(&mut app, 50, Active);
+    app.world_mut().get_mut::<Window>(id).unwrap().focused = false;
+    check(&mut app, 16, Asleep);
+    let before = app.world().resource::<Walk>().position;
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .release(KeyCode::KeyW);
+    app.world_mut().get_mut::<Window>(id).unwrap().focused = true;
+    check(&mut app, 5000, Active);
+    assert_eq!(before, app.world().resource::<Walk>().position);
+    check(&mut app, 700, Still);
+}
+
+#[test]
+fn input_only_moves_and_grabs_the_cursor_when_focused() {
+    let mut app = App::new();
+    app.init_resource::<Walk>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<AccumulatedMouseMotion>()
+        .init_resource::<Time>()
+        .add_systems(Update, input);
+    let world = app.world_mut();
+    let id = world
+        .spawn(Window {
+            focused: true,
+            ..default()
+        })
+        .id();
+    world
+        .resource_mut::<Time>()
+        .advance_by(Duration::from_millis(50));
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyW);
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::F1);
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::F11);
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyT);
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyB);
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyM);
+    world
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Right);
+    app.update();
+    let position = app.world().resource::<Walk>().position;
+    assert!(!app.world().resource::<Walk>().wind);
+    assert!(!app.world().resource::<Walk>().hud);
+    assert!(app.world().resource::<Walk>().muted);
+    assert_eq!(app.world().resource::<Walk>().light, walk::Light::Sunset);
+    assert!(position.y < Walk::default().position.y);
+    assert!(!app.world().get::<CursorOptions>(id).unwrap().visible);
+    assert_eq!(
+        app.world().get::<Window>(id).unwrap().mode,
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    );
+    app.world_mut().get_mut::<Window>(id).unwrap().focused = false;
+    app.update();
+    assert_eq!(app.world().resource::<Walk>().position, position);
+    assert!(!app.world().resource::<Walk>().wind);
+    let cursor = app.world().get::<CursorOptions>(id).unwrap();
+    assert!(cursor.visible);
+    assert_eq!(cursor.grab_mode, CursorGrabMode::None);
+    app.world_mut().get_mut::<Window>(id).unwrap().focused = true;
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyR);
+    app.update();
+    let walk = app.world().resource::<Walk>();
+    assert!(walk.hud && !walk.lit && walk.wind && walk.muted);
+    assert_eq!(walk.light, walk::Light::Day);
+    assert_eq!(walk.position, Walk::default().position);
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.reset_all();
+    keys.press(KeyCode::F11);
+    app.update();
+    assert_eq!(
+        app.world().get::<Window>(id).unwrap().mode,
+        WindowMode::Windowed
+    );
+}
+
+// The POC uses one native 21:9 target for rendering, timing and capture.
+const SIZE: UVec2 = UVec2::new(5120, 2160);
+
+fn offscreen(with_event_loop: bool) -> (App, Handle<Image>) {
+    render_target(with_event_loop, true)
+}
+
+fn render_target(
+    with_event_loop: bool,
+    synchronous_pipeline_compilation: bool,
+) -> (App, Handle<Image>) {
+    let mut app = App::new();
+    let plugins = DefaultPlugins
+        .build()
+        .disable::<bevy::log::LogPlugin>()
+        .disable::<bevy::audio::AudioPlugin>()
+        .set(bevy::render::RenderPlugin {
+            synchronous_pipeline_compilation,
+            ..default()
+        })
+        .set(WindowPlugin {
+            primary_window: None,
+            exit_condition: ExitCondition::DontExit,
+            ..default()
+        });
+    app.add_plugins(if with_event_loop {
+        plugins.set(WinitPlugin {
+            run_on_any_thread: true,
+        })
+    } else {
+        plugins.disable::<WinitPlugin>()
+    });
+    setup(&mut app);
+    // Without a swapchain the CPU can enqueue hundreds of frames, then stall
+    // on a driver limit. Keep at most two GPU frames in flight for timing.
+    use bevy::render::{
+        Render, RenderApp, RenderSystems,
+        render_resource::PollType,
+        renderer::{RenderDevice, RenderQueue},
+    };
+    let mut previous = None;
+    app.sub_app_mut(RenderApp).add_systems(
+        Render,
+        (move |device: Res<RenderDevice>, queue: Res<RenderQueue>| {
+            if let Some(submission) = previous.replace(queue.submit([])) {
+                device
+                    .poll(PollType::Wait {
+                        submission_index: Some(submission),
+                        timeout: Some(Duration::from_secs(30)),
+                    })
+                    .expect("previous GPU frame did not finish");
+            }
+        })
+        .in_set(RenderSystems::Cleanup),
+    );
+    let mut target = Image::new_target_texture(SIZE.x, SIZE.y, TextureFormat::Rgba8UnormSrgb, None);
+    target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+    let handle = app.world_mut().resource_mut::<Assets<Image>>().add(target);
+    let view = RenderTarget::from(handle.clone());
+    app.add_systems(
+        PostStartup,
+        move |mut commands: Commands, camera: Single<Entity, With<Camera3d>>| {
+            commands
+                .entity(*camera)
+                .insert((view.clone(), bevy::camera::ShadowLodOrigin));
+        },
+    );
+    (app, handle)
+}
+
+// Measure consecutive loop iterations, including outliers. These are intervals
+// on the host, not GPU timestamps or presentation times on a monitor.
+fn report_intervals(samples: &mut [Duration]) {
+    let ms = |d: Duration| d.as_secs_f64() * 1000.;
+    let first = ms(samples[0]);
+    let slowest = samples
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, t)| *t)
+        .unwrap()
+        .0
+        + 1;
+    println!("Longest interval at frame {slowest}");
+    samples.sort_unstable();
+    let percentile = |p: usize| ms(samples[(samples.len() * p).div_ceil(100) - 1]);
+    let over = |limit| samples.iter().filter(|d| ms(**d) > limit).count();
+    println!(
+        "Intervals {}: first {first:.3}, p50 {:.3}, p95 {:.3}, p99 {:.3}, max {:.3} ms; over 16.67 ms: {}, over 25 ms: {}, over 33.33 ms: {}",
+        samples.len(),
+        percentile(50),
+        percentile(95),
+        percentile(99),
+        percentile(100),
+        over(1000. / 60.),
+        over(25.),
+        over(1000. / 30.)
+    );
+}
+
+// No native window, so the event loop always selects the unfocused slot.
+#[test]
+#[ignore = "measure the Windows event loop and real GPU without opening a window"]
+fn measure_pacing() {
+    use bevy::winit::{EventLoopProxyWrapper, WinitSettings, WinitUserEvent};
+    use pacing::Mode::*;
+    use walk::Light::*;
+    let (mut app, _image) = offscreen(true);
+    pacing::install(&mut app);
+    let phases = [
+        (Active, Day),
+        (Still, Day),
+        (Background, Day),
+        (Asleep, Day),
+        (Active, Day),
+        (Active, Dusk),
+        (Active, Sunset),
+    ];
+    let mut phase = 0;
+    let mut warmup = 48;
+    let mut intervals = Vec::with_capacity(800);
+    let mut previous = Instant::now();
+    let mut start = None;
+    let mut failed = false;
+    app.add_systems(
+        Update,
+        move |mut config: ResMut<WinitSettings>,
+              mut walk: ResMut<Walk>,
+              resume: Res<pacing::Resume>,
+              bulb: Option<Res<scene::Bulb>>,
+              forest: Option<Res<scene::ForestReady>>,
+              proxy: Res<EventLoopProxyWrapper>,
+              mut exit: MessageWriter<AppExit>| {
+            if bulb.is_none() || forest.is_none() || phase == phases.len() {
+                return;
+            }
+            if warmup > 0 {
+                warmup -= 1;
+                return;
+            }
+            let (mode, _) = phases[phase];
+            if let Some(t) = start {
+                let now = Instant::now();
+                let elapsed = now.duration_since(t).as_secs_f64();
+                intervals.push(now.duration_since(previous));
+                previous = now;
+                if mode == Active && !resume.holding() {
+                    walk.look(Vec2::new(0.025, 0.));
+                }
+                let duration = if mode == Active { 11.99 } else { 3.95 };
+                if elapsed < duration {
+                    return;
+                }
+                let frames = intervals.len();
+                let automatic = frames - usize::from(mode == Asleep);
+                let hz = automatic as f64 / elapsed;
+                println!("{mode:?}: {automatic} scheduled updates in {elapsed:.3}s, {hz:.2} Hz");
+                // A cold GPU can take longer to resume than to switch lights.
+                // Always report the complete run, including the first 10 frames.
+                let mut steady_hz = hz;
+                if phase > 0 && phases[phase - 1].0 == Asleep {
+                    let startup: Duration = intervals.iter().take(10).sum();
+                    failed |= startup > Duration::from_millis(500) || frames <= 10;
+                    steady_hz =
+                        frames.saturating_sub(10) as f64 / (elapsed - startup.as_secs_f64());
+                    println!("Resume: first 10 in {startup:?}, then {steady_hz:.2} Hz");
+                }
+                if mode == Active {
+                    report_intervals(&mut intervals);
+                }
+                failed |= match mode {
+                    Active => !(59.0..=61.0).contains(&steady_hz),
+                    Still => !(14.0..=21.5).contains(&hz),
+                    Background => !(0.7..=1.3).contains(&hz),
+                    Asleep => frames != 1, // The single explicit wake ends this phase.
+                };
+                phase += 1;
+                if phase == phases.len() {
+                    exit.write(if failed {
+                        AppExit::error()
+                    } else {
+                        AppExit::Success
+                    });
+                    return;
+                }
+            }
+            let (mode, light) = phases[phase];
+            walk.light = light;
+            walk.lit = light != Day;
+            let settings = pacing::settings(mode);
+            config.unfocused_mode = settings.update_mode(matches!(mode, Active | Still));
+            if mode == Asleep {
+                let wake = (**proxy).clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(4));
+                    let _ = wake.send_event(WinitUserEvent::WakeUp);
+                });
+            }
+            println!(
+                "Begin {mode:?} at {} ms ({:?})",
+                std::time::UNIX_EPOCH.elapsed().unwrap().as_millis(),
+                walk.light
+            );
+            intervals.clear();
+            previous = Instant::now();
+            start = Some(previous);
+        },
+    );
+    assert_eq!(app.run(), AppExit::Success);
+}
+
+// Repeated warm-to-cold comparisons keep the first frame and GPU wait in the sample.
+#[test]
+#[ignore = "cold frame latency at native 5120 x 2160"]
+fn measure_wakes() {
+    use bevy::render::{render_resource::PollType, renderer::RenderDevice};
+    let (mut app, _image) = loaded_offscreen();
+    pacing::install(&mut app);
+    for _ in 0..65 {
+        app.update();
+    }
+    let device = app.world().resource::<RenderDevice>().clone();
+    let wait = || {
+        device
+            .poll(PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(8)),
+            })
+            .unwrap();
+    };
+    for delay in [0, 4500, 4500, 8500] {
+        for _ in 0..60 {
+            app.update();
+        }
+        wait();
+        std::thread::sleep(Duration::from_millis(delay));
+        let start = Instant::now();
+        let mut spans = Vec::new();
+        let mut release = None;
+        let mut motion = Vec::new();
+        let mut last_motion: Option<Instant> = None;
+        for _ in 0..64 {
+            let frame = Instant::now();
+            app.update();
+            if !app.world().resource::<pacing::Resume>().holding() {
+                if let Some(last) = last_motion.replace(Instant::now()) {
+                    motion.push(last.elapsed().as_secs_f32() * 1000.);
+                } else {
+                    release = Some(start.elapsed());
+                }
+                app.world_mut()
+                    .resource_mut::<Walk>()
+                    .look(Vec2::new(0.018, 0.));
+            } else {
+                assert!(app.world().resource::<Time>().delta().is_zero());
+            }
+            let span = frame.elapsed().as_secs_f32() * 1000.;
+            spans.push(span.round() as u32);
+            if let Some(left) = Duration::from_secs_f64(1. / 60.).checked_sub(frame.elapsed()) {
+                std::thread::sleep(left)
+            }
+        }
+        wait();
+        assert!(release.is_some() && !motion.is_empty());
+        motion.sort_unstable_by(f32::total_cmp);
+        println!(
+            "Slept {delay} ms, released {:.1} ms, {} moving intervals, median {:.2} ms p95 {:.2} ms max {:.2} ms, first 10 update costs {:?} ms",
+            release.unwrap().as_secs_f32() * 1000.,
+            motion.len(),
+            motion[motion.len() / 2],
+            motion[motion.len() * 95 / 100],
+            motion.last().unwrap(),
+            &spans[..10]
+        );
+    }
+}
+
+#[test]
+#[ignore = "measure portal culling at 5120 x 2160"]
+fn measure_portal() {
+    use bevy::camera::visibility::VisibleEntities;
+    let (mut app, handle) = loaded_offscreen();
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::ZERO,
+    ));
+    app.world_mut().resource_mut::<Walk>().hud = false;
+    let mut total = [0.; 2];
+    let mut views = Vec::new();
+    // Let clocks, shadow maps and temporal history settle before either arm.
+    for _ in 0..120 {
+        app.update();
+    }
+    for pass in 0..4 {
+        for clip in [pass % 2 == 1, pass % 2 == 0] {
+            if clip {
+                app.world_mut().remove_resource::<portal::Bypass>();
+            } else {
+                app.insert_resource(portal::Bypass);
+            }
+            for _ in 0..50 {
+                app.update();
+            }
+            let w = app.world_mut();
+            let count = w
+                .query_filtered::<&VisibleEntities, With<Camera3d>>()
+                .single(w)
+                .unwrap()
+                .len(std::any::TypeId::of::<Mesh3d>());
+            let start = Instant::now();
+            for _ in 0..150 {
+                app.update();
+            }
+            let seconds = start.elapsed().as_secs_f64();
+            total[usize::from(clip)] += seconds;
+            println!("Portal {clip} count {count} FPS {:.2}", 150. / seconds);
+            if pass == 0 || (pass == 1 && clip) {
+                views.push((
+                    count,
+                    snapshot(&mut app, &handle)
+                        .try_into_dynamic()
+                        .unwrap()
+                        .into_rgb8(),
+                ));
+            }
+        }
+    }
+    let before = views[0].0;
+    let after = views[1].0;
+    let mut err = 0u64;
+    let mut bad = 0;
+    for (a, b) in views[0].1.as_raw().iter().zip(views[1].1.as_raw()) {
+        err += u64::from(a.abs_diff(*b));
+        bad += usize::from(a.abs_diff(*b) > 16);
+    }
+    let mean = err as f64 / views[0].1.as_raw().len() as f64;
+    // Consecutive captures with clipping enabled quantify normal TAA noise.
+    let unchanged = views[1]
+        .1
+        .as_raw()
+        .iter()
+        .zip(views[2].1.as_raw())
+        .map(|(a, b)| u64::from(a.abs_diff(*b)))
+        .sum::<u64>() as f64
+        / views[1].1.as_raw().len() as f64;
+    println!(
+        "Portal {before} -> {after}, fps {:.2} -> {:.2}, MAE {mean:.3}, control {unchanged:.3}, changed channels {bad}",
+        600. / total[0],
+        600. / total[1]
+    );
+    assert!(after < before && mean < 1.);
+}
+
+#[test]
+#[ignore = "exercise startup, asynchronous scene loading and camera handoff at 5120 x 2160"]
+fn measure_opening() {
+    // Match the executable's default asynchronous pipeline compilation.
+    let (mut app, _target) = render_target(false, false);
+    app.insert_resource(walk::begin());
+    app.world_mut().spawn(Window {
+        focused: true,
+        visible: false,
+        resolution: (SIZE.x, SIZE.y).into(),
+        ..default()
+    });
+    app.add_systems(Update, walk::opening.before(present));
+    pacing::install(&mut app);
+    let start = Instant::now();
+    while app.plugins_state() == PluginsState::Adding {
+        assert!(start.elapsed() < Duration::from_secs(90));
+        bevy::tasks::tick_global_task_pools_on_main_thread();
+    }
+    app.finish();
+    app.cleanup();
+    let mut interior = None;
+    let mut forest = None;
+    let mut first = None;
+    let mut prev = Instant::now();
+    let mut frames = Vec::new();
+    let mut primed = false;
+    let mut last_pending = None;
+    loop {
+        let last = app.world().resource::<Walk>().clone();
+        app.update();
+        let w = app.world_mut();
+        let warming = w
+            .query_filtered::<Has<bevy::camera::visibility::NoCpuCulling>, With<Camera3d>>()
+            .single(w)
+            .unwrap();
+        primed |= warming && w.contains_resource::<scene::ForestReady>();
+        let elapsed = start.elapsed();
+        if app.world().resource::<pacing::ShaderWarmup>().pending() {
+            last_pending = Some(elapsed);
+        }
+        assert!(elapsed < Duration::from_secs(90));
+        if app.world().contains_resource::<scene::Bulb>() {
+            interior.get_or_insert(elapsed);
+        }
+        if app.world().contains_resource::<scene::ForestReady>() {
+            forest.get_or_insert(elapsed);
+        }
+        let walk = app.world().resource::<Walk>();
+        if forest.is_none() || interior.is_none() {
+            assert!(walk.pitch > 1.3);
+        }
+        if walk.pitch < 1.3 {
+            first.get_or_insert(elapsed);
+            assert!(last.camera().rotation.angle_between(walk.camera().rotation) < 0.12);
+            frames.push(prev.elapsed());
+        }
+        prev = Instant::now();
+        if walk.opening.is_none() {
+            assert!(primed && !warming);
+            assert!((walk.eye - 1.55).abs() < 0.001);
+            break;
+        }
+    }
+    println!(
+        "Opening studio {:?}, forest {:?}, tilt {:?}, standing {:?}",
+        interior.unwrap(),
+        forest.unwrap(),
+        first.unwrap(),
+        start.elapsed()
+    );
+    println!("Last pending shader at {last_pending:?}");
+    report_intervals(&mut frames);
+}
+
+// Match the recorded path. Keep relative motion in the image, freeze the wind,
+// and sample the same area just to the left of the central mullions.
+#[test]
+#[ignore = "track outdoor shade and measure glazing at 5120 x 2160"]
+fn check_passage() {
+    let (mut app, handle) = loaded_offscreen();
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::ZERO,
+    ));
+    let out = "target/passage";
+    std::fs::create_dir_all(out).unwrap();
+    let mut luma = Vec::new();
+    let mut fixed = None;
+    for step in 0..=24 {
+        let z = -1.78 - step as f32 * 0.16;
+        *app.world_mut().resource_mut::<Walk>() = Walk {
+            position: Vec2::new(0., z),
+            yaw: 0.,
+            pitch: 0.,
+            hud: false,
+            wind: false,
+            ..default()
+        };
+        for _ in 0..if step == 0 { 52 } else { 6 } {
+            app.update();
+        }
+        let frame = snapshot(&mut app, &handle).try_into_dynamic().unwrap();
+        let w = app.world_mut();
+        let layers = w.query::<&bevy::light::Cascades>().single(w).unwrap();
+        let cascades = layers.cascades.values().next().unwrap();
+        let projection = [cascades[2].clip_from_world, cascades[3].clip_from_world];
+        assert_eq!(*fixed.get_or_insert(projection), projection);
+        let tile = frame.crop_imm(1300, 426, 1248, 810).into_rgb8();
+        let green = tile.pixels().map(|p| u64::from(p[1])).sum::<u64>() as f64 / (1248. * 810.);
+        luma.push(green);
+        tile.save(format!("{out}/step-{step:02}.png")).unwrap();
+    }
+    println!("Passage green {luma:.1?}");
+    let w = app.world_mut();
+    let glass: Vec<_> = w
+        .query::<(Entity, &bevy::gltf::GltfMaterialName)>()
+        .iter(w)
+        .filter_map(|(id, name)| (name.0 == "Glass panes").then_some(id))
+        .collect();
+    assert!(!glass.is_empty());
+    *w.resource_mut::<Walk>() = Walk {
+        light: walk::Light::Dusk,
+        lit: true,
+        position: Vec2::new(0., 0.38),
+        pitch: 0.02,
+        hud: false,
+        wind: false,
+        ..default()
+    };
+    let mut levels = Vec::new();
+    for show in [true, false] {
+        if !show {
+            for id in &glass {
+                app.world_mut().entity_mut(*id).insert(Visibility::Hidden);
+            }
+        }
+        for _ in 0..42 {
+            app.update();
+        }
+        let frame = snapshot(&mut app, &handle)
+            .try_into_dynamic()
+            .unwrap()
+            .into_rgb8();
+        frame.save(format!("{out}/dusk-{show}.png")).unwrap();
+        let mut sums = [0u64; 2];
+        for (sum, left) in sums.iter_mut().zip([450, 3940]) {
+            for y in 540..1030 {
+                for x in left..left + 730 {
+                    let [r, g, b] = frame.get_pixel(x, y).0;
+                    *sum += u64::from(r) + 2 * u64::from(g) + u64::from(b);
+                }
+            }
+        }
+        levels.push(sums.map(|v| v as f64 / (4. * 490. * 730.)));
+    }
+    println!(
+        "Dusk panes with glass {:.2?}, without {:.2?}",
+        levels[0], levels[1]
+    );
+    for i in 0..2 {
+        assert!(
+            (levels[0][i] - levels[1][i]).abs() < 2.,
+            "pane changed dusk luminance"
+        );
+    }
+}
+
+fn loaded_offscreen() -> (App, Handle<Image>) {
+    let (mut app, handle) = offscreen(false);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while app.plugins_state() == PluginsState::Adding {
+        assert!(Instant::now() < deadline, "plugins did not initialize");
+        bevy::tasks::tick_global_task_pools_on_main_thread();
+    }
+    app.finish();
+    app.cleanup();
+    while !app.world().contains_resource::<scene::Bulb>()
+        || !app.world().contains_resource::<scene::ForestReady>()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "GLB timeout, studio ready {}, forest ready {}",
+            app.world().contains_resource::<scene::Bulb>(),
+            app.world().contains_resource::<scene::ForestReady>()
+        );
+        app.update();
+    }
+    std::fs::create_dir_all("target/preview").unwrap();
+    (app, handle)
+}
+
+fn snapshot(app: &mut App, handle: &Handle<Image>) -> Image {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let (send, receive) = std::sync::mpsc::channel();
+    app.world_mut()
+        .spawn(Screenshot::image(handle.clone()))
+        .observe(move |event: On<ScreenshotCaptured>| {
+            send.send(event.image.clone()).unwrap();
+        });
+    loop {
+        if let Ok(frame) = receive.try_recv() {
+            return frame;
+        }
+        assert!(Instant::now() < deadline, "no frame");
+        app.update();
+    }
+}
+
+// The wallpaper camera is just beyond the railing. Interactive bounds stay put.
+fn wallpaper() -> Walk {
+    Walk {
+        position: Vec2::new(0., -6.4),
+        pitch: -0.095,
+        hud: false,
+        ..default()
+    }
+}
+
+// Turn along the facade at either end of the terrace.
+fn side_view(side: f32, down: bool) -> Walk {
+    Walk {
+        position: Vec2::new(side * 3.11, -3.08),
+        yaw: -side * 1.63,
+        pitch: if down { -0.74 } else { -0.08 },
+        hud: false,
+        ..default()
+    }
+}
+
+// Run explicitly on a GPU. The test drives the same Walk as keyboard and mouse.
+#[test]
+#[ignore = "renders the walkthrough to target/preview on a graphics adapter"]
+fn render_walkthrough() {
+    let (mut app, handle) = loaded_offscreen();
+    let mut light_on = 0;
+    let mut daylight = 0;
+    let mut sunset_warmth = 0;
+    for name in [
+        "studio",
+        "light",
+        "dark",
+        "deck",
+        "return",
+        "lounge",
+        "gold",
+        "evening",
+        "loft",
+        "sunset",
+        "workspace",
+        "amber",
+        "twilight",
+        "left",
+        "right",
+        "west",
+        "east",
+        "west-down",
+        "east-down",
+        "rear-west",
+        "rear-east",
+        "gap",
+        "garden",
+        "pavilion",
+        "bend",
+        "shelter",
+        "wild-roses",
+        "cornflowers",
+        "side-lane",
+        "bed",
+        "ceiling",
+        "sit",
+        "stand",
+        "awake",
+        "canopy",
+        "sunset-path",
+        "monitor",
+        "day-photo",
+        "bedding",
+        "codex",
+        "from-chair",
+        "read-screen",
+        "phone",
+        "treeline",
+        "west-crown",
+        "evening-pines",
+        "dusk-window",
+        "late-codex",
+    ] {
+        {
+            let mut walk = app.world_mut().resource_mut::<Walk>();
+            match name {
+                "light" => {
+                    walk.look(Vec2::new(0.0, 0.10));
+                    walk.walk(Vec2::NEG_X, 1.68 / 3.);
+                    walk.walk(Vec2::NEG_Y, 0.89);
+                    assert!(walk.can_reach_lamp());
+                    assert!(!walk.lit);
+                    walk.interact();
+                    assert!(walk.lit);
+                }
+                "dark" => {
+                    walk.interact();
+                    assert!(!walk.lit);
+                }
+                "deck" => {
+                    walk.walk(Vec2::X, 1.68 / 3.);
+                    walk.walk(Vec2::NEG_Y, 1.57);
+                    assert!(walk.on_deck());
+                }
+                "return" => {
+                    walk.hud = false;
+                    walk.look(Vec2::new(std::f32::consts::PI, -0.035));
+                }
+                "gold" | "sunset" => walk.next_light(),
+                "evening" => {
+                    walk.next_light();
+                    assert_eq!(walk.light, walk::Light::Dusk);
+                }
+                "amber" => {
+                    *walk = Walk::default();
+                    walk.hud = false;
+                    walk.next_light();
+                }
+                "twilight" => {
+                    walk.next_light();
+                    walk.walk(Vec2::NEG_Y, 2.45);
+                    walk.look(Vec2::new(0.54, 0.12));
+                    assert!(walk.on_deck());
+                    assert_eq!(walk.light, walk::Light::Dusk);
+                }
+                "left" | "right" => {
+                    if name == "left" {
+                        walk.next_light();
+                        assert_eq!(walk.light, walk::Light::Day);
+                        assert!(!walk.lit);
+                        walk.yaw = 0.;
+                        walk.pitch = -0.07;
+                        walk.walk(Vec2::NEG_Y, 0.39);
+                        walk.walk(Vec2::NEG_X, 0.46);
+                    } else {
+                        walk.walk(Vec2::X, 0.92);
+                    }
+                    assert!(walk.on_deck());
+                    assert!((walk.position.x.abs() - 1.38).abs() < 0.001);
+                }
+                "workspace" | "from-chair" | "read-screen" => {
+                    let sitting = name == "from-chair";
+                    *walk = Walk {
+                        position: if sitting {
+                            Vec2::new(3.395, 2.24)
+                        } else {
+                            Vec2::new(2.99, 2.02)
+                        },
+                        yaw: walk::LAPTOP_YAW,
+                        pitch: if sitting { -0.346 } else { -0.635 },
+                        eye: if sitting { 1.152 } else { 1.55 },
+                        hud: false,
+                        ..default()
+                    };
+                    if name == "read-screen" {
+                        walk.interact();
+                        assert!(walk.inspecting);
+                        for _ in 0..30 {
+                            walk.focus_step(1. / 60.);
+                        }
+                    }
+                }
+                "lounge" | "loft" => {
+                    *walk = Walk::default();
+                    walk.hud = false;
+                    let (x, forward, yaw, pitch): (f32, f32, f32, f32) = match name {
+                        "lounge" => (-1.59, 0.03, 0.45, 0.02),
+                        "loft" => (2.65, 0.07, -0.65, 0.015),
+                        _ => unreachable!(),
+                    };
+                    walk.walk(Vec2::X * x.signum(), x.abs() / 3.);
+                    walk.walk(Vec2::NEG_Y, forward / 3.);
+                    walk.look(Vec2::new(yaw, pitch));
+                }
+                "west" | "west-down" => *walk = side_view(-1., name.ends_with("down")),
+                "east" | "east-down" => *walk = side_view(1., name.ends_with("down")),
+                "rear-west" | "rear-east" => {
+                    let side = if name == "rear-west" { -1. } else { 1. };
+                    *walk = Walk {
+                        position: Vec2::new(4.14 * side, -4.54),
+                        yaw: -2.72 * side,
+                        pitch: -0.035,
+                        hud: false,
+                        ..default()
+                    };
+                }
+                "gap" => {
+                    *walk = Walk {
+                        position: Vec2::new(-2.1, -5.44),
+                        yaw: 0.66,
+                        pitch: -0.135,
+                        hud: false,
+                        ..default()
+                    };
+                }
+                "garden" | "pavilion" | "bend" | "shelter" => {
+                    let (x, z, yaw, pitch) = match name {
+                        "garden" => (0., -5.7, -0.07, -0.35),
+                        "pavilion" => (2.12, -5.62, -0.555, -0.155),
+                        "bend" => (-4.2, -3.08, 1.99, -0.54),
+                        _ => (3.85, -5.55, -0.34, -0.14),
+                    };
+                    *walk = Walk {
+                        position: Vec2::new(x, z),
+                        yaw,
+                        pitch,
+                        hud: false,
+                        ..default()
+                    };
+                }
+                // Inspection cameras just beyond the walkable deck.
+                "wild-roses" | "cornflowers" | "side-lane" => {
+                    let (x, z, eye, yaw, pitch) = match name {
+                        "wild-roses" => (-2.73, -6.11, 0.28, 0.77, -0.46),
+                        "cornflowers" => (2.22, -6.13, 0.24, -0.5, -0.48),
+                        _ => (-5.77, -4.5, 1.04, -3.12, -0.40),
+                    };
+                    *walk = Walk {
+                        position: Vec2::new(x, z),
+                        eye,
+                        yaw,
+                        pitch,
+                        hud: false,
+                        ..default()
+                    };
+                }
+                "ceiling" | "sit" | "stand" | "awake" => {
+                    *walk = walk::begin();
+                    walk.hud = false;
+                    walk.rise(match name {
+                        "ceiling" => 0.,
+                        "sit" => 1.89,
+                        "stand" => 2.86,
+                        _ => walk::RISE,
+                    });
+                }
+                "bed" => {
+                    *walk = Walk {
+                        position: Vec2::new(0.35, 1.35),
+                        yaw: 2.33,
+                        pitch: -0.32,
+                        hud: false,
+                        ..default()
+                    };
+                }
+                "canopy" => {
+                    *walk = Walk {
+                        position: Vec2::new(0., -5.),
+                        pitch: 1.04,
+                        hud: false,
+                        ..default()
+                    }
+                }
+                "sunset-path" => {
+                    *walk = Walk {
+                        light: walk::Light::Sunset,
+                        lit: true,
+                        position: Vec2::new(0., -5.23),
+                        pitch: -0.10,
+                        hud: false,
+                        ..default()
+                    }
+                }
+                "bedding" | "codex" | "phone" | "day-photo" | "treeline" | "west-crown"
+                | "evening-pines" | "dusk-window" | "late-codex" => {
+                    let (x, z, eye, yaw, pitch) = match name {
+                        "bedding" => (-1.84, 2.77, 1.58, 2.54, -0.57),
+                        "codex" | "late-codex" => (2.302, 1.656, 0.686, walk::LAPTOP_YAW, -0.357),
+                        "phone" => (2.302, 1.267, 0.639, 1.29, -0.83),
+                        "day-photo" => (0., 0.07, 1.51, -0.09, -0.04),
+                        "treeline" | "evening-pines" => (0.25, -5.5, 1.55, -0.46, 0.322),
+                        "west-crown" => (-2.74, -4.88, 1.55, 1.38, 0.43),
+                        _ => (0., 0.38, 1.55, 0., 0.02),
+                    };
+                    let light = match name {
+                        "evening-pines" => walk::Light::Sunset,
+                        "dusk-window" | "late-codex" => walk::Light::Dusk,
+                        _ => walk::Light::Day,
+                    };
+                    *walk = Walk {
+                        position: Vec2::new(x, z),
+                        eye,
+                        yaw,
+                        pitch,
+                        hud: false,
+                        light,
+                        lit: light != walk::Light::Day,
+                        ..default()
+                    };
+                }
+                "monitor" => {
+                    *walk = Walk {
+                        position: Vec2::new(-2.51, 1.99),
+                        yaw: 0.089,
+                        pitch: -0.164,
+                        hud: false,
+                        ..default()
+                    }
+                }
+                _ => {}
+            }
+        }
+        for _ in 0..30 {
+            app.update();
+        }
+        let frame = snapshot(&mut app, &handle);
+        let rgb = frame.try_into_dynamic().unwrap().into_rgb8();
+        assert_eq!(rgb.dimensions(), (SIZE.x, SIZE.y));
+        rgb.save(format!("target/preview/{name}.png")).unwrap();
+        assert!(rgb.pixels().any(|pixel| pixel[0] > 128));
+        if matches!(
+            name,
+            "left"
+                | "right"
+                | "west"
+                | "east"
+                | "west-down"
+                | "east-down"
+                | "rear-west"
+                | "rear-east"
+                | "gap"
+        ) {
+            // The old cut-off hillside exposed large solid patches below the horizon.
+            let mut detailed = 0;
+            let mut green = 0;
+            // Look past the corners, keeping the house outside the sampled tiles.
+            let start = match name {
+                "rear-east" => 1056,
+                "rear-west" => 2624,
+                _ => 1840,
+            };
+            for x in (start..start + 1440).step_by(96) {
+                for y in (576..2016).step_by(96) {
+                    let (mut lo, mut hi) = (u8::MAX, 0);
+                    for i in x..x + 96 {
+                        for j in y..y + 96 {
+                            let [r, g, b] = rgb.get_pixel(i, j).0;
+                            lo = lo.min(g);
+                            hi = hi.max(g);
+                            green += i32::from(g > r && g > b);
+                        }
+                    }
+                    detailed += i32::from(hi - lo > 6);
+                }
+            }
+            println!("{name} detailed tiles {detailed}/225, green pixels {green}/2073600");
+            assert!(detailed > 190, "missing terrain in {name}");
+            assert!(green > 155_520, "missing vegetation in {name}");
+        }
+        if name == "monitor" {
+            // A cropped UV rectangle used to hide the blue taskbar.
+            let blue = (2368..2860)
+                .filter(|&x| {
+                    let [r, _, b] = rgb.get_pixel(x, 1169).0;
+                    b.saturating_sub(r) > 77
+                })
+                .count();
+            assert!(blue > 384, "check the monitor texture coordinates");
+        }
+        if matches!(name, "studio" | "evening" | "left") {
+            let w = app.world_mut();
+            let lit = name == "evening";
+            let points = w
+                .query::<&PointLight>()
+                .iter(w)
+                .filter(|lamp| lamp.intensity > 0.)
+                .count();
+            assert_eq!(points, if lit { 9 } else { 0 });
+            let lamp = w.query::<&SpotLight>().single(w).unwrap();
+            assert_eq!(lamp.intensity > 0., lit);
+            assert_eq!(lamp.shadow_maps_enabled, lit);
+        }
+        if matches!(name, "loft" | "sunset") {
+            let warmth: i64 = rgb
+                .pixels()
+                .map(|p| i64::from(p[0]) - i64::from(p[2]))
+                .sum();
+            if name == "loft" {
+                sunset_warmth = warmth;
+            } else {
+                assert!(
+                    warmth > sunset_warmth + 5 * i64::from(SIZE.x * SIZE.y),
+                    "missing amber sunlight"
+                );
+            }
+        }
+        if matches!(name, "lounge" | "evening") {
+            // Same view through the window at both times of day.
+            // Average an area so that a single branch can't mask the sky.
+            let red: u32 = (600..970)
+                .map(|y| {
+                    (2128..2452)
+                        .map(|x| u32::from(rgb.get_pixel(x, y)[0]))
+                        .sum::<u32>()
+                })
+                .sum();
+            if name == "lounge" {
+                daylight = red;
+            } else {
+                assert!(red * 2 < daylight, "landscape stayed bright at dusk");
+            }
+        }
+        if matches!(name, "light" | "dark") {
+            let w = app.world_mut();
+            let spot = w.query::<&SpotLight>().single(w).unwrap();
+            assert_eq!(spot.intensity > 0., name == "light");
+            // Same desk patch in both frames, below the shade and above the HUD.
+            let mut red = 0u32;
+            for y in 1392..1776 {
+                for x in 1768..2704 {
+                    red += u32::from(rgb.get_pixel(x, y)[0]);
+                }
+            }
+            println!(
+                "{name}: average desk red channel = {:.2}",
+                red as f64 / (936. * 384.)
+            );
+            if name == "light" {
+                light_on = red;
+            } else {
+                assert!(
+                    red + 936 * 384 * 3 < light_on,
+                    "no visible change on the desk"
+                );
+            }
+        }
+    }
+    // Measure the warmed render loop, excluding PNG encoding and asset loading.
+    *app.world_mut().resource_mut::<Walk>() = Walk::default();
+    for _ in 0..15 {
+        app.update();
+    }
+    rotate(&mut app, 1200);
+    if std::env::var_os("CHESNOV_FILM").is_some() {
+        record_terrace(&mut app, &handle);
+    }
+}
+
+// Optional 60 Hz camera path through the opening, then along the rail.
+// Readbacks take several app updates. Keep time fixed for each frame.
+fn record_terrace(app: &mut App, handle: &Handle<Image>) {
+    use bevy::time::TimeUpdateStrategy;
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let cameras: Vec<_> = (0..1320)
+        .map(|i| {
+            let ease = |a: f32, b: f32| {
+                let t = ((i as f32 / 60. - a) / (b - a)).clamp(0., 1.);
+                t * t * (3. - 2. * t)
+            };
+            let t = i as f32 / 60.;
+            let mut first = walk::begin();
+            first.hud = false;
+            first.rise(t);
+            if t < walk::RISE {
+                return first;
+            }
+            if t < 12.0 {
+                let forward = ease(walk::RISE, 9.84);
+                let pan = ease(9.38, 12.);
+                return Walk {
+                    position: first.position.lerp(Vec2::new(0., -5.58), forward)
+                        + Vec2::new(0.65 * pan, 0.06 * pan),
+                    yaw: first.yaw * (1. - forward) - 0.41 * pan,
+                    pitch: first.pitch - 0.145 * ease(7.52, 9.55) + 0.518 * pan,
+                    hud: false,
+                    ..default()
+                };
+            }
+            let mut view = Walk {
+                hud: false,
+                ..default()
+            };
+            if t < 14. {
+                view.position = Vec2::new(-1.69 - 0.18 * ease(12., 14.), 2.77);
+                view.yaw = 2.49 + 0.07 * ease(12., 14.);
+                view.pitch = -0.57;
+            } else if t < 15.5 {
+                view.position = Vec2::new(2.302, 1.267);
+                view.eye = 0.639;
+                view.yaw = 1.29;
+                view.pitch = -0.83;
+            } else if t < 18.5 {
+                view.position = Vec2::new(2.302, 1.656);
+                view.eye = 0.686;
+                view.yaw = walk::LAPTOP_YAW;
+                view.pitch = -0.357;
+                view.focus = ease(15.5, 16.9);
+            } else if t < 20.5 {
+                view.position = Vec2::new(0.25, -5.5);
+                view.yaw = -0.46;
+                view.pitch = 0.322 - 0.234 * ease(18.5, 20.5);
+                view.next_light();
+            } else {
+                view.position = Vec2::new(0., 0.38);
+                view.pitch = 0.02;
+                view.next_light();
+                view.next_light();
+            }
+            view
+        })
+        .collect();
+    ambience::tests::record("target/studio-film.pcm", &cameras, false);
+    // Stream the full-resolution frames to FFmpeg to avoid a 30 GB temporary file.
+    let mut encoder = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-n",
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "rgb24",
+            "-video_size",
+            &format!("{}x{}", SIZE.x, SIZE.y),
+            "-framerate",
+            "30",
+            "-i",
+            "pipe:0",
+            "-f",
+            "s16le",
+            "-ar",
+            "24000",
+            "-ac",
+            "2",
+            "-i",
+            "target/studio-film.pcm",
+            "-c:a",
+            "pcm_s16le",
+            "-vf",
+            "scale=2560:1080:flags=lanczos:out_color_matrix=bt709:out_range=tv,format=yuv420p",
+            "-color_primaries",
+            "bt709",
+            "-colorspace",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "8",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "15",
+            "target/studio-master.mkv",
+        ])
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("CHESNOV_FILM requires ffmpeg with libx264 on PATH");
+    let mut out = encoder.stdin.take().unwrap();
+    let start = Instant::now();
+    for (frame, camera) in cameras.into_iter().enumerate().step_by(2) {
+        let time = Duration::from_secs_f64(frame as f64 / 60.);
+        app.insert_resource(TimeUpdateStrategy::ManualInstant(start + time));
+        *app.world_mut().resource_mut::<Walk>() = camera;
+        if matches!(frame, 0 | 720 | 840 | 930 | 1110 | 1230) {
+            for _ in 0..if frame == 0 { 42 } else { 18 } {
+                app.update();
+            }
+        }
+        let rgb = snapshot(app, handle)
+            .try_into_dynamic()
+            .unwrap()
+            .into_rgb8();
+        assert_eq!(rgb.dimensions(), (SIZE.x, SIZE.y));
+        out.write_all(rgb.as_raw()).unwrap();
+    }
+    drop(out);
+    assert!(encoder.wait().unwrap().success(), "FFmpeg failed");
+    // Reserve room for stereo audio and MP4 overhead in a decimal 10 MB budget.
+    // Two-pass allocation lets the walk borrow bits from the static close-ups.
+    let output = "target/studio.mp4";
+    for pass in ["1", "2"] {
+        let mut ff = Command::new("ffmpeg");
+        ff.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-n",
+            "-i",
+            "target/studio-master.mkv",
+            "-map",
+            "0:v:0",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-threads",
+            "8",
+            "-pix_fmt",
+            "yuv420p",
+            "-b:v",
+            "3300k",
+            "-pass",
+            pass,
+            "-passlogfile",
+            "target/studio-encode",
+        ]);
+        if pass == "1" {
+            ff.args(["-an", "-f", "null", "-"]);
+        } else {
+            ff.args([
+                "-map",
+                "0:a:0",
+                // Keep the relative indoor attenuation in the quieter video mix.
+                "-af",
+                "volume=9dB",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-movflags",
+                "+faststart",
+                output,
+            ]);
+        }
+        assert!(ff.status().unwrap().success(), "video pass {pass} failed");
+    }
+    let bytes = std::fs::metadata(output).unwrap().len();
+    println!("Studio clip: {bytes} bytes, 2560x1080 30 fps + stereo");
+    assert!(bytes <= 10_000_000);
+}
+
+// Match the camera, time step, materials and draw distance. Reverse the order
+// every other pair so an increase in temperature doesn't favour the first mode.
+#[test]
+#[ignore = "compare static and wind shaders at 5120 x 2160"]
+fn measure_wind() {
+    use bevy::time::TimeUpdateStrategy;
+    use std::fmt::Write;
+    const N: usize = 180;
+    let (mut app, handle) = loaded_offscreen();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+        1. / 60.,
+    )));
+    let mut csv = String::from("view,pair,wind,frame_ms\n");
+    for (view, position, pitch) in [
+        ("terrace", Vec2::new(0., -5.62), -0.164),
+        ("room", Walk::default().position, -0.095),
+    ] {
+        let mut sums = [0.; 2];
+        for pair in 0..6 {
+            for wind in [pair % 2 == 1, pair % 2 == 0] {
+                *app.world_mut().resource_mut::<Walk>() = Walk {
+                    position,
+                    pitch,
+                    wind,
+                    hud: false,
+                    ..default()
+                };
+                for _ in 0..32 {
+                    app.update();
+                }
+                let world = app.world_mut();
+                let total = world.query::<&breeze::Plant>().iter(world).count();
+                assert!(total > 500);
+                let current = world
+                    .query::<&MeshMaterial3d<breeze::Moving>>()
+                    .iter(world)
+                    .count();
+                assert_eq!(current, if wind { total } else { 0 });
+                let mut intervals = [0.; N];
+                let start = Instant::now();
+                let mut prev = start;
+                for sample in &mut intervals {
+                    app.update();
+                    let now = Instant::now();
+                    *sample = (now - prev).as_secs_f64() * 1000.;
+                    prev = now;
+                }
+                let seconds = (prev - start).as_secs_f64();
+                sums[usize::from(wind)] += seconds;
+                println!(
+                    "Wind {view} pair {} {wind}: {:.2} fps",
+                    pair + 1,
+                    N as f64 / seconds
+                );
+                for ms in intervals {
+                    writeln!(&mut csv, "{view},{},{wind},{ms:.6}", pair + 1).unwrap();
+                }
+            }
+        }
+        let [off, on] = sums.map(|s| (6 * N) as f64 / s);
+        println!(
+            "Wind {view} off {off:.2} on {on:.2} fps, cost {:.3} ms ({:.2}%)",
+            1000. / on - 1000. / off,
+            (1. - on / off) * 100.
+        );
+    }
+    std::fs::write("target/wind.csv", csv).unwrap();
+
+    // Hold the view still and compare visible movement with the TAA noise floor.
+    for (name, pitch) in [("grass", -0.585), ("boughs", 0.17)] {
+        let mut changes = [0usize; 2];
+        for wind in [false, true] {
+            *app.world_mut().resource_mut::<Walk>() = Walk {
+                wind,
+                pitch,
+                ..wallpaper()
+            };
+            for _ in 0..45 {
+                app.update();
+            }
+            let a = snapshot(&mut app, &handle)
+                .try_into_dynamic()
+                .unwrap()
+                .into_rgb8();
+            for _ in 0..62 {
+                app.update();
+            }
+            let b = snapshot(&mut app, &handle)
+                .try_into_dynamic()
+                .unwrap()
+                .into_rgb8();
+            assert_eq!(a.dimensions(), (SIZE.x, SIZE.y));
+            assert_eq!(b.dimensions(), a.dimensions());
+            changes[usize::from(wind)] = a
+                .pixels()
+                .zip(b.pixels())
+                .filter(|(p, q)| p[1].abs_diff(q[1]) > 16)
+                .count();
+            if wind {
+                a.save(format!("target/preview/{name}-a.png")).unwrap();
+                b.save(format!("target/preview/{name}-b.png")).unwrap();
+            }
+        }
+        let [still, moving] = changes;
+        println!("Motion {name}: {still} pixels at rest, {moving} in wind");
+        assert!(moving > still + 10_000, "check {name} animation");
+    }
+}
+
+fn rotate(app: &mut App, frames: usize) {
+    let mut intervals = Vec::with_capacity(frames);
+    let start = Instant::now();
+    let mut previous = start;
+    for _ in 0..frames {
+        app.world_mut()
+            .resource_mut::<Walk>()
+            .look(Vec2::new(std::f32::consts::TAU / 240., 0.));
+        app.update();
+        let now = Instant::now();
+        intervals.push(now.duration_since(previous));
+        previous = now;
+    }
+    let seconds = previous.duration_since(start).as_secs_f64();
+    println!(
+        "Offscreen {} frames in {seconds:.3}s, {:.1} frames/s",
+        intervals.len(),
+        intervals.len() as f64 / seconds
+    );
+    report_intervals(&mut intervals);
+}
+
+#[test]
+#[ignore = "measure the room, terrace and canopy at native 5120 x 2160"]
+fn measure_displays() {
+    use walk::Light::*;
+    let (mut app, handle) = loaded_offscreen();
+    let (width, height) = (SIZE.x, SIZE.y);
+    for light in [Sunset, Day, Dusk] {
+        let mut walk = Walk {
+            light,
+            lit: light != Day,
+            hud: false,
+            ..default()
+        };
+        walk.walk(Vec2::X, 2.65 / 3.);
+        walk.walk(Vec2::NEG_Y, 0.07 / 3.);
+        walk.look(Vec2::new(-0.65, 0.015));
+        *app.world_mut().resource_mut::<Walk>() = walk;
+        for _ in 0..36 {
+            app.update();
+        }
+        if light == Sunset {
+            let world = app.world_mut();
+            let Projection::Perspective(lens) = world.query::<&Projection>().single(world).unwrap()
+            else {
+                panic!("expected perspective camera")
+            };
+            assert!((lens.aspect_ratio - width as f32 / height as f32).abs() < 0.001);
+            assert!((lens.fov.to_degrees() - 66.).abs() < 0.001);
+            assert!((world.resource::<UiScale>().0 - height as f32 / 1000.).abs() < 0.001);
+            let frame = snapshot(&mut app, &handle);
+            assert_eq!(frame.size(), UVec2::new(width, height));
+            let rgb = frame.try_into_dynamic().unwrap().into_rgb8();
+            assert!(rgb.pixels().any(|pixel| pixel[0] > 128));
+            rgb.save(format!("target/preview/sunset-{width}x{height}.png"))
+                .unwrap();
+        }
+        if light == Day {
+            for (name, shot) in [
+                ("forest", wallpaper()),
+                ("west", side_view(-1., false)),
+                ("east", side_view(1., false)),
+                (
+                    "cottage",
+                    Walk {
+                        position: Vec2::new(-1.45, 4.12),
+                        yaw: -0.32,
+                        pitch: -0.085,
+                        hud: false,
+                        ..default()
+                    },
+                ),
+                (
+                    "terrace",
+                    Walk {
+                        position: Vec2::new(0., -4.18),
+                        yaw: 0.,
+                        pitch: -0.11,
+                        hud: false,
+                        ..default()
+                    },
+                ),
+            ] {
+                *app.world_mut().resource_mut::<Walk>() = shot;
+                for _ in 0..30 {
+                    app.update();
+                }
+                snapshot(&mut app, &handle)
+                    .try_into_dynamic()
+                    .unwrap()
+                    .into_rgb8()
+                    .save(format!("target/preview/{name}-{width}x{height}.png"))
+                    .unwrap();
+            }
+        }
+        *app.world_mut().resource_mut::<Walk>() = Walk {
+            light,
+            lit: light != Day,
+            ..default()
+        };
+        for _ in 0..18 {
+            app.update();
+        }
+        if light == Day {
+            snapshot(&mut app, &handle)
+                .try_into_dynamic()
+                .unwrap()
+                .into_rgb8()
+                .save(format!("target/preview/hud-{width}x{height}.png"))
+                .unwrap();
+        }
+        println!("{width}x{height} {light:?}");
+        rotate(&mut app, 240);
+        if light == Day {
+            for pitch in [-0.12, 0.8] {
+                *app.world_mut().resource_mut::<Walk>() = Walk {
+                    position: Vec2::new(0., -5.0),
+                    pitch,
+                    hud: false,
+                    ..default()
+                };
+                for _ in 0..24 {
+                    app.update();
+                }
+                println!("{width}x{height} terrace pitch={pitch}");
+                rotate(&mut app, 240);
+            }
+        }
+    }
+}

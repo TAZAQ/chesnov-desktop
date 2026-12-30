@@ -29,7 +29,10 @@ try {
         if ((Get-FileHash $unpacked).Hash -ne (Get-FileHash $exe).Hash) {
             throw 'Packaged executable differs from the build'
         }
-        if ((& $unpacked) -cne "chesnov-desktop $version") {
+        # A Windows GUI executable may outlive a direct PowerShell invocation.
+        $report = Join-Path $temp.FullName 'version.txt'
+        $check = Start-Process -FilePath $unpacked -ArgumentList '--version' -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $report
+        if ($check.ExitCode -ne 0 -or (Get-Content -LiteralPath $report -Raw).Trim() -cne "chesnov-desktop $version") {
             throw 'Unexpected version from packaged executable'
         }
     } finally {

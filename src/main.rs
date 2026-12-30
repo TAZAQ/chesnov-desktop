@@ -1,3 +1,260 @@
-fn main() {
-    println!("chesnov-desktop {}", env!("CARGO_PKG_VERSION"));
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod ambience;
+mod breeze;
+mod pacing;
+mod portal;
+#[cfg(test)]
+mod preview;
+mod scene;
+mod walk;
+
+use bevy::{
+    input::mouse::AccumulatedMouseMotion,
+    prelude::*,
+    window::{CursorGrabMode, CursorOptions, MonitorSelection, WindowMode},
+};
+use walk::Walk;
+
+fn main() -> AppExit {
+    if let Some(arg) = std::env::args_os().nth(1) {
+        if arg == "--version" {
+            println!("chesnov-desktop {}", env!("CARGO_PKG_VERSION"));
+            return AppExit::Success;
+        }
+        eprintln!("Usage: chesnov-desktop [--version]");
+        return AppExit::error();
+    }
+
+    let mut app = App::new();
+    app.insert_resource(pacing::settings(pacing::Mode::Active));
+    app.add_plugins(DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(Window {
+            title: "Chesnov Desktop  /  Лесная мастерская".into(),
+            resolution: (1280, 800).into(),
+            ..default()
+        }),
+        ..default()
+    }));
+    app.insert_resource(walk::begin());
+    setup(&mut app);
+    pacing::install(&mut app);
+    app.add_plugins(ambience::ForestSound)
+        .add_systems(Update, walk::opening.before(input))
+        .add_systems(Update, (input, pacing::adapt).chain().before(present))
+        .run()
+}
+
+fn setup(app: &mut App) {
+    app.world()
+        .resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>()
+        .insert_asset(
+            "src/breeze.wesl".into(),
+            "breeze.wesl".as_ref(),
+            include_bytes!("breeze.wesl"),
+        );
+    app.add_plugins(MaterialPlugin::<breeze::Moving>::default());
+    scene::cache_reflections(app);
+    portal::install(app);
+    app.add_systems(
+        PostUpdate,
+        scene::anchor_shadows
+            .after(bevy::light::cascade::build_directional_light_cascades)
+            .before(bevy::light::update_directional_light_frusta),
+    );
+    app.init_resource::<Walk>()
+        .add_systems(Startup, (scene::furnish, setup_view))
+        .add_systems(Update, scene::adapt_display)
+        .add_systems(
+            Update,
+            (
+                present,
+                scene::switch_light,
+                scene::daylight,
+                breeze::switch,
+            )
+                .chain(),
+        );
+}
+
+fn input(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    motion: Res<AccumulatedMouseMotion>,
+    mut window: Single<(&mut Window, &mut CursorOptions)>,
+    mut walk: ResMut<Walk>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let (window, cursor) = &mut *window;
+    let looking = window.focused && !time.delta().is_zero() && buttons.pressed(MouseButton::Right);
+    cursor.visible = !looking;
+    cursor.grab_mode = if looking {
+        CursorGrabMode::Locked
+    } else {
+        CursorGrabMode::None
+    };
+    if !window.focused {
+        return;
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        exit.write(AppExit::Success);
+    }
+    if keys.just_pressed(KeyCode::KeyR) {
+        *walk = Walk {
+            muted: walk.muted,
+            ..default()
+        };
+        return;
+    }
+    if keys.just_pressed(KeyCode::KeyM) {
+        walk.muted = !walk.muted;
+    }
+    if keys.just_pressed(KeyCode::KeyB) {
+        walk.wind = !walk.wind;
+    }
+    if keys.just_pressed(KeyCode::F1) {
+        walk.hud = !walk.hud;
+    }
+    if keys.just_pressed(KeyCode::F11) {
+        window.mode = match window.mode {
+            WindowMode::Windowed => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
+            _ => WindowMode::Windowed,
+        };
+    }
+    if keys.just_pressed(KeyCode::KeyT) {
+        walk.next_light();
+    }
+    if walk.opening.is_some() || time.delta().is_zero() {
+        return;
+    }
+    let axis = |a, b| f32::from(keys.pressed(a)) - f32::from(keys.pressed(b));
+    // Time spent asleep must not become a movement step on the first input.
+    let dt = time.delta_secs().min(1. / 30.);
+    let arrows = Vec2::new(
+        axis(KeyCode::ArrowRight, KeyCode::ArrowLeft),
+        axis(KeyCode::ArrowDown, KeyCode::ArrowUp),
+    );
+    let mouse = if looking {
+        motion.delta * 0.003
+    } else {
+        Vec2::ZERO
+    };
+    let turn = arrows * (1.7 * dt) + mouse;
+    let movement = Vec2::new(
+        axis(KeyCode::KeyD, KeyCode::KeyA),
+        axis(KeyCode::KeyS, KeyCode::KeyW),
+    );
+    if walk.inspecting && (turn != Vec2::ZERO || movement != Vec2::ZERO) {
+        walk.inspecting = false;
+    }
+    if turn != Vec2::ZERO {
+        walk.look(turn);
+    }
+    if movement != Vec2::ZERO {
+        walk.walk(movement, dt);
+    }
+    if keys.just_pressed(KeyCode::KeyE) {
+        walk.interact();
+    }
+    if walk.inspecting && walk.focus < 1. || !walk.inspecting && walk.focus > 0. {
+        walk.focus_step(dt);
+    }
+}
+
+#[derive(Component)]
+struct Hud;
+
+fn setup_view(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
+    let font = std::env::var_os("WINDIR")
+        .and_then(|dir| std::fs::read(std::path::Path::new(&dir).join("Fonts/seguisb.ttf")).ok())
+        .map(|bytes| fonts.add(Font::from_bytes(bytes)).into())
+        .unwrap_or_default();
+    commands.spawn((
+        Hud,
+        Node {
+            position_type: PositionType::Absolute,
+            width: percent(100),
+            height: percent(100),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        children![
+            (
+                Node {
+                    width: px(7),
+                    height: px(7),
+                    border: UiRect::all(px(1)),
+                    border_radius: BorderRadius::MAX,
+                    ..default()
+                },
+                BackgroundColor(Color::WHITE),
+                BorderColor::all(Color::srgba(0., 0., 0., 0.55))
+            ),
+            (
+                Text::default(),
+                TextFont {
+                    font,
+                    font_size: FontSize::Px(15.0),
+                    ..default()
+                },
+                Node {
+                    position_type: PositionType::Absolute,
+                    bottom: px(25),
+                    max_width: percent(94),
+                    padding: UiRect::axes(px(20), px(10)),
+                    border_radius: BorderRadius::all(px(10)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.035, 0.07, 0.105, 0.82))
+            ),
+        ],
+    ));
+}
+
+fn present(
+    walk: Res<Walk>,
+    mut camera: Single<(&mut Transform, &mut Camera), With<Camera3d>>,
+    mut hint: Single<&mut Text>,
+    mut hud: Single<&mut Visibility, With<Hud>>,
+    bulb: Option<Res<scene::Bulb>>,
+    forest: Option<Res<scene::ForestReady>>,
+) {
+    camera.0.set_if_neq(walk.camera());
+    if camera.1.is_active != bulb.is_some() {
+        camera.1.is_active = bulb.is_some();
+    }
+    let loading = bulb.is_none() || forest.is_none();
+    hud.set_if_neq(
+        if (walk.hud && walk.opening.is_none()) || (loading && bulb.is_none()) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        },
+    );
+    let label = if loading {
+        "Загружаем дом и лес…"
+    } else if walk.inspecting {
+        "E    Отойти от ноутбука"
+    } else if walk.can_read_screen() {
+        "E    Рассмотреть ноутбук"
+    } else if walk.can_reach_lamp() {
+        if walk.lit {
+            "E    Выключить лампу"
+        } else {
+            "E    Включить лампу"
+        }
+    } else if walk.on_deck() {
+        if walk.wind {
+            "Терраса      /      B   Выключить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
+        } else {
+            "Терраса      /      B   Включить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
+        }
+    } else {
+        "WASD   Ходить    ·    ПКМ или стрелки   Осмотр    ·    E   Лампа    ·    M   Звук    ·    T   Время суток    ·    F1   Подсказки    ·    F11   Полный экран    ·    Esc   Выход"
+    };
+    if hint.0 != label {
+        hint.0 = label.into();
+    }
 }

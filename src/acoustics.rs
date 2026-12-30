@@ -1,0 +1,157 @@
+//! Two outside channels × two ears. Each channel enters through a half
+//! of the opening and a quieter pane. Mirror the opening in the five
+//! interior surfaces for first-order reflections, in metres.
+use super::RATE;
+use crate::walk::{BACK, HALF_WIDTH, OPENING, WINDOWS};
+use bevy::prelude::*;
+
+const HISTORY: usize = 2048;
+const PATHS: usize = 14;
+const SAMPLES_PER_M: f32 = RATE as f32 / 343.;
+
+#[derive(Default, Clone, Copy)]
+struct Tap {
+    delay: Vec2,
+    gain: Vec2,
+    alpha: f32,
+}
+
+fn matrix(ear: Vec3, yaw: f32) -> [Tap; PATHS] {
+    let (sin, cos) = yaw.sin_cos();
+    let right = Vec3::new(cos, 0., -sin);
+    std::array::from_fn(|i| {
+        let side = if i % 2 == 0 { -1. } else { 1. };
+        let x = side * OPENING * 0.53;
+        let y = 1.52;
+        let z = WINDOWS - 0.18;
+        // Image position, transmission, high-frequency absorption.
+        let (source, strength, alpha) = match i / 2 {
+            0 => (Vec3::new(x, y, z), 0.50, 0.70),
+            1 => (
+                Vec3::new(side * (OPENING + HALF_WIDTH) * 0.5, y, z),
+                0.124,
+                0.115,
+            ),
+            2 => (Vec3::new(-2. * HALF_WIDTH - x, y, z), 0.22, 0.28),
+            3 => (Vec3::new(2. * HALF_WIDTH - x, y, z), 0.22, 0.28),
+            4 => (Vec3::new(x, -y, z), 0.11, 0.185),
+            5 => (Vec3::new(x, 7. - y, z), 0.17, 0.31),
+            _ => (Vec3::new(x, y, 2. * BACK - z), 0.19, 0.225),
+        };
+        let ray = source - ear;
+        let d = ray.length().max(0.10);
+        let pan = ray.dot(right) / d;
+        let gain = strength / (1. + 0.73 * d);
+        let delay = Vec2::new(d + 0.0875 * pan, d - 0.0875 * pan) * SAMPLES_PER_M;
+        debug_assert!(delay.max_element() < (HISTORY - 1) as f32);
+        Tap {
+            delay,
+            gain: Vec2::new((1. - 0.82 * pan).sqrt(), (1. + 0.82 * pan).sqrt()) * gain,
+            alpha,
+        }
+    })
+}
+
+pub(super) struct Room {
+    history: Vec<[f32; 2]>,
+    cursor: usize,
+    taps: [Tap; PATHS],
+    target: [Tap; PATHS],
+    filters: [Vec2; PATHS],
+    direct: f32,
+    open: f32,
+    initialized: bool,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self {
+            history: vec![[0.; 2]; HISTORY],
+            cursor: 0,
+            taps: default(),
+            target: default(),
+            filters: default(),
+            direct: 0.,
+            open: 0.,
+            initialized: false,
+        }
+    }
+}
+
+impl Room {
+    pub fn locate(&mut self, ear: Vec3, yaw: f32) {
+        self.target = matrix(ear, yaw);
+        // The middle opening couples to the terrace. Side panes remain
+        // closed even when standing directly in front of the glass.
+        let side = (ear.x.abs() - OPENING).max(0.);
+        self.open = ((WINDOWS + 0.42 - ear.z - side * 0.68) / 1.07).clamp(0., 1.);
+        self.open = self.open.max(((WINDOWS - ear.z) / 0.65).clamp(0., 1.));
+        if !self.initialized {
+            self.taps = self.target;
+            self.direct = self.open;
+            self.initialized = true;
+        }
+    }
+
+    pub fn process(&mut self, source: [f32; 2], outdoor: [f32; 2]) -> [f32; 2] {
+        self.cursor = (self.cursor + 1) & (HISTORY - 1);
+        self.history[self.cursor] = source;
+        self.direct += (self.open - self.direct) * 0.0016;
+        if self.direct > 0.9999 && self.open == 1. {
+            self.taps = self.target;
+            self.filters = [Vec2::ZERO; PATHS];
+            return outdoor;
+        }
+        let mut wet = Vec2::ZERO;
+        for i in 0..PATHS {
+            let tap = &mut self.taps[i];
+            let to = self.target[i];
+            tap.gain += (to.gain - tap.gain) * 0.002;
+            tap.delay += (to.delay - tap.delay) * 0.002;
+            let read = |delay: f32| {
+                let j = self.cursor.wrapping_sub(delay as usize) & (HISTORY - 1);
+                let a = self.history[j][i % 2];
+                let b = self.history[j.wrapping_sub(1) & (HISTORY - 1)][i % 2];
+                a + (b - a) * delay.fract()
+            };
+            let signal = Vec2::new(read(tap.delay.x), read(tap.delay.y));
+            let filtered = &mut self.filters[i];
+            *filtered += tap.alpha * (signal - *filtered);
+            wet += *filtered * tap.gain;
+        }
+        (wet * (1. - self.direct).sqrt() + Vec2::from_array(outdoor) * self.direct.sqrt())
+            .to_array()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn response(pos: Vec3, yaw: f32) -> Vec<[f32; 2]> {
+        let mut room = Room::default();
+        room.locate(pos, yaw);
+        (0..HISTORY)
+            .map(|i| room.process([if i == 0 { 1. } else { 0. }; 2], [0.; 2]))
+            .collect()
+    }
+    #[test]
+    fn early_reflections_and_head_rotation() {
+        let pos = Vec3::new(0., 1.55, 0.);
+        let front = response(pos, 0.);
+        let left = response(pos, std::f32::consts::FRAC_PI_2);
+        let right = response(pos, -std::f32::consts::FRAC_PI_2);
+        for i in 0..HISTORY {
+            assert!((front[i][0] - front[i][1]).abs() < 0.0001);
+            assert!((left[i][0] - right[i][1]).abs() < 0.0001);
+        }
+        let first = |ch: usize| left.iter().position(|v| v[ch].abs() > 0.001).unwrap();
+        assert!(first(1) + 7 < first(0));
+        assert!(front[25 * RATE / 1000..].iter().any(|v| v[0] > 0.001));
+        let near = response(Vec3::new(-2.87, 1.55, -1.62), 0.);
+        assert_ne!(near, front);
+        assert!(
+            near.iter().map(|s| s[1] * s[1]).sum::<f32>()
+                > near.iter().map(|s| s[0] * s[0]).sum::<f32>()
+        );
+    }
+}

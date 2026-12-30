@@ -1,0 +1,638 @@
+use crate::breeze;
+use crate::walk::{LAMP, Light, Walk};
+use bevy::{
+    anti_alias::taa::TemporalAntiAliasing,
+    asset::io::embedded::EmbeddedAssetRegistry,
+    camera::Hdr,
+    core_pipeline::tonemapping::Tonemapping,
+    gltf::GltfMaterialName,
+    light::{
+        CascadeShadowConfig, EnvironmentMapLight, FogVolume, GeneratedEnvironmentMapLight,
+        NotShadowCaster, ShadowFilteringMethod, Skybox, VolumetricFog, VolumetricLight,
+    },
+    pbr::{
+        ContactShadows, DefaultOpaqueRendererMethod, ScreenSpaceAmbientOcclusion,
+        ScreenSpaceAmbientOcclusionQualityLevel, ScreenSpaceReflections,
+    },
+    post_process::bloom::Bloom,
+    prelude::*,
+    render::render_resource::{
+        Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
+    },
+    world_serialization::WorldInstanceReady,
+};
+
+#[derive(Resource, Default)]
+pub struct Bulb {
+    desk: Handle<StandardMaterial>,
+    covers: Vec<(Handle<StandardMaterial>, LinearRgba)>,
+}
+
+#[derive(Resource)]
+pub struct Skies {
+    day: Handle<Image>,
+    sunset: Handle<Image>,
+    dusk: Handle<Image>,
+}
+
+#[derive(Component)]
+pub struct Fixture(f32);
+
+const DAY_SKY: f32 = 1930.;
+const DAY_REFLECTIONS: f32 = 3020.;
+const SUNLIGHT: f32 = 12100.;
+const DAY_HAZE: Color = Color::srgba(0.36, 0.46, 0.45, 0.32);
+// Both lights are above and behind the cottage. The sky has no solar disk.
+const DAY_POSITION: Vec3 = Vec3::new(-5.65, 7.8, 1.98);
+const SUNSET_POSITION: Vec3 = Vec3::new(-4.9, 1.65, 1.8);
+
+fn sunset(mut cube: Image) -> Image {
+    for pixel in cube.data.as_mut().unwrap().as_chunks_mut::<4>().0 {
+        let v = u32::from_le_bytes(*pixel);
+        let r = v & 511;
+        let g = ((v >> 9) & 511) * 83 / 100;
+        let b = ((v >> 18) & 511) * 69 / 100;
+        *pixel = ((v & !0x7ffffff) | (b << 18) | (g << 9) | r).to_le_bytes();
+    }
+    cube
+}
+
+// Bevy filters generated environment maps every frame. This room has one static
+// probe per lighting preset. Reuse its output until the source or GPU target changes.
+pub fn cache_reflections(app: &mut App) {
+    use bevy::{
+        pbr::generate::{
+            GeneratorBindGroups, GeneratorPipelines, RenderEnvironmentMap, filtering_system,
+            prepare_generated_environment_map_intermediate_textures,
+        },
+        render::{
+            Render, RenderApp, RenderSystems,
+            render_resource::{PipelineCache, TextureId},
+        },
+    };
+
+    #[derive(Component)]
+    struct Baked(TextureId, TextureId);
+
+    fn reuse(mut commands: Commands, maps: Query<(Entity, &RenderEnvironmentMap, &Baked)>) {
+        for (entity, map, baked) in &maps {
+            if (baked.0, baked.1)
+                == (
+                    map.environment_map.texture.id(),
+                    map.specular_map.texture.id(),
+                )
+            {
+                commands.entity(entity).remove::<RenderEnvironmentMap>();
+            }
+        }
+    }
+
+    fn remember(
+        mut commands: Commands,
+        cache: Res<PipelineCache>,
+        pipelines: Option<Res<GeneratorPipelines>>,
+        maps: Query<(Entity, &RenderEnvironmentMap), With<GeneratorBindGroups>>,
+    ) {
+        let Some(p) = pipelines else { return };
+        if [
+            p.downsample_first,
+            p.downsample_second,
+            p.copy,
+            p.radiance,
+            p.irradiance,
+        ]
+        .iter()
+        .all(|id| cache.get_compute_pipeline(*id).is_some())
+        {
+            for (entity, map) in &maps {
+                commands.entity(entity).insert(Baked(
+                    map.environment_map.texture.id(),
+                    map.specular_map.texture.id(),
+                ));
+            }
+        }
+    }
+    app.insert_resource(DefaultOpaqueRendererMethod::deferred());
+    app.sub_app_mut(RenderApp).add_systems(
+        Render,
+        (
+            reuse
+                .after(RenderSystems::ExtractCommands)
+                .before(prepare_generated_environment_map_intermediate_textures),
+            remember.after(filtering_system),
+        ),
+    );
+}
+
+pub fn furnish(
+    mut commands: Commands,
+    registry: Res<EmbeddedAssetRegistry>,
+    server: Res<AssetServer>,
+    mut images: ResMut<Assets<Image>>,
+    walk: Res<Walk>,
+) {
+    registry.insert_asset(
+        "assets/studio.glb".into(),
+        "studio.glb".as_ref(),
+        include_bytes!("../assets/studio.glb"),
+    );
+    registry.insert_asset(
+        "assets/desktop.png".into(),
+        "desktop.png".as_ref(),
+        include_bytes!("../assets/desktop.png"),
+    );
+    registry.insert_asset(
+        "assets/forest.glb".into(),
+        "forest.glb".as_ref(),
+        include_bytes!("../assets/forest.glb"),
+    );
+    commands
+        .spawn(WorldAssetRoot(server.load(
+            GltfAssetLabel::Scene(0).from_asset("embedded://studio.glb"),
+        )))
+        .observe(loaded);
+    commands
+        .spawn(WorldAssetRoot(server.load(
+            GltfAssetLabel::Scene(0).from_asset("embedded://forest.glb"),
+        )))
+        .observe(forest_loaded);
+    // Six contiguous 1024px faces in WebGPU order (+X, -X, +Y, -Y, +Z, -Z).
+    let mut cube = Image::new(
+        Extent3d {
+            width: 1024,
+            height: 1024,
+            depth_or_array_layers: 6,
+        },
+        TextureDimension::D2,
+        include_bytes!("../assets/creekwood.rgb9e5").to_vec(),
+        TextureFormat::Rgb9e5Ufloat,
+        default(),
+    );
+    cube.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..default()
+    });
+    let sky = images.add(cube.clone());
+    let warm = images.add(sunset(cube.clone()));
+    // Cool the red and green mantissas in RGB9E5, preserving blue and the shared exponent.
+    for pixel in cube.data.as_mut().unwrap().as_chunks_mut::<4>().0 {
+        let value = u32::from_le_bytes(*pixel);
+        let red = (value & 511) * 32 / 100;
+        let green = ((value >> 9) & 511) * 57 / 100;
+        *pixel = ((value & !0x3ffff) | (green << 9) | red).to_le_bytes();
+    }
+    commands.insert_resource(Skies {
+        day: sky.clone(),
+        sunset: warm,
+        dusk: images.add(cube),
+    });
+    commands.spawn((
+        Camera3d::default(),
+        IsDefaultUiCamera,
+        Hdr,
+        Msaa::Off,
+        Projection::Perspective(PerspectiveProjection {
+            fov: 66.0_f32.to_radians(),
+            ..default()
+        }),
+        walk.camera(),
+        DistanceFog {
+            color: DAY_HAZE,
+            falloff: FogFalloff::Linear {
+                start: 6.5,
+                end: 38.,
+            },
+            ..default()
+        },
+        (
+            TemporalAntiAliasing::default(),
+            bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening::default(),
+            ShadowFilteringMethod::Temporal,
+            ScreenSpaceAmbientOcclusion {
+                quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Ultra,
+                radius: 0.56,
+                ..default()
+            },
+            ScreenSpaceReflections {
+                linear_steps: 28,
+                thickness: 0.13,
+                edge_fadeout: 0.02..0.14,
+                ..default()
+            },
+            VolumetricFog {
+                ambient_intensity: 0.0,
+                step_count: 40,
+                jitter: 0.7,
+                ..default()
+            },
+            ContactShadows::default(),
+            Tonemapping::AcesFitted,
+        ),
+        Bloom {
+            intensity: 0.085,
+            ..default()
+        },
+        Skybox {
+            image: Some(sky.clone()),
+            brightness: DAY_SKY,
+            ..default()
+        },
+        GeneratedEnvironmentMapLight {
+            environment_map: sky,
+            intensity: DAY_REFLECTIONS,
+            ..default()
+        },
+    ));
+
+    commands.spawn((
+        FogVolume {
+            density_factor: 0.022,
+            scattering_asymmetry: 0.39,
+            absorption: 0.08,
+            light_tint: Color::srgb(1., 0.88, 0.74),
+            ..default()
+        },
+        Transform::from_xyz(0., 1.75, 1.75).with_scale(Vec3::new(9., 3.5, 7.5)),
+    ));
+    commands.insert_resource(GlobalAmbientLight {
+        color: Color::srgb(1., 0.945, 0.872),
+        brightness: 765.,
+        ..default()
+    });
+    commands.spawn((
+        VolumetricLight,
+        DirectionalLight {
+            color: Color::srgb(1.0, 0.953, 0.91),
+            illuminance: SUNLIGHT,
+            shadow_maps_enabled: true,
+            contact_shadows_enabled: true,
+            soft_shadow_size: Some(0.055),
+            ..default()
+        },
+        CascadeShadowConfig {
+            bounds: vec![3., 6.8, 14., 58.],
+            minimum_distance: 0.1,
+            overlap_proportion: 0.32,
+        },
+        Transform::from_translation(DAY_POSITION).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+
+    // Keep wall lights local. The trim already glows in the material.
+    for (x, y, z, lumens, range) in [
+        (2.24, 2.53, 1.19, 8900., 4.3),
+        (-4.18, 2.02, -0.48, 4100., 2.25),
+        (-4.18, 2.02, 3.96, 4100., 2.25),
+        (4.18, 2.02, 3.55, 4100., 2.5),
+        (0., 2.68, 4.83, 5200., 2.4),
+        (-4.12, 1.87, 2.82, 1900., 1.5),
+        (-2.75, 0.33, -5.59, 810., 1.94),
+        (2.75, 0.33, -5.59, 810., 1.94),
+    ] {
+        commands.spawn((
+            Fixture(lumens),
+            PointLight {
+                color: Color::srgb(1., 0.74, 0.47),
+                intensity: 0.,
+                radius: 0.18,
+                range,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_xyz(x, y, z),
+        ));
+    }
+    // A little spill inside the shade makes the switch visible at eye level.
+    commands.spawn((
+        PointLight {
+            color: Color::srgb(1., 0.72, 0.4),
+            intensity: 0.,
+            radius: 0.055,
+            range: 0.68,
+            ..default()
+        },
+        Transform::from_translation(LAMP + Vec3::new(-0.061, -0.122, 0.)),
+    ));
+    commands.spawn((
+        SpotLight {
+            color: Color::srgb(1., 0.78, 0.49),
+            intensity: 0.,
+            inner_angle: 0.41,
+            outer_angle: 0.89,
+            range: 2.45,
+            radius: 0.075,
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        Transform::from_translation(LAMP + Vec3::new(-0.055, -0.125, 0.))
+            .looking_at(Vec3::new(-2.04, 0.79, 0.25), Vec3::Z),
+    ));
+}
+
+pub fn adapt_display(
+    camera: Single<&Camera, With<Camera3d>>,
+    mut ui: ResMut<UiScale>,
+    mut ao: Single<&mut ScreenSpaceAmbientOcclusion>,
+    mut ssr: Single<&mut ScreenSpaceReflections>,
+    mut fog: Single<&mut VolumetricFog>,
+    mut contact: Single<&mut ContactShadows>,
+) {
+    let (Some(physical), Some(logical)) = (
+        camera.physical_viewport_size(),
+        camera.logical_viewport_size(),
+    ) else {
+        return;
+    };
+    // Logical pixels already account for Windows scaling.
+    let scale = (logical.y / 1000.).min(logical.x / 1180.).clamp(1., 2.25);
+    if ui.0 != scale {
+        ui.0 = scale;
+    }
+    // At higher pixel densities fewer samples per pixel are needed.
+    use ScreenSpaceAmbientOcclusionQualityLevel::*;
+    let (quality, steps, rays, shadow_steps) = match physical.x * physical.y {
+        9_500_000.. => (Medium, 10, 7, 6),
+        6_000_000.. => (High, 16, 12, 10),
+        _ => (Ultra, 28, 40, 16),
+    };
+    if ao.quality_level != quality {
+        ao.quality_level = quality;
+        ssr.linear_steps = steps;
+        fog.step_count = rays;
+        contact.linear_steps = shadow_steps;
+    }
+}
+
+pub fn daylight(
+    walk: Res<Walk>,
+    skies: Res<Skies>,
+    mut sky: Single<(&mut Skybox, &mut DistanceFog)>,
+    mut probe: Single<&mut GeneratedEnvironmentMapLight>,
+    mut reflections: Single<&mut EnvironmentMapLight>,
+    mut sunlight: Single<(&mut DirectionalLight, &mut Transform)>,
+    mut lamps: Query<(&Fixture, &mut PointLight)>,
+) {
+    let (image, brightness, intensity, lux, color, position, interior) = match walk.light {
+        Light::Day => (
+            &skies.day,
+            DAY_SKY,
+            DAY_REFLECTIONS,
+            SUNLIGHT,
+            Color::srgb(1., 0.953, 0.91),
+            DAY_POSITION,
+            0.,
+        ),
+        Light::Sunset => (
+            &skies.sunset,
+            1690.,
+            1790.,
+            8450.,
+            Color::srgb(1., 0.834, 0.68),
+            SUNSET_POSITION,
+            3.8,
+        ),
+        Light::Dusk => (
+            &skies.dusk,
+            444.,
+            336.,
+            490.,
+            Color::srgb(0.55, 0.73, 1.),
+            DAY_POSITION,
+            8.,
+        ),
+    };
+    let (sky, fog) = &mut *sky;
+    if sky.image.as_ref() == Some(image) {
+        return;
+    }
+    fog.color = match walk.light {
+        Light::Day => DAY_HAZE,
+        Light::Sunset => Color::srgba(0.6, 0.55, 0.49, 0.26),
+        Light::Dusk => Color::srgba(0.22, 0.31, 0.48, 0.44),
+    };
+    sky.image = Some(image.clone());
+    sky.brightness = brightness;
+    probe.environment_map = image.clone();
+    probe.intensity = intensity;
+    reflections.intensity = intensity;
+    let (sun, transform) = &mut *sunlight;
+    sun.illuminance = lux;
+    sun.color = color;
+    **transform = Transform::from_translation(position).looking_at(Vec3::ZERO, Vec3::Y);
+    for (fixture, mut lamp) in &mut lamps {
+        lamp.intensity = fixture.0 * interior;
+        lamp.shadow_maps_enabled = interior > 0. && fixture.0 > 8000.;
+    }
+}
+
+// Near cascades follow the eye for the room and railing. Keep both woodland
+// projections stable as the camera crosses the threshold. In reverse Z the
+// plane closest to the light is 1. The depth extent includes tall casters.
+pub fn anchor_shadows(
+    mut sun: Single<(&GlobalTransform, &mut bevy::light::Cascades), With<DirectionalLight>>,
+    map: Res<bevy::light::DirectionalLightShadowMap>,
+) {
+    let (tf, layers) = &mut *sun;
+    let rotation = tf.rotation();
+    let center = Vec3::new(0., 6., -5.);
+    let world = Mat4::from_rotation_translation(rotation, center + rotation * Vec3::Z * 48.);
+    let view = world.inverse();
+    for layers in layers.cascades.values_mut() {
+        for (c, extent) in layers.iter_mut().skip(2).zip([25., 46.]) {
+            let clip = bevy::math::proj::orthographic(-extent, extent, -extent, extent, 96., 0.);
+            c.world_from_cascade = world;
+            c.clip_from_cascade = clip;
+            c.clip_from_world = clip * view;
+            c.texel_size = extent * 2. / map.size as f32;
+        }
+    }
+}
+
+#[derive(Resource)]
+pub struct ForestReady;
+
+// Young trees dapple the path. Skip high crowns and small plants in shadow maps.
+fn forest_loaded(
+    event: On<WorldInstanceReady>,
+    children: Query<&Children>,
+    mut commands: Commands,
+    meshes: Query<(Entity, &GltfMaterialName, &MeshMaterial3d<StandardMaterial>)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut moving: ResMut<Assets<breeze::Moving>>,
+) {
+    let mut shared = std::collections::HashMap::new();
+    for entity in children.iter_descendants(event.entity) {
+        let Ok((_, name, mat)) = meshes.get(entity) else {
+            continue;
+        };
+        commands.entity(entity).insert(crate::portal::Exterior);
+        let skip_shadow = matches!(
+            name.0.as_str(),
+            "Woodland earth"
+                | "Meadow grasses"
+                | "Wildflowers"
+                | "Distant needles"
+                | "shrub_02"
+                | "shrub_03"
+                | "grass_medium_01"
+                | "fern_02"
+        );
+        if skip_shadow {
+            commands.entity(entity).insert(NotShadowCaster);
+        }
+        let foliage = skip_shadow || matches!(name.0.as_str(), "Needle clusters" | "Leaf sprays");
+        let ground = name.0 == "Woodland earth";
+        if !foliage && !matches!(name.0.as_str(), "Dark bark" | "Scots pine") {
+            continue;
+        }
+        let Some(mut base) = materials.get_mut(&mat.0) else {
+            continue;
+        };
+        if foliage {
+            base.reflectance = 0.14;
+        }
+        if ground {
+            continue;
+        }
+        let handle = shared.entry(mat.0.id()).or_insert_with(|| {
+            moving.add(breeze::Moving {
+                base: base.clone(),
+                extension: default(),
+            })
+        });
+        commands
+            .entity(entity)
+            .remove::<MeshMaterial3d<StandardMaterial>>()
+            .insert((
+                MeshMaterial3d(handle.clone()),
+                breeze::Plant {
+                    still: mat.0.clone(),
+                    moving: handle.clone(),
+                },
+            ));
+    }
+    commands.insert_resource(ForestReady);
+}
+
+fn loaded(
+    _: On<WorldInstanceReady>,
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    meshes: Query<(Entity, &MeshMaterial3d<StandardMaterial>, &GltfMaterialName)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let mut lights = Bulb::default();
+    for (entity, mat, name) in meshes.iter() {
+        match name.0.as_str() {
+            "Desktop display" => {
+                if let Some(mut screen) = materials.get_mut(&mat.0) {
+                    use bevy::math::Affine2;
+                    // The original display selected a small crop of a panorama.
+                    screen.uv_transform = Affine2::from_scale(Vec2::new(1. / 0.252, 1. / 0.226))
+                        * Affine2::from_translation(Vec2::new(-0.393, -0.387));
+                    screen.base_color_texture = Some(server.load("embedded://desktop.png"));
+                    screen.base_color = Color::linear_rgb(1.55, 1.55, 1.55);
+                }
+            }
+            "desk_lamp_arm_01_light" => {
+                lights.desk = mat.0.clone();
+                commands.entity(entity).insert(NotShadowCaster);
+            }
+            "Smoked oak" => {
+                if let Some(mut wood) = materials.get_mut(&mat.0) {
+                    wood.perceptual_roughness = 0.56;
+                }
+            }
+            "Lantern diffuser" => {
+                if let Some(mut lantern) = materials.get_mut(&mat.0) {
+                    lantern.base_color = Color::srgb(0.60, 0.61, 0.59);
+                    lantern.emissive = LinearRgba::rgb(4., 1.61, 0.44);
+                }
+            }
+            "Weathered boards" => {
+                if let Some(mut planks) = materials.get_mut(&mat.0) {
+                    planks.base_color = Color::linear_rgb(0.24, 0.362, 0.367);
+                }
+            }
+            "modern_ceiling_lamp_01_glass" | "modern_ceiling_globe" => {
+                if let Some(mut glass) = materials.get_mut(&mat.0) {
+                    glass.base_color_texture = None;
+                    glass.base_color = Color::srgb(0.90, 0.89, 0.85);
+                    glass.metallic = 0.;
+                    glass.perceptual_roughness = 0.64;
+                    glass.metallic_roughness_texture = None;
+                }
+                commands.entity(entity).insert(NotShadowCaster);
+            }
+            "Codex workspace" | "Terrace attachment" => {
+                if let Some(mut screen) = materials.get_mut(&mat.0) {
+                    screen.unlit = true;
+                    screen.base_color = Color::linear_rgb(1.02, 1.02, 1.02);
+                }
+            }
+            "Glass panes" => {
+                // A thin absorptive pane. Light from the wall sconces previously
+                // added an opaque-looking second wash over the outdoor view.
+                if let Some(mut glass) = materials.get_mut(&mat.0) {
+                    glass.unlit = true;
+                    glass.fog_enabled = false;
+                    glass.base_color = Color::linear_rgba(0.00015, 0.00034, 0.0005, 0.034);
+                    glass.metallic = 0.;
+                    glass.reflectance = 0.;
+                }
+                commands.entity(entity).insert(NotShadowCaster);
+            }
+            "Lantern cover" | "modern_ceiling_lamp_01" => {
+                commands.entity(entity).insert(NotShadowCaster);
+            }
+            _ => {}
+        }
+        if matches!(
+            name.0.as_str(),
+            "Warm inset"
+                | "Lantern diffuser"
+                | "industrial_wall_sconce_bulb"
+                | "modern_ceiling_lamp_01_glass"
+                | "modern_ceiling_globe"
+        ) && let Some(material) = materials.get(&mat.0)
+            && !lights.covers.iter().any(|(handle, _)| handle == &mat.0)
+        {
+            lights.covers.push((mat.0.clone(), material.emissive));
+        }
+    }
+    commands.insert_resource(lights);
+}
+
+pub fn switch_light(
+    walk: Res<Walk>,
+    bulb: Option<Res<Bulb>>,
+    mut light: Single<&mut SpotLight>,
+    mut bounce: Single<&mut PointLight, Without<Fixture>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut previous: Local<Option<bool>>,
+) {
+    let Some(bulb) = bulb else {
+        return;
+    };
+    let intensity = if walk.lit { 11200. } else { 0. };
+    let day = walk.light == Light::Day;
+    if *previous != Some(day) || bulb.is_added() {
+        for (handle, glow) in &bulb.covers {
+            if let Some(mut material) = materials.get_mut(handle) {
+                material.emissive = if day { LinearRgba::BLACK } else { *glow };
+            }
+        }
+        *previous = Some(day);
+    }
+    if light.intensity != intensity || bulb.is_added() {
+        light.shadow_maps_enabled = walk.lit;
+        light.intensity = intensity;
+        bounce.intensity = if walk.lit { 1120. } else { 0. };
+        if let Some(mut mat) = materials.get_mut(&bulb.desk) {
+            mat.emissive = if walk.lit {
+                LinearRgba::rgb(9., 5.2, 2.4)
+            } else {
+                LinearRgba::BLACK
+            };
+        }
+    }
+}
