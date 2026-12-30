@@ -4,11 +4,13 @@ mod ambience;
 mod breeze;
 mod garden;
 mod handling;
+mod lift;
 mod pacing;
 mod portal;
 #[cfg(test)]
 mod preview;
 mod scene;
+mod seating;
 mod silhouette;
 mod walk;
 mod world;
@@ -137,6 +139,9 @@ fn input(
         exit.write(AppExit::Success);
     }
     if keys.just_pressed(KeyCode::KeyR) {
+        if walk.cancel_bed() {
+            return;
+        }
         *walk = Walk {
             room: walk.room.clone(),
             muted: walk.muted,
@@ -186,6 +191,13 @@ fn input(
         axis(KeyCode::KeyD, KeyCode::KeyA),
         axis(KeyCode::KeyS, KeyCode::KeyW),
     );
+    if walk.rest.is_some() {
+        let up = keys.any_just_pressed([KeyCode::KeyE, KeyCode::Space]);
+        if up || turn != Vec2::ZERO {
+            walk.seated_input(turn, up);
+        }
+        return;
+    }
     if walk.inspecting && (turn != Vec2::ZERO || movement != Vec2::ZERO) {
         walk.inspecting = false;
     }
@@ -197,7 +209,11 @@ fn input(
         walk.walk(movement, dt * if fast { 1.8 } else { 1. });
     }
     if keys.just_pressed(KeyCode::KeyE) && !hands.is_some_and(|h| h.enabled || h.can_recall) {
-        walk.interact();
+        if let Some(action) = walk.action() {
+            walk.take_seat(action)
+        } else {
+            walk.interact()
+        }
     }
     if walk.inspecting && walk.focus < 1. || !walk.inspecting && walk.focus > 0. {
         walk.focus_step(dt);
@@ -257,7 +273,7 @@ fn setup_view(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
 
 fn present(
     walk: Res<Walk>,
-    mut camera: Single<(&mut Transform, &mut Camera), With<Camera3d>>,
+    mut camera: Single<(&mut Transform, &mut Camera, &mut Projection), With<Camera3d>>,
     mut hint: Single<&mut Text>,
     mut hud: Single<&mut Visibility, With<Hud>>,
     bulb: Option<Res<scene::Bulb>>,
@@ -269,6 +285,14 @@ fn present(
     ),
 ) {
     camera.0.set_if_neq(walk.camera());
+    if let Projection::Perspective(lens) = &*camera.2 {
+        let fov = walk.lens(lens.aspect_ratio);
+        if (lens.fov - fov).abs() > 1e-5
+            && let Projection::Perspective(lens) = &mut *camera.2
+        {
+            lens.fov = fov;
+        }
+    }
     if camera.1.is_active != bulb.is_some() {
         camera.1.is_active = bulb.is_some();
     }
@@ -294,6 +318,8 @@ fn present(
         "Предметы    ·    Удерживай ЛКМ   Взять    ·    Q / E   Повернуть    ·    F2   Готово"
     } else if walk.inspecting {
         "E    Отойти от ноутбука"
+    } else if let Some(info) = walk.furniture_hint() {
+        info
     } else if walk.can_read_screen() {
         "E    Рассмотреть ноутбук"
     } else if walk.can_reach_lamp() {
@@ -302,6 +328,8 @@ fn present(
         } else {
             "E    Включить лампу"
         }
+    } else if walk.indoors() && walk.room.desk.is_some_and(|d| d.near(walk.position)) {
+        "Рабочий стол    ·    PgUp   Поднять    ·    PgDn   Опустить    ·    F2   Предметы"
     } else if walk.indoors() && walk.position.x > 1.8 && walk.position.y > 3.32 {
         "Прихожая     /     Пройди через дверь, чтобы выйти в сад     ·     M   Звук     ·     Esc   Выйти"
     } else if !walk.indoors() && !walk.on_deck() {

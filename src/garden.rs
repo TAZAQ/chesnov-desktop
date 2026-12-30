@@ -44,6 +44,9 @@ fn soil(p: Vec2) -> f32 {
     h(0).lerp(h(1), g.x.fract())
         .lerp(h(NX).lerp(h(NX + 1), g.x.fract()), g.y.fract())
 }
+pub fn pavilion() -> Transform {
+    Transform::from_xyz(GAZEBO.x, 0., GAZEBO.y).with_rotation(Quat::from_rotation_y(-0.56))
+}
 fn gazebo(p: Vec2) -> Vec2 {
     Mat2::from_angle(-0.56) * (p - GAZEBO)
 }
@@ -141,6 +144,10 @@ pub fn outside_clear(p: Vec2) -> bool {
 }
 
 // The ball shares the woodland boundary, but has its own finite deck rails.
+pub fn object_clear(p: Vec2) -> bool {
+    flags(p) & 2 == 0
+}
+
 pub fn forest_clear(p: Vec2) -> bool {
     if flags(p) & 2 != 0 {
         return false;

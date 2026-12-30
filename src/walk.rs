@@ -6,7 +6,7 @@ pub const BACK: f32 = 5.5;
 pub const DECK: f32 = -6.0;
 pub const WINDOWS: f32 = -2.0;
 pub const OPENING: f32 = 1.55;
-const EYE: f32 = 1.55;
+pub const EYE: f32 = 1.55;
 pub const RADIUS: f32 = 0.26;
 #[cfg(test)]
 pub const LAPTOP_YAW: f32 = 1.086;
@@ -59,6 +59,10 @@ pub struct Footfall {
 
 #[derive(Resource, Clone)]
 pub struct Walk {
+    pub rest: Option<crate::seating::Rest>,
+    pub zoom: f32,
+    pub lift_blocked: bool,
+    pub ball_at: Vec3,
     pub room: crate::world::Room,
     pub opening: Option<f32>,
     pub eye: f32,
@@ -81,6 +85,10 @@ pub struct Walk {
 impl Default for Walk {
     fn default() -> Self {
         Self {
+            rest: None,
+            zoom: 0.,
+            lift_blocked: false,
+            ball_at: Vec3::ZERO,
             room: crate::world::Room::initial(),
             opening: None,
             eye: EYE,
@@ -308,14 +316,21 @@ impl Walk {
 }
 
 impl crate::world::Room {
-    fn clear(&self, p: Vec2) -> bool {
+    pub fn clear(&self, p: Vec2) -> bool {
+        self.clear_except(p, 0..0)
+    }
+    pub fn clear_except(&self, p: Vec2, skip: std::ops::Range<usize>) -> bool {
         if p.x.abs() > HALF_WIDTH - RADIUS || p.y < DECK + RADIUS || p.y > BACK - RADIUS {
             return garden::outside_clear(p);
         }
         if (p.y - WINDOWS).abs() < RADIUS + 0.055 && p.x.abs() > OPENING - RADIUS {
             return false;
         }
-        !self.solids.iter().any(|(b, t)| b.blocks(*t, p, RADIUS))
+        !self
+            .solids
+            .iter()
+            .enumerate()
+            .any(|(i, (b, t))| !skip.contains(&i) && b.blocks(*t, p, RADIUS))
     }
 }
 #[cfg(test)]

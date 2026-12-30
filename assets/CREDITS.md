@@ -16,6 +16,8 @@
 
 Для дальнего плана и отражений подготовлена карта окружения `creekwood.rgb9e5` из неба Sunflowers (Pure Sky). Деревья не входят в карту окружения. Шесть квадратных граней размером 1024 × 1024 пикселя идут в порядке +X, −X, +Y, −Y, +Z, −Z. Формат пикселей RGB9E5, little-endian.
 
+Рабочее кресло с сетчатой спинкой и телескопические опоры стола созданы в `scripts/furniture.py`. Для формы кресла использованы присланный референс и фотографии [МЕТТА Samurai](https://www.metta.ru/catalog/samurai/kreslo_samurai_s_1_1017896/). Модель и материалы построены процедурно.
+
 На мониторе остался кадр версии 0.4 по мотивам фотографии Чарльза О’Риэра [Bliss](https://en.wikipedia.org/wiki/Bliss_(photograph)). Для него использовались Sunflowers (Pure Sky) и Grass Ground. Оригинальная фотография в сборку не входит. Панель задач и часы в `desktop.png` нарисованы.
 
 | Ресурс | Авторство |
@@ -31,7 +33,7 @@
 | [Desk Lamp Arm 01](https://polyhaven.com/a/desk_lamp_arm_01) | Yann Kervran, Kuutti Siitonen |
 | [Binder Notebook](https://polyhaven.com/a/binder_notebook) | DaDrood |
 | [Potted Plant 04](https://polyhaven.com/a/potted_plant_04) | James Ray Cock |
-| [Modern Arm Chair 01](https://polyhaven.com/a/modern_arm_chair_01) | Vibrant Nordic |
+| [Modern Arm Chair 01](https://polyhaven.com/a/modern_arm_chair_01) в промежуточной студии | Vibrant Nordic |
 | [Mid Century Lounge Chair](https://polyhaven.com/a/mid_century_lounge_chair) | Kuutti Siitonen |
 | [Modern Coffee Table 01](https://polyhaven.com/a/modern_coffee_table_01) | Amin |
 | [Modern Ceiling Lamp 01](https://polyhaven.com/a/modern_ceiling_lamp_01) | James Ray Cock |

@@ -10,7 +10,7 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 
-pub(super) const RADIUS: f32 = 0.12;
+pub(crate) const RADIUS: f32 = 0.12;
 pub(super) const MASS: f32 = 0.62;
 pub(super) const HOME: Vec3 = Vec3::new(
     stand::BASE.1.translation.x,
@@ -31,7 +31,7 @@ pub(super) fn home_pose() -> Transform {
 // the pedestrian boundary. The door, walls and glazing still block throws.
 fn clear(p: Vec2) -> bool {
     if p.y < crate::walk::WINDOWS - RADIUS - 0.03 {
-        garden::forest_clear(p)
+        garden::object_clear(p)
     } else {
         open_space(p, RADIUS)
     }
@@ -191,7 +191,9 @@ impl Ball {
             .chain(&room.ball_parts)
             .chain(&room.desk_parts)
         {
-            let soft = body.surface && room.bedding(base).is_some();
+            let soft = body.surface
+                && (room.bedding(base).is_some()
+                    || room.seats.iter().any(|s| s.is_lounge_at(base.translation)));
             let mut shape = body;
             if soft
                 && p.xz().distance_squared(base.translation.xz())
@@ -288,9 +290,11 @@ impl Ball {
     }
 }
 
-pub(super) fn overlap(p: Vec3, body: Body, base: Transform) -> Option<(Vec3, f32)> {
-    let half = body.half();
-    let local = base.rotation.inverse() * (p - base.translation) - Vec3::Y * half.y;
+pub(crate) fn overlap(p: Vec3, body: Body, base: Transform) -> Option<(Vec3, f32)> {
+    let mut half = body.half();
+    let local =
+        base.rotation.inverse() * (p - base.translation) - Vec3::Y * (half.y + body.gap * 0.5);
+    half.y -= body.gap * 0.5;
     if (local.abs() - half).max_element() >= RADIUS {
         return None;
     }

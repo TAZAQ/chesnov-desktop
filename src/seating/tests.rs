@@ -1,0 +1,348 @@
+use super::*;
+use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
+use std::time::Duration;
+
+fn aim(w: &mut Walk, from: Vec2, at: Vec3) {
+    w.position = from;
+    w.eye = walk::EYE;
+    w.hud = false;
+    let d = at - w.camera().translation;
+    w.yaw = yaw(d.xz());
+    w.pitch = d.y.atan2(d.xz().length());
+}
+
+#[test]
+fn all_seats_reachable_and_exits_clear() {
+    let mut w = Walk::default();
+    assert_eq!(w.room.seats.len(), 5);
+    for s in w.room.seats.clone() {
+        let center = s.pose.translation;
+        let from = match s.kind {
+            Kind::Office => Vec2::new(-1.35, 1.74),
+            Kind::Lounge if center.z < 1. => Vec2::new(3.12, 1.41),
+            Kind::Lounge => Vec2::new(3.15, 1.13),
+            Kind::Bench(_) => aisle(0., 0.94),
+        };
+        assert!(w.room.clear(from), "{from:?}");
+        aim(&mut w, from, center + Vec3::Y * 0.49);
+        let Some(Action::Sit(got)) = w.action() else {
+            panic!("no seat at {center:?}")
+        };
+        assert_eq!(s.pose, got.pose);
+        if s.kind == Kind::Office {
+            let dock = s.dock(&w).unwrap();
+            w.ball_at = dock.translation + Vec3::Y * 0.12;
+            assert!(s.dock(&w).is_none());
+            w.ball_at = Vec3::ZERO;
+            let mut out = s;
+            out.pose.translation.z = -3.48;
+            assert!(out.dock(&w).is_none());
+        }
+        let mut r = Rest {
+            chair: Some(s),
+            start: View::read(&w),
+            phase: Phase::Seated,
+            head: Vec2::ZERO,
+            elapsed: 0.,
+            destination: s.dock(&w),
+            speed: 0.,
+            leave: false,
+            stuck: false,
+        };
+        r.ask_exit(s, &w);
+        let Phase::Leaving { exit, .. } = r.phase else {
+            panic!("trapped at {center:?}")
+        };
+        assert!(w.room.clear(exit), "{center:?} -> {exit:?}");
+        w.ball_at = center + Vec3::Y * 0.62;
+        assert!(matches!(w.action(), Some(Action::Occupied)));
+        w.ball_at = Vec3::ZERO;
+    }
+}
+
+#[test]
+fn window_frames_and_terrace_bounds() {
+    for r in [0.375, 0.52] {
+        assert!(chair_inside(Vec2::new(0., -2.), r));
+        assert!(chair_inside(Vec2::new(2., -3.5), r));
+        assert!(!chair_inside(Vec2::new(1.47, -2.), r));
+        assert!(!chair_inside(Vec2::new(0., -5.77), r));
+    }
+}
+
+#[test]
+fn monitor_fits_even_on_a_narrow_window() {
+    let mut w = Walk::default();
+    let seat = *w
+        .room
+        .seats
+        .iter()
+        .find(|s| s.kind == Kind::Office)
+        .unwrap();
+    let at = seat.dock(&w).unwrap();
+    seated(seat, at, Vec2::ZERO, true, &w).apply(&mut w);
+    let monitor = w.room.desk.unwrap().monitor();
+    let d = w.camera().translation.distance(monitor);
+    for aspect in [1., 1.6, 16. / 9., 5120. / 2160., 32. / 9.] {
+        let height = 2. * d * (w.lens(aspect) * 0.5).tan();
+        let coverage = Vec2::new(1.002 / (height * aspect), 0.449 / height);
+        assert!(
+            coverage.max_element() <= 0.861 && coverage.max_element() > 0.82,
+            "{coverage:?}"
+        );
+    }
+}
+
+fn frames(app: &mut App, n: usize) {
+    for _ in 0..n {
+        app.update();
+    }
+}
+fn press(app: &mut App, key: KeyCode) {
+    let w = app.world_mut();
+    w.resource_mut::<ButtonInput<KeyCode>>().press(key);
+    w.run_system_once(crate::input).unwrap();
+    w.resource_mut::<ButtonInput<KeyCode>>().release(key);
+}
+fn hold(app: &mut App, key: KeyCode, n: usize) {
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(key);
+    frames(app, n);
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .release(key);
+}
+fn shot(app: &mut App, handle: &Handle<Image>, name: &str) {
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    frames(app, 8);
+    let image = crate::preview::snapshot(app, handle)
+        .try_into_dynamic()
+        .unwrap()
+        .into_rgb8();
+    assert_eq!(image.dimensions(), (5120, 2160));
+    image.save(format!("target/preview/{name}.png")).unwrap();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+        1. / 30.,
+    )));
+    frames(app, 2);
+}
+fn at(app: &mut App, from: Vec2, target: Vec3) {
+    aim(&mut app.world_mut().resource_mut::<Walk>(), from, target);
+    frames(app, 5);
+}
+fn walk(app: &App) -> &Walk {
+    app.world().resource::<Walk>()
+}
+
+fn check_screen(app: &mut App) {
+    let desk = walk(app).room.desk.unwrap();
+    let w = app.world_mut();
+    let (cam, t) = w
+        .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+        .single(w)
+        .unwrap();
+    for x in [-0.501, 0.501] {
+        for y in [-0.2245, 0.2245] {
+            let uv = cam
+                .world_to_viewport(t, desk.monitor() + Vec3::new(x, y, 0.))
+                .unwrap();
+            assert!(
+                uv.x > 250. && uv.x < 4870. && uv.y > 105. && uv.y < 2055.,
+                "screen at {uv:?}, height {}",
+                desk.extension()
+            );
+        }
+    }
+}
+
+fn track_lift(app: &mut App) {
+    for key in [KeyCode::PageUp, KeyCode::PageDown] {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(key);
+        for i in 0..127 {
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+                1. / 20.,
+            )));
+            app.update();
+            if i % 4 == 0 {
+                // Capture and minimization can interleave zero-time frames.
+                app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+                app.update();
+            }
+            check_screen(app);
+        }
+        let expected = if key == KeyCode::PageUp { 0.4 } else { -0.076 };
+        assert!((walk(app).room.desk.unwrap().extension() - expected).abs() < 0.001);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(key);
+    }
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+        1. / 30.,
+    )));
+    frames(app, 8);
+}
+
+#[test]
+#[ignore = "drive real furniture, monitor framing, both pavilion exits and demo shutdown"]
+fn check_seating() {
+    let (mut app, handle) = crate::preview::loaded_offscreen();
+    app.world_mut().spawn(Window {
+        focused: true,
+        resolution: (5120, 2160).into(),
+        ..default()
+    });
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+        1. / 30.,
+    )));
+    let center = Vec3::new(-2.90, 0.66, 1.22);
+    at(&mut app, Vec2::new(-1.32, 2.38), center);
+    shot(&mut app, &handle, "workspace-13");
+    let w = app.world_mut();
+    let joints = w
+        .query_filtered::<&Name, With<crate::lift::Joint>>()
+        .iter(w)
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    assert_eq!(joints.len(), 9, "{joints:?}");
+    assert!(joints.iter().any(|s| s.starts_with("Level shoe")));
+    assert!(joints.iter().any(|s| s.starts_with("Caster base")));
+    let desk = walk(&app).room.desk.unwrap();
+    let lamp = walk(&app).room.lamp;
+    let w = app.world_mut();
+    let id = w
+        .query::<(Entity, &Object)>()
+        .iter(w)
+        .find(|(_, o)| o.0 == "notebook")
+        .unwrap()
+        .0;
+    let book = w.get::<GlobalTransform>(id).unwrap().translation();
+    at(&mut app, Vec2::new(-1.35, 1.74), center);
+    press(&mut app, KeyCode::KeyE);
+    frames(&mut app, 59);
+    let w = walk(&app);
+    assert!(
+        w.rest.is_some() && w.zoom > 0.99,
+        "dock failure at {:?}, zoom {}",
+        w.position,
+        w.zoom
+    );
+    let camera = w.camera();
+    assert!(
+        camera
+            .forward()
+            .dot((desk.monitor() - camera.translation).normalize())
+            > 0.999
+    );
+    shot(&mut app, &handle, "monitor-13");
+    check_screen(&mut app);
+    track_lift(&mut app);
+    app.world_mut()
+        .resource_mut::<Walk>()
+        .seated_input(Vec2::splat(35.), false);
+    frames(&mut app, 3);
+    assert!((walk(&app).pitch + 1.03).abs() < 0.02);
+    hold(&mut app, KeyCode::KeyA, 23);
+    let rotated = walk(&app)
+        .room
+        .seats
+        .iter()
+        .find(|s| s.kind == Kind::Office)
+        .unwrap()
+        .pose;
+    assert!(angle(rotated.rotation.to_euler(EulerRot::YXZ).0 - PI).abs() > 0.65);
+    press(&mut app, KeyCode::KeyE);
+    frames(&mut app, 54);
+    assert!(walk(&app).rest.is_none() && walk(&app).room.clear(walk(&app).position));
+    at(
+        &mut app,
+        Vec2::new(-1.39, 1.48),
+        Vec3::new(-2.665, 0.91, 0.),
+    );
+    let low = walk(&app).room.desk.unwrap();
+    let w = app.world_mut();
+    let ball = w.query_filtered::<Entity, With<Ball>>().single(w).unwrap();
+    let rider = low.pose.transform_point(Vec3::new(0.69, 0.926, 0.29));
+    w.get_mut::<Transform>(ball).unwrap().translation = rider;
+    hold(&mut app, KeyCode::PageUp, 207);
+    frames(&mut app, 10);
+    let w = walk(&app);
+    let extension = w.room.desk.unwrap().extension();
+    println!("lift {extension}, blocked {}", w.lift_blocked);
+    assert!((extension - 0.4).abs() < 0.001);
+    assert!((w.room.lamp.y - lamp.y - extension).abs() < 0.001);
+    assert!(
+        (app.world()
+            .get::<GlobalTransform>(id)
+            .unwrap()
+            .translation()
+            .y
+            - book.y
+            - extension)
+            .abs()
+            < 0.001
+    );
+    let after = app.world().get::<Transform>(ball).unwrap().translation;
+    assert!(
+        (after.y - rider.y - extension + low.extension()).abs() < 0.002,
+        "ball {after:?}"
+    );
+    shot(&mut app, &handle, "standing-13");
+    hold(&mut app, KeyCode::PageDown, 207);
+    frames(&mut app, 10);
+    assert!((walk(&app).room.desk.unwrap().extension() + 0.076).abs() < 0.001);
+
+    for s in walk(&app).room.seats.clone() {
+        let center = s.pose.translation;
+        let (from, name) = match s.kind {
+            Kind::Office => continue,
+            Kind::Lounge if center.z < 1. => (Vec2::new(3.12, 1.41), "lounge-a"),
+            Kind::Lounge => (Vec2::new(3.15, 1.13), "lounge-b"),
+            Kind::Bench(side) => (
+                aisle(0., 0.94),
+                if side < 0 { "bench-l" } else { "bench-r" },
+            ),
+        };
+        at(&mut app, from, center + Vec3::Y * 0.49);
+        press(&mut app, KeyCode::KeyE);
+        frames(&mut app, 52);
+        assert!(walk(&app).rest.is_some(), "{name}");
+        shot(&mut app, &handle, name);
+        hold(&mut app, KeyCode::KeyD, 20);
+        press(&mut app, KeyCode::KeyE);
+        frames(&mut app, 90);
+        let w = walk(&app);
+        println!("{name} exited at {:?}, heading {}", w.position, w.yaw);
+        assert!(w.rest.is_none() && w.room.clear(w.position));
+        if s.is_bench() {
+            assert!(!garden::shelter(w.position));
+            assert!(w.camera().forward().xz().dot(-w.position.normalize()) > 0.84);
+        }
+    }
+    shot(&mut app, &handle, "trail-13");
+    at(
+        &mut app,
+        Vec2::new(-1.25, 3.98),
+        Vec3::new(-2.59, 0.67, 4.01),
+    );
+    assert!(matches!(walk(&app).action(), Some(Action::Bed)));
+    press(&mut app, KeyCode::KeyE);
+    let from = walk(&app).position;
+    frames(&mut app, 35);
+    press(&mut app, KeyCode::KeyR);
+    frames(&mut app, 2);
+    assert!(walk(&app).rest.is_none() && walk(&app).position == from);
+    press(&mut app, KeyCode::KeyE);
+    frames(&mut app, 72);
+    assert!(walk(&app).camera().forward().y > 0.98 && app.should_exit().is_none());
+    for _ in 0..15 {
+        app.update();
+        if let Some(result) = app.should_exit() {
+            assert!(result.is_success());
+            return;
+        }
+    }
+    panic!("demo did not exit");
+}

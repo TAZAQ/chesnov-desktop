@@ -25,6 +25,9 @@ pub enum Mode {
 #[derive(Component, Clone, Copy, PartialEq, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Body {
+    // Support height is measured from the pivot, even on a hollow frame.
+    #[serde(skip)]
+    pub gap: f32,
     pub mode: Mode,
     pub size: [f32; 3],
     #[serde(default)]
@@ -39,6 +42,7 @@ impl Body {
     pub const fn fixed(size: [f32; 3]) -> Self {
         Self {
             size,
+            gap: 0.,
             mode: Mode::Fixed,
             round: false,
             surface: false,
@@ -99,6 +103,23 @@ impl Part {
         match self.model.as_str() {
             "props/lamp" => Some(Body::fixed([0.064, 0.5, 0.064].map(|v| v * self.scale))),
             "house/hall" => None,
+            "furniture/desk" => Some(Body {
+                gap: 0.732 * self.scale,
+                ..b
+            }),
+            "furniture/office-chair" | "furniture/armchair" => {
+                let size = if self.model == "furniture/office-chair" {
+                    [0.474, 0.489, 0.442]
+                } else {
+                    [0.68, 0.525, 0.562]
+                };
+                Some(Body {
+                    size: size.map(|v| v * self.scale),
+                    surface: true,
+                    round: false,
+                    ..b
+                })
+            }
             "furniture/bed" => Some(Body {
                 surface: true,
                 ..Body::fixed([1.52, 0.542, 2.2].map(|v| v * self.scale))
@@ -110,6 +131,27 @@ impl Part {
     // Board origins and tops in the unscaled GLB's local frame.
     fn boards(&self) -> impl Iterator<Item = (Body, Transform)> + '_ {
         let panels: &[([f32; 3], [f32; 3], bool)] = match self.model.as_str() {
+            "furniture/office-chair" => &[
+                ([0., 0.46, -0.241], [0.48, 0.65, 0.075], false),
+                ([0., 1.10, -0.267], [0.34, 0.16, 0.048], false),
+                ([-0.284, 0.433, 0.], [0.082, 0.287, 0.274], false),
+                ([0.284, 0.433, 0.], [0.082, 0.287, 0.274], false),
+            ],
+            "furniture/armchair" => &[
+                ([0., 0.45, -0.286], [0.77, 0.336, 0.18], false),
+                ([0., 0.77, -0.409], [0.754, 0.397, 0.21], false),
+                ([-0.422, 0.32, 0.1], [0.113, 0.406, 0.762], false),
+                ([0.422, 0.32, 0.1], [0.113, 0.406, 0.762], false),
+            ],
+            "nature/pavilion" => &[
+                ([-0.896, 0.208, -0.08], [0.382, 0.056, 1.7], true),
+                ([0.896, 0.208, -0.08], [0.382, 0.056, 1.7], true),
+                ([0., 0.523, 0.], [1.16, 0.064, 0.812], true),
+                ([0., -0.13, 0.], [0.17, 0.656, 0.17], false),
+                ([-1.19, -0.13, 0.], [0.092, 0.72, 2.01], false),
+                ([1.19, -0.13, 0.], [0.092, 0.72, 2.01], false),
+                ([0., -0.13, -1.04], [2.43, 2.14, 0.06], false),
+            ],
             "furniture/bed" => &[([0., 0.33, 1.041], [1.507, 0.848, 0.118], false)],
             "house/hall" => &[
                 ([-0.205, 0., -0.074], [0.07, 3.33, 1.405], false),
@@ -124,13 +166,18 @@ impl Part {
             ],
             _ => &[],
         };
-        panels.iter().map(|&(at, size, surface)| {
+        let frame = if self.model == "nature/pavilion" {
+            crate::garden::pavilion()
+        } else {
+            Transform::IDENTITY
+        };
+        panels.iter().map(move |&(at, size, surface)| {
             (
                 Body {
                     surface,
                     ..Body::fixed(size.map(|v| v * self.scale))
                 },
-                Transform::from_translation(Vec3::from(at) * self.scale),
+                frame * Transform::from_translation(Vec3::from(at) * self.scale),
             )
         })
     }
@@ -248,6 +295,8 @@ pub struct Room {
     pub solids: Vec<(Body, Transform)>,
     pub ball_parts: Vec<(Body, Transform)>,
     pub targets: Vec<Target>,
+    pub seats: Vec<crate::seating::Seat>,
+    pub desk: Option<crate::lift::Desk>,
     pub desk_parts: Vec<(Body, Transform)>,
 }
 impl Room {
@@ -283,6 +332,12 @@ impl Room {
             return base.translation.y
                 + scale * linen::support(at.xz(), item.half().xz() / scale, turn, item.round);
         }
+        if let Some(seat) = self.seats.iter().find(|s| s.is_lounge_at(base.translation)) {
+            let local = base.rotation.inverse() * (pose.translation - base.translation);
+            let edge = local.z + item.half().xz().min_element().min(0.13);
+            return base.translation.y
+                + seat.scale * (0.515 + 0.19 * (edge / seat.scale).clamp(0., 0.45));
+        }
         base.translation.y + surface.size[1]
     }
 
@@ -298,6 +353,7 @@ impl Room {
         if part.model == "furniture/bed" {
             self.beds.push((pose, part.scale));
         }
+        let first = self.solids.len();
         self.solids
             .extend(part.boards().map(|(b, t)| (b, pose * t)));
         let collision = if part.model == "props/lamp" {
@@ -312,6 +368,36 @@ impl Room {
                 self.targets
                     .push(Target::prop(id, b, pose, part.model == "props/laptop"));
             }
+        }
+        match part.model.as_str() {
+            "furniture/office-chair" | "furniture/armchair" => {
+                if let Some(body) = part.body {
+                    self.seats.push(crate::seating::Seat::chair(
+                        id,
+                        pose,
+                        part.scale,
+                        body,
+                        part.model == "furniture/office-chair",
+                        first..self.solids.len(),
+                    ));
+                }
+            }
+            "nature/pavilion" => {
+                for side in [-1, 1] {
+                    self.seats.push(crate::seating::Seat::bench(id, side));
+                }
+            }
+            "furniture/desk" if part.id == "workbench" => {
+                let desk = crate::lift::Desk {
+                    id,
+                    pose,
+                    scale: part.scale,
+                    base: part.at[1],
+                };
+                self.desk = Some(desk);
+                self.desk_parts.extend(desk.frame());
+            }
+            _ => {}
         }
         if part.model == "house/pendant" {
             self.targets
@@ -532,6 +618,12 @@ fn visual(commands: &mut Commands, server: &AssetServer, root: Entity, p: &Part)
         WorldAssetRoot(server.load(GltfAssetLabel::Scene(0).from_asset(path))),
     ));
     child.observe(crate::silhouette::prepare);
+    if matches!(
+        p.model.as_str(),
+        "furniture/office-chair" | "furniture/desk"
+    ) {
+        child.observe(crate::lift::link_parts);
+    }
     if p.outside() {
         child.observe(scene::forest_loaded);
     } else {

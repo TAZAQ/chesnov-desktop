@@ -153,7 +153,7 @@ export function exportWorld(source, out, only) {
     }
     const box = (size, mode='fixed', kg, surface) => ({mode,size,kg,surface});
     const pot = {mode:'fixed',size:[.68,.78,.68],round:true};
-    const seat = {mode:'slide',size:[1.04,.91,1.04],round:true,kg:16};
+    const seat = {mode:'slide',size:[1.04,.91,1.04],round:true,kg:32};
     const roots = new Set(g.scenes[0].nodes);
     function consume(ids) {
         for(const i of ids) if (!roots.delete(i)) throw Error('Missing or repeated node '+i);
@@ -182,7 +182,8 @@ export function exportWorld(source, out, only) {
     part('workbench','furniture/desk',[138,139,140,141,...hardware],[-2.665,0,.025],0,
         box([2.37,.806,1.05],'slide',43,true));
     scan('lamp','props/lamp',1,box([.24,.805,.63]),'workbench');
-    scan('office-chair','furniture/office-chair',21,seat);
+    scan('office-chair','furniture/office-chair',21,{...seat,size:[.75,1.27,.75],kg:17});
+    delete layout.at(-1).scale;
     scan('chair-a','furniture/armchair',23,seat);
     scan('chair-b','furniture/armchair',25,seat);
     scan('pendant','house/pendant',29);

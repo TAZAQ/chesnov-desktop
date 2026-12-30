@@ -6,7 +6,7 @@ use crate::{
 };
 use bevy::prelude::*;
 
-mod ball;
+pub(crate) mod ball;
 mod impact;
 pub(crate) use impact::Target;
 pub(crate) mod stand;
@@ -33,6 +33,9 @@ struct Grip {
 pub(crate) struct Motion(Vec3);
 
 impl Hands {
+    pub(crate) fn busy(&self) -> bool {
+        self.held.is_some()
+    }
     pub fn holding_ball(&self) -> bool {
         self.held.as_ref().is_some_and(|g| g.ball)
     }
@@ -43,12 +46,16 @@ pub fn install(app: &mut App) {
         .add_systems(Startup, (stand::spawn, ball::spawn))
         .add_systems(
             Update,
-            (toggle, drag)
+            (toggle, drag, crate::lift::drive, crate::seating::animate)
                 .chain()
                 .after(crate::input)
                 .before(crate::present),
         )
         .add_systems(FixedUpdate, impact::simulate)
+        .add_systems(
+            PostUpdate,
+            crate::lift::align.before(TransformSystems::Propagate),
+        )
         .add_systems(
             PostUpdate,
             impact::pin_mount.before(TransformSystems::Propagate),
@@ -64,32 +71,33 @@ fn toggle(
         && keys.just_pressed(KeyCode::F2)
         && walk.opening.is_none()
         && walk.focus <= 0.
+        && walk.rest.is_none()
     {
         hands.enabled = !hands.enabled;
     }
 }
 
 // Use the same garden perimeter, two exits and terrace stairs as the walker.
-fn open_space(p: Vec2, r: f32) -> bool {
+pub(crate) fn open_space(p: Vec2, r: f32) -> bool {
     use crate::{
         garden,
         walk::{DECK, OPENING},
     };
     if p.x.abs() > HALF_WIDTH - r || p.y < DECK + r || p.y > BACK - r {
-        return garden::outside_clear(p);
+        return garden::shelter(p) || garden::outside_clear(p);
     }
     (p.y - WINDOWS).abs() > r + 0.03 || p.x.abs() < OPENING - r
 }
 
 // Endpoints can both be clear on opposite sides of a closed window.
-fn within_reach(from: Vec2, to: Vec2, radius: f32) -> bool {
+pub(crate) fn within_reach(from: Vec2, to: Vec2, radius: f32) -> bool {
     let count = (from.distance(to) / 0.05).ceil().max(1.) as usize;
     (1..=count).all(|i| open_space(from.lerp(to, i as f32 / count as f32), radius))
 }
 
 impl Body {
     // Inertia about the vertical centre line, homogeneous box or cylinder.
-    fn yaw_inertia(self) -> f32 {
+    pub(crate) fn yaw_inertia(self) -> f32 {
         if self.round {
             0.5 * self.kg * self.half().x.powi(2)
         } else {
@@ -103,9 +111,9 @@ impl Body {
             (pose.rotation.inverse() * n).abs().dot(self.half())
         }
     }
-    fn overlaps(self, a: Transform, other: Self, b: Transform) -> bool {
-        if a.translation.y + self.size[1] <= b.translation.y + 0.001
-            || b.translation.y + other.size[1] <= a.translation.y + 0.001
+    pub(crate) fn overlaps(self, a: Transform, other: Self, b: Transform) -> bool {
+        if a.translation.y + self.size[1] <= b.translation.y + other.gap + 0.001
+            || b.translation.y + other.size[1] <= a.translation.y + self.gap + 0.001
         {
             return false;
         }
@@ -137,14 +145,15 @@ impl Body {
                 self.extent(pose, base.rotation * Vec3::Z),
             )
     }
-    fn hit(self, t: Transform, ray: Ray3d) -> Option<f32> {
+    pub(crate) fn hit(self, t: Transform, ray: Ray3d) -> Option<f32> {
         let local = t.rotation.inverse() * (ray.origin - t.translation);
         let d = t.rotation.inverse() * ray.direction.as_vec3();
-        let h = self.half();
+        let mut h = self.half();
+        h.y -= self.gap * 0.5;
         let mut enter = 0_f32;
         let mut exit = 3.0_f32;
         for i in 0..3 {
-            let p = local[i] - if i == 1 { h.y } else { 0. };
+            let p = local[i] - if i == 1 { h.y + self.gap } else { 0. };
             if d[i].abs() < 1e-6 {
                 if p.abs() > h[i] {
                     return None;
@@ -160,7 +169,7 @@ impl Body {
     }
 }
 
-type Bodies<'w, 's> = Query<
+pub(crate) type Bodies<'w, 's> = Query<
     'w,
     's,
     (
@@ -202,9 +211,26 @@ fn pick(ray: Ray3d, bodies: &Bodies, ball: Entity, center: Vec3) -> Option<Grip>
         return None;
     }
     if mode == Mode::Fixed {
+        let (_, board, _, _) = bodies.get(entity).ok()?;
+        // The back and arm pads are part of the same movable chair.
+        if let Some(owner) = parent
+            && let Ok((_, seat, global, _)) = bodies.get(owner)
+            && seat.mode == Mode::Slide
+            && seat.surface
+            && !board.surface
+            && board.kg == 0.
+            && seat.size[0] < 0.8
+        {
+            return Some(Grip {
+                entity: owner,
+                ball: false,
+                offset: point - global.translation(),
+                spin: 0.,
+                support: None,
+            });
+        }
         // A phone can disappear behind the lip of an overhead shelf.
         // Reach only items directly above the targeted part of that board.
-        let (_, board, _, _) = bodies.get(entity).ok()?;
         if !board.surface || pose.translation.y <= ray.origin.y {
             return None;
         }
@@ -384,7 +410,8 @@ fn drag(
         time,
     } = input;
     let (ball_id, physics, bt) = &mut *ball;
-    hands.can_recall = window.focused
+    hands.can_recall = walk.rest.is_none()
+        && window.focused
         && hands.held.is_none()
         && bt.translation.distance_squared(ball::HOME) > 0.001
         && stand::in_sight(&walk);
@@ -454,8 +481,10 @@ fn drag(
     let Ok(mut transform) = transforms.get_mut(id) else {
         return;
     };
+    let chair = walk.room.seats.iter().find(|s| s.id == id && !s.is_bench());
+    let mass = chair.map_or(*b, |s| s.body);
     let torque = if b.mode == Mode::Carry { 0.18 } else { 8. };
-    let accel = (torque / b.yaw_inertia()).min(50.);
+    let accel = (torque / mass.yaw_inertia()).min(50.);
     grip.spin += (turn * 2.35 - grip.spin).clamp(-accel * dt, accel * dt);
     let mut desired = global.compute_transform();
     desired.rotate_y(grip.spin * dt);
@@ -482,23 +511,32 @@ fn drag(
         }
         return;
     }
-    if ray.direction.y >= -0.01 || !walk.indoors() {
+    if ray.direction.y >= -0.01 || !(walk.indoors() || chair.is_some() && walk.on_deck()) {
         return;
     }
     let t = (desired.translation.y + grip.offset.y - ray.origin.y) / ray.direction.y;
     let delta = ray.get_point(t) - grip.offset - desired.translation;
-    let speed = (8. / b.kg.sqrt()).min(2.5);
+    let speed = (8. / mass.kg.sqrt()).min(2.5);
     desired.translation += delta.clamp_length_max(speed * dt);
     let pos = desired.translation;
-    desired.translation.y = walk.room.floor(pos.xz());
-    let dx = b.extent(desired, Vec3::X);
-    let dz = b.extent(desired, Vec3::Z);
-    if pos.x.abs() + dx > HALF_WIDTH
-        || pos.z - dz < WINDOWS
-        || pos.z + dz > BACK
+    let mut mass = mass;
+    if walk.room.desk.is_some_and(|d| d.id == id) {
+        // Keep the lift extension while dragging. Sweep the entire frame.
+        mass.gap = 0.;
+    } else {
+        desired.translation.y = walk.room.floor(pos.xz());
+    }
+    let dx = mass.extent(desired, Vec3::X);
+    let dz = mass.extent(desired, Vec3::Z);
+    let blocked = if chair.is_some() {
+        !crate::seating::chair_inside(pos.xz(), dx)
+    } else {
+        pos.x.abs() + dx > HALF_WIDTH || pos.z - dz < WINDOWS || pos.z + dz > BACK
+    };
+    if blocked
         || pos.distance(ray.origin) > 3.2
-        || b.blocks(desired, walk.position, RADIUS)
-        || !free(id, *b, desired, &bodies)
+        || mass.blocks(desired, walk.position, RADIUS)
+        || !free(id, mass, desired, &bodies)
     {
         return;
     }
@@ -511,6 +549,7 @@ mod tests {
     fn object(kg: f32, size: [f32; 3]) -> Body {
         Body {
             kg,
+            gap: 0.,
             size,
             mode: Mode::Slide,
             surface: false,
@@ -605,6 +644,120 @@ mod tests {
             app.update();
         }
         panic!("item did not settle");
+    }
+
+    #[test]
+    #[ignore = "real chair colliders and cursor dragging across the terrace threshold"]
+    fn check_chairs() {
+        use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
+        let (mut app, _) = crate::preview::loaded_offscreen();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1. / 30.),
+        ));
+        app.world_mut().spawn(Window {
+            focused: true,
+            resolution: (5120, 2160).into(),
+            ..default()
+        });
+        for _ in 0..8 {
+            app.update();
+        }
+        app.world_mut()
+            .run_system_once(
+                |bodies: Bodies, w: Res<Walk>, objects: Query<(Entity, &Object)>| {
+                    let phone = objects.iter().find(|(_, o)| o.0 == "phone").unwrap().0;
+                    let item = *bodies.get(phone).unwrap().1;
+                    let mut count = 0;
+                    for (id, b, t, parent) in &bodies {
+                        if !b.surface
+                            || !w.room.seats.iter().any(|s| {
+                                s.id == id
+                                    || (s.is_bench()
+                                        && parent.is_some_and(|p| p.parent() == s.id)
+                                        && b.size[2] > 1.5)
+                            })
+                        {
+                            continue;
+                        }
+                        let at = t.translation() + Vec3::Y * b.size[1];
+                        let ray = Ray3d::new(at + Vec3::Y, Dir3::NEG_Y);
+                        let Some((pose, base)) = landing(
+                            phone,
+                            item,
+                            Quat::IDENTITY,
+                            ray,
+                            Vec3::ZERO,
+                            &bodies,
+                            &w.room,
+                        ) else {
+                            panic!("no support at {at:?}")
+                        };
+                        assert_eq!(base, Some(id), "{at:?}");
+                        assert!((pose.translation.y - at.y).abs() < 0.05);
+                        count += 1;
+                    }
+                    assert_eq!(count, 5);
+                },
+            )
+            .unwrap();
+        for name in ["office-chair", "chair-a", "chair-b"] {
+            let w = app.world_mut();
+            let id = w
+                .query::<(Entity, &Object)>()
+                .iter(w)
+                .find(|(_, o)| o.0 == name)
+                .unwrap()
+                .0;
+            let original = *w.get::<Transform>(id).unwrap();
+            *w.get_mut::<Transform>(id).unwrap() = Transform::from_xyz(0., 0., 0.1);
+            w.resource_mut::<Hands>().enabled = true;
+            let mut walk = w.resource_mut::<Walk>();
+            walk.position = Vec2::new(0., 1.4);
+            walk.yaw = 0.;
+            walk.pitch = -0.71;
+            for _ in 0..4 {
+                app.update();
+            }
+            let w = app.world_mut();
+            let mut keys = w.resource_mut::<ButtonInput<MouseButton>>();
+            keys.press(MouseButton::Right);
+            keys.press(MouseButton::Left);
+            w.run_system_once(drag).unwrap();
+            assert_eq!(
+                w.resource::<Hands>().held.as_ref().map(|g| g.entity),
+                Some(id),
+                "{name}"
+            );
+            for _ in 0..92 {
+                app.world_mut().resource_mut::<Walk>().position.y -= 0.037;
+                app.update();
+            }
+            let w = app.world_mut();
+            let z = w.get::<Transform>(id).unwrap().translation.z;
+            assert!(z < -3.1, "{name} blocked at z={z}");
+            w.resource_mut::<ButtonInput<MouseButton>>().release_all();
+            w.resource_mut::<Hands>().enabled = false;
+            app.update();
+            let mut walk = app.world_mut().resource_mut::<Walk>();
+            let Some(seat @ crate::seating::Action::Sit(_)) = walk.action() else {
+                panic!("{name} cannot be used on deck");
+            };
+            walk.take_seat(seat);
+            for _ in 0..36 {
+                app.update();
+            }
+            let mut walk = app.world_mut().resource_mut::<Walk>();
+            assert!(walk.on_deck() && walk.zoom == 0. && walk.rest.is_some());
+            walk.seated_input(Vec2::ZERO, true);
+            for _ in 0..52 {
+                app.update();
+            }
+            let w = app.world_mut();
+            let walk = w.resource::<Walk>();
+            assert!(walk.rest.is_none() && walk.on_deck() && walk.room.clear(walk.position));
+            *w.get_mut::<Transform>(id).unwrap() = original;
+            app.update();
+        }
     }
 
     #[test]

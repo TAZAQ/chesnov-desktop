@@ -13,7 +13,7 @@ enum Shape {
 #[derive(Clone, Copy)]
 pub(crate) struct Target {
     pub id: Entity,
-    pub(super) pose: Transform,
+    pub(crate) pose: Transform,
     shape: Shape,
     velocity: Vec3,
 }
