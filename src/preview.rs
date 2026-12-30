@@ -218,6 +218,11 @@ fn check_outing() {
         ("gap-east", 6.16, 4.61, 6.00, -0.75, -0.21),
         ("terrace-pair", 0.26, -1.56, 1.79, -2.536, -0.736),
         ("empty-hall", 2.32, 3.49, 2.06, 4.52, -0.943),
+        ("sconces", -0.93, 1.77, -4.5, 1.77, 0.175),
+        ("sconces-dusk", -0.93, 1.77, -4.5, 1.77, 0.175),
+        ("bench", 2.5, 3.62, 1.62, 4.78, -0.241),
+        ("door-leaf", 2.21, 3.39, 3.07, 4.77, -0.164),
+        ("doorway", 2.47, 3.19, 2.47, 5.59, -0.212),
     ]
     .into_iter()
     .enumerate()
@@ -230,10 +235,11 @@ fn check_outing() {
             hud: false,
             sandals: match name {
                 "terrace-pair" | "empty-hall" => walk::Sandals::Terrace,
-                "vestibule" | "shoes" | "hall" => walk::Sandals::Hall,
+                "vestibule" | "shoes" | "hall" | "bench" | "door-leaf" | "doorway" | "sconces"
+                | "sconces-dusk" => walk::Sandals::Hall,
                 _ => walk::Sandals::Worn,
             },
-            light: if matches!(name, "evening-walk" | "entry-night") {
+            light: if matches!(name, "evening-walk" | "entry-night" | "sconces-dusk") {
                 walk::Light::Dusk
             } else {
                 walk::Light::Day

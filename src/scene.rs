@@ -286,8 +286,9 @@ pub fn furnish(
     // Keep wall lights local. The trim already glows in the material.
     for (x, y, z, lumens, range) in [
         (2.24, 2.53, 1.19, 8900., 4.3),
-        (-4.18, 2.02, -0.48, 4100., 2.25),
-        (-4.18, 2.02, 3.96, 4100., 2.25),
+        // Just below the two west shades, clear of the clerestory frames.
+        (-4.21, 1.70, -0.48, 4100., 2.25),
+        (-4.21, 1.70, 3.96, 4100., 2.25),
         (4.18, 2.02, 3.55, 4100., 2.5),
         (0., 2.68, 4.83, 5200., 2.4),
         (-4.12, 1.87, 2.82, 1900., 1.5),
