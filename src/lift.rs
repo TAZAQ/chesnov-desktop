@@ -7,6 +7,8 @@ use crate::{
 };
 use bevy::{prelude::*, world_serialization::WorldInstanceReady};
 
+pub mod panel;
+
 #[derive(Clone, Copy)]
 pub struct Desk {
     pub id: Entity,
@@ -17,6 +19,9 @@ pub struct Desk {
 impl Desk {
     pub fn extension(self) -> f32 {
         self.pose.translation.y - self.base
+    }
+    pub fn height(self) -> f32 {
+        self.extension() + TOP * self.scale
     }
     pub fn monitor(self) -> Vec3 {
         self.pose
@@ -106,13 +111,159 @@ pub fn align(
     }
 }
 
+const MIN: f32 = 0.600;
+const MAX: f32 = 1.200;
+const TOP: f32 = 0.806;
+const SLOTS: [u16; 3] = [60, 81, 120];
+
+fn centimetres(height: f32) -> u16 {
+    (height.clamp(MIN, MAX) * 100.).round() as u16
+}
+
+impl Walk {
+    pub fn near_desk(&self) -> bool {
+        self.opening.is_none()
+            && self.indoors()
+            && self.room.desk.is_some_and(|d| d.near(self.position))
+    }
+}
+
+#[derive(Resource)]
+pub struct Controller {
+    motor: Motor,
+    // Keep the panel, stored presets and recall targets in whole centimetres.
+    slots: [u16; 3],
+    path: Option<std::path::PathBuf>,
+    target: Option<usize>,
+    pending_m: bool,
+    armed: bool,
+    held: Option<usize>,
+    saved: Option<(usize, bool, f32)>,
+}
+impl Default for Controller {
+    fn default() -> Self {
+        let path = if cfg!(test) {
+            None
+        } else {
+            std::env::current_exe()
+                .ok()
+                .map(|p| p.with_file_name("desk-memory.json"))
+        };
+        Self::load(path)
+    }
+}
+impl Controller {
+    fn load(path: Option<std::path::PathBuf>) -> Self {
+        let slots = path
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|data| serde_json::from_slice::<[u16; 3]>(&data).ok())
+            .filter(|s| s.iter().all(|cm| (60..=120).contains(cm)))
+            .unwrap_or(SLOTS);
+        Self {
+            motor: default(),
+            slots,
+            path,
+            target: None,
+            pending_m: false,
+            armed: false,
+            held: None,
+            saved: None,
+        }
+    }
+    fn stop(&mut self) {
+        self.target = None;
+        self.motor.0 = 0.;
+    }
+    fn select(&mut self, slot: usize, save: bool, height: f32) {
+        self.armed = false;
+        self.pending_m = false;
+        self.saved = None;
+        if save {
+            self.stop();
+            self.slots[slot] = centimetres(height);
+            let stored = self.path.as_ref().is_some_and(|path| {
+                std::fs::write(path, serde_json::to_vec(&self.slots).unwrap()).is_ok()
+            });
+            self.saved = Some((slot, stored, 1.5));
+        } else {
+            self.target = Some(slot);
+        }
+    }
+
+    pub fn notice(&self) -> Option<&'static str> {
+        if let Some((i, stored, _)) = self.saved {
+            return Some(if !stored {
+                "Высота сохранена только до выхода    ·    Нет доступа к файлу памяти"
+            } else {
+                [
+                    "Высота записана    ·    1",
+                    "Высота записана    ·    2",
+                    "Высота записана    ·    3",
+                ][i]
+            });
+        }
+        (self.pending_m || self.armed)
+            .then_some("Память стола    ·    Выбери 1, 2 или 3 для записи высоты")
+    }
+    fn buttons(
+        &mut self,
+        keys: &ButtonInput<KeyCode>,
+        clicked: Option<usize>,
+        height: f32,
+        muted: &mut bool,
+    ) {
+        use KeyCode::*;
+        if keys.just_pressed(KeyM) {
+            self.pending_m = true;
+        }
+        if clicked == Some(2) {
+            self.armed = !self.armed;
+            self.saved = None;
+        }
+        let number = [[Digit1, Numpad1], [Digit2, Numpad2], [Digit3, Numpad3]]
+            .into_iter()
+            .position(|pair| keys.any_just_pressed(pair))
+            .or_else(|| clicked.and_then(|n| n.checked_sub(3)));
+        if let Some(slot) = number {
+            self.select(
+                slot,
+                self.armed || keys.pressed(KeyM) || self.pending_m,
+                height,
+            );
+        }
+        // Only a solitary M tap controls sound. A chord consumes it once.
+        if keys.just_released(KeyM) && std::mem::take(&mut self.pending_m) {
+            *muted = !*muted;
+        }
+    }
+    fn step(&mut self, dir: f32, h: f32, dt: f32) -> f32 {
+        if dir != 0. {
+            self.target = None;
+            self.armed = false;
+            self.saved = None;
+        }
+        let Some(i) = self.target else {
+            return self.motor.step(dir, h, dt);
+        };
+        let left = self.slots[i] as f32 / 100. - h;
+        let axis = left.signum() * (2. * 0.45 * left.abs()).sqrt().min(0.08) / 0.08;
+        let step = self.motor.step(axis, h, dt);
+        if left.abs() <= 1e-6 || step * left.signum() >= left.abs() {
+            self.stop();
+            return left;
+        }
+        step
+    }
+}
+
 #[derive(Default)]
-pub struct Motor(f32);
+struct Motor(f32);
 impl Motor {
     fn step(&mut self, axis: f32, height: f32, dt: f32) -> f32 {
         // A three-stage drive with a short start/stop ramp and hard limits.
         self.0 += (0.08 * axis - self.0).clamp(-0.45 * dt, 0.45 * dt);
-        (height + dt * self.0).clamp(-0.076, 0.4) - height
+        (height + dt * self.0).clamp(MIN, MAX) - height
     }
 }
 
@@ -155,34 +306,57 @@ fn obstructed(
 }
 
 pub fn drive(
-    (keys, time, window): (Res<ButtonInput<KeyCode>>, Res<Time>, Single<&Window>),
-    mut walk: ResMut<Walk>,
-    hands: Res<Hands>,
-    mut motor: Local<Motor>,
+    (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
+    (time, window, hands): (Res<Time>, Single<&Window>, Res<Hands>),
+    (mut walk, mut ctrl): (ResMut<Walk>, ResMut<Controller>),
     bodies: Bodies,
     mut roots: Query<&mut Transform, With<Object>>,
     mut sphere: Single<&mut Transform, (With<Ball>, Without<Object>)>,
+    camera: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
 ) {
-    let Some(desk) = walk.room.desk else { return };
-    let active = window.focused
-        && walk.opening.is_none()
-        && !hands.busy()
-        && !keys.just_pressed(KeyCode::F5)
-        && walk.indoors()
-        && desk.near(walk.position);
-    let dir = f32::from(keys.pressed(KeyCode::PageUp)) - f32::from(keys.pressed(KeyCode::PageDown));
-    if !active || (dir == 0. && motor.0 == 0.) {
-        motor.0 = 0.;
+    let active =
+        window.focused && !hands.busy() && !keys.just_pressed(KeyCode::F5) && walk.near_desk();
+    if !active {
+        ctrl.stop();
+        ctrl.held = None;
+        ctrl.armed = false;
+        ctrl.pending_m = false;
+        ctrl.saved = None;
         if walk.lift_blocked {
             walk.lift_blocked = false
         }
         return;
     }
-    let dy = motor.step(
-        dir,
-        desk.extension() / desk.scale,
-        time.delta_secs().min(0.05),
-    ) * desk.scale;
+    let desk = walk.room.desk.unwrap();
+    let dt = time.delta_secs().min(0.05);
+    if let Some((i, ok, t)) = ctrl.saved {
+        ctrl.saved = (t > dt).then_some((i, ok, t - dt));
+    }
+    let click = mouse.just_pressed(MouseButton::Left)
+        && !mouse.pressed(MouseButton::Right)
+        && !hands.enabled;
+    if click {
+        ctrl.held = window.cursor_position().and_then(|cursor| {
+            panel::button(cursor, &window, walk.hud, desk, camera.single().ok())
+        });
+    } else if !mouse.pressed(MouseButton::Left) {
+        ctrl.held = None;
+    }
+    let clicked = ctrl.held.filter(|_| click);
+    let mut muted = walk.muted;
+    ctrl.buttons(&keys, clicked, desk.height(), &mut muted);
+    if muted != walk.muted {
+        walk.muted = muted;
+    }
+    let dir = f32::from(keys.pressed(KeyCode::PageUp) || ctrl.held == Some(0))
+        - f32::from(keys.pressed(KeyCode::PageDown) || ctrl.held == Some(1));
+    if dir == 0. && ctrl.motor.0 == 0. && ctrl.target.is_none() {
+        if walk.lift_blocked {
+            walk.lift_blocked = false;
+        }
+        return;
+    }
+    let dy = ctrl.step(dir, desk.height(), dt);
     if dy.abs() < 1e-7 {
         return;
     }
@@ -191,7 +365,7 @@ pub fn drive(
         walk.lift_blocked = blocked
     }
     if blocked {
-        motor.0 = 0.;
+        ctrl.stop();
         return;
     }
     let Ok(mut root) = roots.get_mut(desk.id) else {
@@ -200,7 +374,7 @@ pub fn drive(
     let local = desk.pose.rotation.inverse() * (sphere.translation - desk.pose.translation);
     if local.x.abs() < 1.185 * desk.scale
         && local.z.abs() < 0.525 * desk.scale
-        && (local.y - 0.806 * desk.scale - ball::RADIUS).abs() < 0.002
+        && (local.y - TOP * desk.scale - ball::RADIUS).abs() < 0.002
     {
         sphere.translation.y += dy;
     }
@@ -213,11 +387,73 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     #[test]
+    fn memory_roundtrips_all_three_heights_and_leaves_sound_alone() {
+        use KeyCode::*;
+        let path =
+            std::env::temp_dir().join(format!("chesnov-{}-desk-test.json", std::process::id()));
+        let mut keys = ButtonInput::default();
+        let mut ctrl = Controller::load(Some(path.clone()));
+        let mut muted = false;
+        for (i, key) in [Digit1, Numpad2, Digit3].into_iter().enumerate() {
+            keys.press(KeyM);
+            ctrl.buttons(&keys, None, TOP, &mut muted);
+            keys.clear();
+            keys.press(key);
+            ctrl.buttons(&keys, None, 0.64 + i as f32 * 0.26, &mut muted);
+            keys.clear();
+            keys.release(key);
+            keys.release(KeyM);
+            ctrl.buttons(&keys, None, TOP, &mut muted);
+            keys.clear();
+            assert!(!muted);
+        }
+        let mut reload = Controller::load(Some(path.clone()));
+        assert_eq!(reload.slots, [64, 90, 116]);
+        let mut h = TOP;
+        for (i, key) in [Numpad1, Digit2, Numpad3].into_iter().enumerate() {
+            keys.press(key);
+            reload.buttons(&keys, None, h, &mut muted);
+            keys.release(key);
+            keys.clear();
+            for _ in 0..400 {
+                h += reload.step(0., h, 1. / 60.);
+                assert!((MIN..=MAX).contains(&h));
+            }
+            assert!(reload.target.is_none() && (100. * h - reload.slots[i] as f32).abs() < 0.001);
+        }
+        keys.press(KeyM);
+        reload.buttons(&keys, None, h, &mut muted);
+        keys.clear();
+        keys.release(KeyM);
+        reload.buttons(&keys, None, h, &mut muted);
+        assert!(muted);
+        std::fs::write(&path, "[100,130,62]").unwrap();
+        assert_eq!(Controller::load(Some(path.clone())).slots, SLOTS);
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn panel_arms_once_and_manual_motion_interrupts_recall() {
+        assert_eq!(centimetres(TOP), 81);
+        assert_eq!(centimetres(0.744), 74);
+        assert_eq!(centimetres(0.746), 75);
+        let mut c = Controller::default();
+        let keys = ButtonInput::default();
+        let mut muted = false;
+        for button in [2, 3, 5] {
+            c.buttons(&keys, Some(button), 0.893, &mut muted);
+        }
+        assert_eq!(c.slots, [89, 81, 120]);
+        assert!(c.step(0., 0.893, 0.03) > 0.);
+        c.step(-1., 0.893, 0.03);
+        assert!(c.target.is_none() && !c.armed && !muted);
+    }
+
+    #[test]
     fn motor_respects_both_limits_and_coasts_to_a_stop() {
         let mut motor = Motor::default();
         let dt = 1. / 60.;
-        let mut h = motor.step(1., 0., dt);
-        assert!(h > 0. && h < 0.08 * dt);
+        let mut h = MIN + motor.step(1., MIN, dt);
+        assert!(h > MIN && h < MIN + 0.08 * dt);
         for _ in 0..21 {
             h += motor.step(1., h, dt);
         }
@@ -226,14 +462,14 @@ mod tests {
             h += motor.step(0., h, dt);
         }
         assert!(h > old && h - old < 0.01 && motor.0 == 0.);
-        for _ in 0..420 {
+        for _ in 0..500 {
             h += motor.step(1., h, dt);
         }
-        assert!((h - 0.4).abs() < 1e-6);
+        assert!((h - MAX).abs() < 1e-6);
         for _ in 0..480 {
             h += motor.step(-1., h, dt);
         }
-        assert!((h + 0.076).abs() < 1e-6);
+        assert!((h - MIN).abs() < 1e-6);
     }
 
     #[test]

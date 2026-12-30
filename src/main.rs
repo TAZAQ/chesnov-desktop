@@ -93,6 +93,7 @@ fn setup(app: &mut App) {
     portal::install(app);
     world::install(app);
     handling::install(app);
+    lift::panel::install(app);
     app.add_systems(
         PostUpdate,
         scene::anchor_shadows
@@ -153,7 +154,7 @@ fn input(
         };
         return;
     }
-    if keys.just_pressed(KeyCode::KeyM) {
+    if keys.just_pressed(KeyCode::KeyM) && !walk.near_desk() {
         walk.muted = !walk.muted;
     }
     if keys.just_pressed(KeyCode::KeyB) {
@@ -192,6 +193,9 @@ fn input(
         axis(KeyCode::KeyS, KeyCode::KeyW),
     );
     if walk.rest.is_some() {
+        if keys.just_pressed(KeyCode::KeyF) {
+            walk.drive_to_desk()
+        }
         let up = keys.any_just_pressed([KeyCode::KeyE, KeyCode::Space]);
         if up || turn != Vec2::ZERO {
             walk.seated_input(turn, up);
@@ -272,7 +276,7 @@ fn setup_view(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
 }
 
 fn present(
-    walk: Res<Walk>,
+    (walk, controls): (Res<Walk>, Res<lift::Controller>),
     mut camera: Single<(&mut Transform, &mut Camera, &mut Projection), With<Camera3d>>,
     mut hint: Single<&mut Text>,
     mut hud: Single<&mut Visibility, With<Hud>>,
@@ -318,6 +322,8 @@ fn present(
         "Предметы    ·    Удерживай ЛКМ   Взять    ·    Q / E   Повернуть    ·    F2   Готово"
     } else if walk.inspecting {
         "E    Отойти от ноутбука"
+    } else if let Some(msg) = controls.notice() {
+        msg
     } else if let Some(info) = walk.furniture_hint() {
         info
     } else if walk.can_read_screen() {
@@ -328,8 +334,8 @@ fn present(
         } else {
             "E    Включить лампу"
         }
-    } else if walk.indoors() && walk.room.desk.is_some_and(|d| d.near(walk.position)) {
-        "Рабочий стол    ·    PgUp   Поднять    ·    PgDn   Опустить    ·    F2   Предметы"
+    } else if walk.near_desk() {
+        "PgUp / PgDn   Высота    ·    M + 1 / 2 / 3   Запомнить    ·    1 / 2 / 3   Применить"
     } else if walk.indoors() && walk.position.x > 1.8 && walk.position.y > 3.32 {
         "Прихожая     /     Пройди через дверь, чтобы выйти в сад     ·     M   Звук     ·     Esc   Выйти"
     } else if !walk.indoors() && !walk.on_deck() {

@@ -418,6 +418,10 @@ impl Room {
         };
         match part.model.as_str() {
             "furniture/desk" => {
+                if part.id == "workbench" {
+                    let (size, at, tilt) = crate::lift::panel::collider();
+                    panel(size, at, tilt);
+                }
                 panel([0.52, 0.037, 0.184], Vec3::new(-0.015, 0.812, 0.215), 0.);
                 panel([0.084, 0.044, 0.134], Vec3::new(0.43, 0.812, 0.217), 0.);
                 panel([1.023, 0.481, 0.049], Vec3::new(0.005, 1.0285, -0.234), 0.);
@@ -451,7 +455,7 @@ impl Room {
     }
 }
 
-fn sync_room(
+pub(crate) fn sync_room(
     changes: Query<(), (With<Object>, Changed<GlobalTransform>)>,
     mut removed: RemovedComponents<Object>,
     objects: Query<(Entity, &Object, &GlobalTransform)>,
@@ -609,6 +613,9 @@ fn visual(commands: &mut Commands, server: &AssetServer, root: Entity, p: &Part)
             world.spawn((ChildOf(root), Visual, Mesh3d(handle), MeshMaterial3d(mat)));
         });
         return;
+    }
+    if p.id == "workbench" && p.model == "furniture/desk" {
+        crate::lift::panel::attach(commands, root, p.scale);
     }
     let path = format!("embedded://{}.glb", p.model);
     let mut child = commands.spawn((

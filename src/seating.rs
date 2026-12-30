@@ -6,6 +6,7 @@ use crate::{
     world::{Body, Object, Room},
 };
 use bevy::prelude::*;
+mod ride;
 #[cfg(test)]
 mod tests;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -140,53 +141,6 @@ impl Seat {
         }
         true
     }
-
-    fn dock(self, w: &Walk) -> Option<Transform> {
-        let room = &w.room;
-        let desk = room.desk?;
-        if self.kind != Kind::Office {
-            return None;
-        }
-        let local = desk.pose.rotation.inverse() * (self.pose.translation - desk.pose.translation);
-        let mut to = desk.pose
-            * Transform::from_xyz(
-                0.005 * desk.scale,
-                0.,
-                0.525 * desk.scale + self.body.half().x + 0.045,
-            );
-        to.translation.y = room.floor(to.translation.xz());
-        to.rotation *= Quat::from_rotation_y(PI);
-        if local.x.abs() > 1.32 || local.z < 0.7 || local.z > 2.45 {
-            return None;
-        }
-        let steps = (self.pose.translation.distance(to.translation) / 0.035)
-            .ceil()
-            .max(1.) as usize;
-        for i in 1..=steps {
-            let p = self
-                .pose
-                .translation
-                .lerp(to.translation, i as f32 / steps as f32);
-            let f = Transform::from_translation(p);
-            if !chair_inside(p.xz(), self.body.half().x)
-                || (w.ball_at.y < p.y + 0.6
-                    && w.ball_at.xz().distance(p.xz())
-                        < self.body.half().x + handling::ball::RADIUS)
-                || room
-                    .solids
-                    .iter()
-                    .enumerate()
-                    .any(|(i, (b, t))| !self.skip().contains(&i) && self.body.overlaps(f, *b, *t))
-                || room.targets.iter().any(|t| {
-                    t.pose.translation.y < 0.6
-                        && p.xz().distance(t.pose.translation.xz()) < self.body.half().x + 0.12
-                })
-            {
-                return None;
-            }
-        }
-        Some(to)
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -244,8 +198,9 @@ enum Phase {
     },
     Bed,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Rest {
+    ride: ride::Ride,
     chair: Option<Seat>,
     start: View,
     elapsed: f32,
@@ -319,7 +274,7 @@ impl Walk {
         if self.lift_blocked {
             return Some("Стол остановлен   ·   Убери препятствие");
         }
-        if let Some(r) = self.rest {
+        if let Some(r) = &self.rest {
             return Some(match r.phase {
                 Phase::Bed => "Ложимся спать    ·    R   Отменить",
                 Phase::Leaving { .. } => "Встаём…",
@@ -330,8 +285,14 @@ impl Walk {
                 Phase::Seated if r.chair.is_some_and(Seat::is_bench) => {
                     "Беседка    ·    ПКМ   Осмотреться    ·    E   Выйти к тропинке"
                 }
+                Phase::Seated if r.ride.blocked => {
+                    "Проезд занят    ·    WASD   Маневрировать    ·    F   К столу    ·    E   Встать"
+                }
                 Phase::Seated if r.destination.is_some() => {
-                    "A / D   Вращать кресло    ·    ПКМ   Осмотр    ·    PgUp / PgDn   Стол    ·    E   Встать"
+                    "W / S   Ехать    ·    A / D   Поворот    ·    PgUp / PgDn   Высота    ·    M + 1 / 2 / 3   Запомнить    ·    E   Встать"
+                }
+                Phase::Seated if r.chair.is_some_and(|s| s.kind == Kind::Office) => {
+                    "W / S   Ехать    ·    A / D   Поворот    ·    Shift + A / D   Вбок    ·    F   К монитору    ·    E   Встать"
                 }
                 Phase::Seated => "A / D   Вращать кресло    ·    ПКМ   Осмотр    ·    E   Встать",
             });
@@ -367,7 +328,8 @@ impl Walk {
             },
             start: View::read(self),
             elapsed: 0.,
-            destination: chair.and_then(|s| s.dock(self)),
+            destination: None,
+            ride: default(),
             head: Vec2::ZERO,
             speed: 0.,
             leave: false,
@@ -376,7 +338,7 @@ impl Walk {
     }
 
     pub fn cancel_bed(&mut self) -> bool {
-        if let Some(r) = self.rest
+        if let Some(r) = &self.rest
             && matches!(r.phase, Phase::Bed)
         {
             r.start.apply(self);
@@ -489,13 +451,7 @@ impl Rest {
             let dir = (-exit).normalize() + (Vec2::new(4.92, -11.08) - exit).normalize();
             (exit, yaw(dir))
         } else {
-            let original = self.chair.unwrap();
-            let center = if self.destination.is_some() {
-                original.pose.translation.xz()
-            } else {
-                seat.pose.translation.xz()
-            };
-            let Some(v) = seat.exit(&w.room, center, w.yaw) else {
+            let Some(v) = seat.exit(&w.room, seat.pose.translation.xz(), w.yaw) else {
                 self.stuck = true;
                 return;
             };
@@ -510,21 +466,21 @@ impl Rest {
         self.elapsed = 0.;
     }
 
-    fn move_chair(&mut self, w: &Walk, s: Seat, turn: f32, dt: f32) -> (View, Transform, bool) {
-        let original = self.chair.unwrap().pose;
+    fn move_chair(
+        &mut self,
+        w: &Walk,
+        s: Seat,
+        turn: f32,
+        drive: Vec2,
+        dt: f32,
+    ) -> (View, Transform, bool) {
         let mut pose = s.pose;
         let dock = self.destination.is_some();
         let t = self.elapsed;
         let mut done = false;
         let view = match self.phase {
             Phase::Entering => {
-                let duration = if s.is_bench() {
-                    1.62
-                } else if dock {
-                    1.72
-                } else {
-                    0.87
-                };
+                let duration = if s.is_bench() { 1.62 } else { 0.87 };
                 let u = t / duration;
                 if u >= 1. {
                     self.phase = Phase::Seated
@@ -537,20 +493,15 @@ impl Rest {
                         u,
                         false,
                     )
-                } else if let Some(to) = self.destination {
-                    let k = smooth((u - 0.42) / 0.58);
-                    pose = blend_pose(original, to, k);
-                    let mut v = self
-                        .start
-                        .mix(seated(s, pose, Vec2::ZERO, false, w), u / 0.49);
-                    v = v.mix(seated(s, pose, Vec2::ZERO, true, w), (u - 0.52) / 0.48);
-                    v.eye -= 0.032 * (PI * k).sin();
-                    v
                 } else {
                     self.start.mix(seated(s, pose, Vec2::ZERO, false, w), u)
                 }
             }
             Phase::Seated => {
+                if self.leave {
+                    self.ask_exit(s, w);
+                    return (View::read(w), pose, false);
+                }
                 if !s.is_bench() {
                     let torque = if s.kind == Kind::Lounge { 4.2 } else { 12. };
                     let rate = if s.kind == Kind::Lounge { 0.72 } else { 1.92 };
@@ -565,11 +516,15 @@ impl Rest {
                         }
                     }
                 }
-                let v = seated(s, pose, self.head, dock, w);
-                if self.leave {
-                    self.ask_exit(s, w)
+                if s.kind == Kind::Office {
+                    self.roll(w, s, &mut pose, drive, turn, dt);
                 }
-                v
+                let view = seated(s, pose, self.head, false, w);
+                if self.ride.focus > 0. {
+                    view.mix(seated(s, pose, self.head, true, w), self.ride.focus)
+                } else {
+                    view
+                }
             }
             Phase::Leaving {
                 exit,
@@ -605,9 +560,7 @@ impl Rest {
                         Transform::from_rotation(Quat::from_rotation_y(heading + PI)),
                         turn,
                     );
-                    pose.translation = back
-                        .translation
-                        .lerp(original.translation, smooth(u / 0.45));
+                    pose.translation = back.translation;
                     let mut v = self
                         .start
                         .mix(seated(s, pose, Vec2::ZERO, false, w), u / 0.42);
@@ -632,7 +585,7 @@ pub fn animate(
     mut exit: MessageWriter<AppExit>,
 ) {
     w.bypass_change_detection().ball_at = ball.translation;
-    let Some(mut r) = w.rest else { return };
+    let Some(mut r) = w.rest.clone() else { return };
     if !window.focused || time.delta().is_zero() {
         return;
     }
@@ -673,8 +626,9 @@ pub fn animate(
         }
         v.apply(&mut w);
         w.roll = 0.077 * smooth((r.elapsed - 1.) / 1.1);
-        w.rest = Some(r);
-        if r.elapsed >= 2.74 {
+        if r.elapsed < 2.74 {
+            w.rest = Some(r);
+        } else {
             w.rest = None;
             if shell_owner() {
                 suspend();
@@ -704,7 +658,19 @@ pub fn animate(
         return;
     };
     let axis = f32::from(keys.pressed(KeyCode::KeyD)) - f32::from(keys.pressed(KeyCode::KeyA));
-    if matches!(r.phase, Phase::Seated) && !r.leave && r.speed == 0. && axis == 0. {
+    let side =
+        seat.kind == Kind::Office && keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let drive = Vec2::new(
+        if side { axis } else { 0. },
+        f32::from(keys.pressed(KeyCode::KeyW)) - f32::from(keys.pressed(KeyCode::KeyS)),
+    );
+    if matches!(r.phase, Phase::Seated)
+        && !r.leave
+        && r.speed == 0.
+        && axis == 0.
+        && drive == Vec2::ZERO
+        && !r.cruising()
+    {
         // The worktop can move between two simulated frames. A paused
         // render can consume Bevy's change tick without advancing the head.
         let target = seated(seat, seat.pose, r.head, r.destination.is_some(), &w);
@@ -713,7 +679,7 @@ pub fn animate(
         }
         return;
     }
-    let (view, pose, done) = r.move_chair(&w, seat, axis, dt);
+    let (view, pose, done) = r.move_chair(&w, seat, if side { 0. } else { axis }, drive, dt);
     if !seat.is_bench()
         && let Ok(mut root) = objects.get_mut(seat.id)
     {

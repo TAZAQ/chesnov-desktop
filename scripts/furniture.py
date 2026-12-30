@@ -103,7 +103,9 @@ def rail(mat,pts,r):
         tube(mat,a,b,r)
 
 
-def cushion(mat,center,half,e=.38):
+def cushion(mat,center,half,e=.38,tilt=0):
+    def turn(x,y,z):
+        return x, y*cos(tilt)-z*sin(tilt), y*sin(tilt)+z*cos(tilt)
     def sp(x,p):
         return (1 if x>=0 else -1)*abs(x)**p
     def vertex(u,v):
@@ -111,6 +113,9 @@ def cushion(mat,center,half,e=.38):
         a = (cos(tau*u)*cos(lat),sin(lat),sin(tau*u)*cos(lat))
         p = tuple(x+sp(t,e)*r for t,r,x in zip(a,half,center))
         n = unit(tuple(sp(t,2-e)/r for t,r in zip(a,half)))
+        if tilt:
+            p = add(center,turn(*(t-x for t,x in zip(p,center))))
+            n = turn(*n)
         return p,n
     grid(mat,24,12,lambda u,v: vertex(1-u,v))
 
@@ -202,15 +207,10 @@ def desk():
     paint=material("Powder coat",(.034,.039,.042),.58,.36)
     mid=material("Graphite steel",(.087,.096,.10),.69,.32)
     seal=material("Guide",(.009,.011,.014),.11,.57)
-    led=material("Pale jade",(.28,.65,.52))
-    doc["materials"][led]["emissiveFactor"]=[.26,.62,.56]
     node="Motor frame"
     cushion(paint,(0,.694,-.02),(1.05,.043,.048),.12)
-    cushion(paint,(.77,.729,.492),(.106,.021,.043))
-    for k in [-1,1]:
-        x=.77+.047*k
-        cushion(seal,(x,.726,.536),(.031,.013,.004))
-        rail(led,[(x+dx,.726+(1 if not dx else -1)*.004*k,.541) for dx in [-.012,0,.012]],.00155)
+    # The moving readout and controls are drawn in lift/panel.rs.
+    cushion(seal,(1.09,0.713,0.528),(0.065,0.015,0.029),.13,-0.5)
     for x in [-.99,.99]:
         node="Motor frame"
         cushion(paint,(x,.693,0),(.067,.041,.405),.17)

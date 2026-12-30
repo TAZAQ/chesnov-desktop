@@ -36,7 +36,7 @@ fn all_seats_reachable_and_exits_clear() {
             w.ball_at = Vec3::ZERO;
             let mut out = s;
             out.pose.translation.z = -3.48;
-            assert!(out.dock(&w).is_none());
+            assert!(out.dock(&w).is_some());
         }
         let mut r = Rest {
             chair: Some(s),
@@ -44,7 +44,8 @@ fn all_seats_reachable_and_exits_clear() {
             phase: Phase::Seated,
             head: Vec2::ZERO,
             elapsed: 0.,
-            destination: s.dock(&w),
+            destination: None,
+            ride: default(),
             speed: 0.,
             leave: false,
             stuck: false,
@@ -58,6 +59,32 @@ fn all_seats_reachable_and_exits_clear() {
         assert!(matches!(w.action(), Some(Action::Occupied)));
         w.ball_at = Vec3::ZERO;
     }
+}
+
+#[test]
+fn office_route_avoids_the_ball_and_stops_if_blocked() {
+    let mut w = Walk::default();
+    let mut s = *w
+        .room
+        .seats
+        .iter()
+        .find(|s| s.kind == Kind::Office)
+        .unwrap();
+    let target = s.dock(&w).unwrap().translation;
+    s.pose.translation = Vec3::new(0., 0., -3.48);
+    w.ball_at = Vec3::new(0., 0.12, -2.);
+    let path = s.route(&w, target.xz()).expect("open side of terrace door");
+    let mut last = s.pose.translation.xz();
+    for &p in path.iter().rev() {
+        assert!(s.passage(&w, last, p));
+        last = p;
+    }
+    assert_eq!(last, target.xz());
+    w.room.solids.push((
+        Body::fixed([3.2, 1.8, 0.12]),
+        Transform::from_xyz(0., 0., -2.),
+    ));
+    assert!(s.route(&w, target.xz()).is_none());
 }
 
 #[test]
@@ -156,12 +183,18 @@ fn check_screen(app: &mut App) {
     }
 }
 
+fn panel_key(app: &mut App, key: KeyCode) {
+    let w = app.world_mut();
+    w.resource_mut::<ButtonInput<KeyCode>>().press(key);
+    w.run_system_once(crate::lift::drive).unwrap();
+    w.resource_mut::<ButtonInput<KeyCode>>().release(key);
+}
 fn track_lift(app: &mut App) {
     for key in [KeyCode::PageUp, KeyCode::PageDown] {
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(key);
-        for i in 0..127 {
+        for i in 0..164 {
             app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
                 1. / 20.,
             )));
@@ -173,8 +206,8 @@ fn track_lift(app: &mut App) {
             }
             check_screen(app);
         }
-        let expected = if key == KeyCode::PageUp { 0.4 } else { -0.076 };
-        assert!((walk(app).room.desk.unwrap().extension() - expected).abs() < 0.001);
+        let expected = if key == KeyCode::PageUp { 1.2 } else { 0.6 };
+        assert!((walk(app).room.desk.unwrap().height() - expected).abs() < 0.001);
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .release(key);
@@ -221,7 +254,14 @@ fn check_seating() {
     let book = w.get::<GlobalTransform>(id).unwrap().translation();
     at(&mut app, Vec2::new(-1.35, 1.74), center);
     press(&mut app, KeyCode::KeyE);
-    frames(&mut app, 59);
+    frames(&mut app, 32);
+    let start = walk(&app).position;
+    assert!(walk(&app).rest.is_some() && walk(&app).zoom == 0.);
+    hold(&mut app, KeyCode::KeyS, 12);
+    frames(&mut app, 12);
+    assert!(walk(&app).position.distance(start) > 0.25);
+    press(&mut app, KeyCode::KeyF);
+    frames(&mut app, 95);
     let w = walk(&app);
     assert!(
         w.rest.is_some() && w.zoom > 0.99,
@@ -253,9 +293,17 @@ fn check_seating() {
         .unwrap()
         .pose;
     assert!(angle(rotated.rotation.to_euler(EulerRot::YXZ).0 - PI).abs() > 0.65);
+    assert_eq!(walk(&app).zoom, 0.);
     press(&mut app, KeyCode::KeyE);
     frames(&mut app, 54);
     assert!(walk(&app).rest.is_none() && walk(&app).room.clear(walk(&app).position));
+    let parked = walk(&app)
+        .room
+        .seats
+        .iter()
+        .find(|s| s.kind == Kind::Office)
+        .unwrap();
+    assert_eq!(parked.pose.translation, rotated.translation);
     at(
         &mut app,
         Vec2::new(-1.39, 1.48),
@@ -266,12 +314,13 @@ fn check_seating() {
     let ball = w.query_filtered::<Entity, With<Ball>>().single(w).unwrap();
     let rider = low.pose.transform_point(Vec3::new(0.69, 0.926, 0.29));
     w.get_mut::<Transform>(ball).unwrap().translation = rider;
-    hold(&mut app, KeyCode::PageUp, 207);
+    panel_key(&mut app, KeyCode::Digit3);
+    frames(&mut app, 248);
     frames(&mut app, 10);
     let w = walk(&app);
     let extension = w.room.desk.unwrap().extension();
     println!("lift {extension}, blocked {}", w.lift_blocked);
-    assert!((extension - 0.4).abs() < 0.001);
+    assert!((extension - 0.394).abs() < 0.001);
     assert!((w.room.lamp.y - lamp.y - extension).abs() < 0.001);
     assert!(
         (app.world()
@@ -290,9 +339,11 @@ fn check_seating() {
         "ball {after:?}"
     );
     shot(&mut app, &handle, "standing-13");
-    hold(&mut app, KeyCode::PageDown, 207);
+    crate::lift::panel::check_clicks(app.world_mut());
+    panel_key(&mut app, KeyCode::Numpad1);
+    frames(&mut app, 248);
     frames(&mut app, 10);
-    assert!((walk(&app).room.desk.unwrap().extension() + 0.076).abs() < 0.001);
+    assert!((walk(&app).room.desk.unwrap().extension() + 0.206).abs() < 0.001);
 
     for s in walk(&app).room.seats.clone() {
         let center = s.pose.translation;
