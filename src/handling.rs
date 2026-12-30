@@ -7,6 +7,8 @@ use crate::{
 use bevy::prelude::*;
 
 mod ball;
+mod impact;
+pub(crate) use impact::Target;
 pub(crate) mod stand;
 pub(crate) use ball::Ball;
 
@@ -26,27 +28,9 @@ struct Grip {
     support: Option<Entity>,
 }
 
-// Local height on a support, world height on the floor. Parenting first
-// keeps a settling prop aligned even if the table is moved immediately.
+// Active velocity in world space. A free prop falls until it finds support.
 #[derive(Component)]
-pub(crate) struct Falling {
-    bottom: f32,
-    speed: f32,
-}
-
-fn settle(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    mut items: Query<(Entity, &mut Transform, &mut Falling)>,
-) {
-    for (entity, mut pose, mut fall) in &mut items {
-        fall.speed += 9.81 * time.delta_secs();
-        pose.translation.y = (pose.translation.y - fall.speed * time.delta_secs()).max(fall.bottom);
-        if pose.translation.y <= fall.bottom {
-            commands.entity(entity).remove::<Falling>();
-        }
-    }
-}
+pub(crate) struct Motion(Vec3);
 
 impl Hands {
     pub fn holding_ball(&self) -> bool {
@@ -64,7 +48,11 @@ pub fn install(app: &mut App) {
                 .after(crate::input)
                 .before(crate::present),
         )
-        .add_systems(FixedUpdate, (settle, ball::step_ball));
+        .add_systems(FixedUpdate, impact::simulate)
+        .add_systems(
+            PostUpdate,
+            impact::pin_mount.before(TransformSystems::Propagate),
+        );
 }
 
 fn toggle(
@@ -209,15 +197,49 @@ fn pick(ray: Ray3d, bodies: &Bodies, ball: Entity, center: Vec3) -> Option<Grip>
         });
     }
     let (d, entity, mode, pose, parent) = hit?;
-    (mode != Mode::Fixed && within_reach(ray.origin.xz(), ray.get_point(d).xz(), 0.05)).then_some(
-        Grip {
-            entity,
+    let point = ray.get_point(d);
+    if !within_reach(ray.origin.xz(), point.xz(), 0.05) {
+        return None;
+    }
+    if mode == Mode::Fixed {
+        // A phone can disappear behind the lip of an overhead shelf.
+        // Reach only items directly above the targeted part of that board.
+        let (_, board, _, _) = bodies.get(entity).ok()?;
+        if !board.surface || pose.translation.y <= ray.origin.y {
+            return None;
+        }
+        let along = pose.rotation
+            * if board.size[2] > board.size[0] {
+                Vec3::Z
+            } else {
+                Vec3::X
+            };
+        let (_, id) = bodies
+            .iter()
+            .filter_map(|(id, b, t, p)| {
+                if b.mode != Mode::Carry || p?.parent() != entity {
+                    return None;
+                }
+                let distance = (t.translation() - point).dot(along).abs();
+                (distance <= b.extent(t.compute_transform(), along) + 0.015)
+                    .then_some((distance, id))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        return Some(Grip {
+            entity: id,
             ball: false,
-            offset: ray.get_point(d) - pose.translation,
+            offset: Vec3::ZERO,
             spin: 0.,
-            support: parent,
-        },
-    )
+            support: Some(entity),
+        });
+    }
+    Some(Grip {
+        entity,
+        ball: false,
+        offset: point - pose.translation,
+        spin: 0.,
+        support: parent,
+    })
 }
 
 fn free(id: Entity, b: Body, pose: Transform, bodies: &Bodies) -> bool {
@@ -248,19 +270,23 @@ fn landing(
             continue;
         }
         let desk = g.compute_transform();
-        let top = desk.translation.y + other.size[1];
         let local = |point: Vec3| (desk.rotation.inverse() * (point - desk.translation)).xz();
         let inside = |point: Vec3| local(point).abs().cmple(other.half().xz()).all();
         let project = |height| {
             let t = (height - ray.origin.y) / ray.direction.y;
-            (ray.direction.y < -0.01 && (0.0..=3.0).contains(&t)).then(|| ray.get_point(t))
+            (ray.direction.y.abs() > 0.01 && (0.0..=3.0).contains(&t)).then(|| ray.get_point(t))
         };
+        let top = room.top(*other, desk, b, pose);
         let aimed = project(top + offset.y).map(|p| p - offset);
         let cursor = project(top);
+        // From below eye level the upper shelf presents only its front edge.
+        let edge = (top > ray.origin.y).then(|| other.hit(desk, ray)).flatten();
         let point = if let Some(p) = aimed.filter(|&p| inside(p)) {
             p
         } else if let Some(p) = cursor.filter(|&p| inside(p)) {
             p
+        } else if let Some(distance) = edge {
+            ray.get_point(distance)
         } else if hand.y >= top
             && (local(hand).abs() - other.half().xz())
                 .max(Vec2::ZERO)
@@ -298,12 +324,14 @@ fn landing(
         .map(|(_, shape, g, _)| (*shape, g.compute_transform()))
         .chain(room.desk_parts.iter().copied())
         .filter(|(shape, t)| {
-            t.translation.y + shape.size[1] > top + 0.001 && t.translation.y < top + b.size[1]
+            t.translation.y + shape.size[1] > top + 0.001
+                && t.translation.y < top + b.size[1] + 0.25
         })
         .collect::<Vec<_>>();
     let place = |p: Vec2| {
         let mut candidate = pose;
         candidate.translation = desk.transform_point(Vec3::new(p.x, table.size[1], p.y));
+        candidate.translation.y = room.top(table, desk, b, candidate);
         if obstacles
             .iter()
             .any(|&(shape, t)| b.overlaps(candidate, shape, t))
@@ -377,18 +405,13 @@ fn drag(
             && body.mode == Mode::Carry
             && let Ok(mut t) = transforms.get_mut(grip.entity)
         {
-            let bottom = if let Some(base) = grip.support
-                && let Ok((_, table, g, _)) = bodies.get(base)
+            if let Some(base) = grip.support
+                && let Ok((_, _, g, _)) = bodies.get(base)
             {
                 *t = GlobalTransform::from(*t).reparented_to(g);
                 commands.entity(grip.entity).insert(ChildOf(base));
-                table.size[1]
-            } else {
-                walk.room.floor(t.translation.xz())
-            };
-            commands
-                .entity(grip.entity)
-                .insert(Falling { bottom, speed: 0. });
+            }
+            commands.entity(grip.entity).insert(Motion(Vec3::ZERO));
         }
         return;
     }
@@ -407,7 +430,7 @@ fn drag(
         if let Some(held) = &hands.held
             && !held.ball
         {
-            commands.entity(held.entity).remove::<Falling>();
+            commands.entity(held.entity).remove::<Motion>();
         }
     }
     let Some(grip) = hands.held.as_mut() else {
@@ -448,6 +471,11 @@ fn drag(
             grip.support = support;
             let hand_height = ray.get_point(1.05).y - offset.y;
             place.translation.y = (place.translation.y + 0.045).max(hand_height);
+            if let Some(mut item) = walk.room.targets.iter().find(|p| p.id == id).copied() {
+                item.pose = global.compute_transform();
+                physics.sweep(&mut bt.translation, &mut item, place, dt, &walk.room);
+                place.translation.y = item.pose.translation.y;
+            }
             transform.set_if_neq(place);
         } else if old_parent.is_some() {
             *transform = global.compute_transform();
@@ -571,7 +599,7 @@ mod tests {
 
     fn wait_for_rest(app: &mut App, item: Entity) {
         for _ in 0..120 {
-            if app.world().get::<Falling>(item).is_none() {
+            if app.world().get::<Motion>(item).is_none() {
                 return;
             }
             app.update();
@@ -1040,14 +1068,14 @@ mod tests {
             .release(MouseButton::Left);
         app.update();
         let w = app.world_mut();
-        assert!(w.get::<Falling>(id).is_some());
+        assert!(w.get::<Motion>(id).is_some());
         let falling = pose(w, "laptop").translation;
         view(w, falling + Vec3::Y * 0.1);
         w.resource_mut::<ButtonInput<MouseButton>>()
             .press(MouseButton::Left);
         w.run_system_once(drag).unwrap();
         assert_eq!(w.resource::<Hands>().held.as_ref().unwrap().entity, id);
-        assert!(w.get::<Falling>(id).is_none());
+        assert!(w.get::<Motion>(id).is_none());
         assert!(w.get::<ChildOf>(id).is_none());
     }
 }
