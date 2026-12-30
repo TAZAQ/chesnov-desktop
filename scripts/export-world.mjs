@@ -204,7 +204,8 @@ export function exportWorld(source, out, only) {
     scan('succulent','props/succulent',9,round(9,.17,.268,1.3),'workbench');
     scan('planter','props/succulent',14,round(14,.17,.268,.7),'table');
     scan('flowers','props/succulent',19,round(19,.17,.268,2.1),'cabinet');
-    scan('books','props/books',93,small([.679,.292,.201],8.4),'cabinet',[.2564,0,.01945]);
+    scan('books','props/books',93,small([.679,.292,.201],8.4),undefined,[.2564,0,.01945]);
+    Object.assign(layout.at(-1), {at:[-4.30,2.0715,2.82], yaw:90});
     scan('vase-a','props/vase',116,round(116,.113,.415,.94),'cabinet');
     scan('vase-b','props/vase',118,round(118,.113,.415,.48),'cabinet');
     scan('vase-c','props/vase',120,round(120,.113,.415,.19),'table');
@@ -232,7 +233,7 @@ export function exportWorld(source, out, only) {
     part('rack','house/woodpile',[181,182,183]);
     part('roof','house/roof',[172,173]);
     part('rug','furniture/rug',[143,144],[2.82,0,1.25]);
-    // The board stays in the shell. Its contents come from the local library.
+    // Keep the board in the shell and only the movable set of encyclopedias.
     consume([114,122,124]);
     part('shell','house/shell',[...roots]);
     const forest = read('forest');

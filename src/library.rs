@@ -20,14 +20,17 @@ use std::{
 #[derive(Component)]
 pub(crate) struct Shelf;
 
-// Bottom pivot of the walnut board in house/shell.glb.
-pub(crate) const SHELF: Transform = Transform::from_xyz(-4.32, 2.0085, 2.82);
-pub(crate) const BOARD: Body = Body::fixed([0.36, 0.063, 1.45]);
 const CAPACITY: usize = 25;
 const PITCH: f32 = 0.055;
 const THICK: f32 = 0.046;
 const HEIGHT: f32 = 0.239;
 const WIDTH: f32 = 0.168;
+const HALF_ROW: f32 = (CAPACITY - 1) as f32 * PITCH * 0.5;
+
+// Local to the movable sideboard. Leave space on the right for the vases.
+fn row(cabinet: &Body) -> Vec3 {
+    Vec3::new(0.11 + HALF_ROW - cabinet.half().x, cabinet.size[1], 0.075)
+}
 
 #[derive(Component, Clone, Copy)]
 pub(crate) struct Book {
@@ -50,24 +53,21 @@ impl Book {
         }
     }
 
-    fn home(slot: usize, shelf: Entity) -> impl Bundle {
+    fn home(slot: usize, shelf: Entity, cabinet: &Body) -> impl Bundle {
         let book = Self {
             slot,
             shelved: true,
             back: false,
         };
-        let z = ((CAPACITY - 1) as f32 * 0.5 - slot as f32) * PITCH;
-        // Put the spine flush with the front edge so it's reachable from below.
-        let local = Transform::from_xyz((BOARD.size[0] - WIDTH) * 0.5, BOARD.size[1], z)
-            .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        let local =
+            Transform::from_translation(row(cabinet) + Vec3::X * (slot as f32 * PITCH - HALF_ROW));
         (book, book.body(), local, ChildOf(shelf))
     }
 
     pub(crate) fn take(mut self, commands: &mut Commands, id: Entity, ray: Ray3d, yaw: f32) {
         self.shelved = false;
         // Pull the book clear of its neighbours before laying it flat.
-        let p = ray.get_point(0.65);
-        let pose = Transform::from_xyz(p.x.max(SHELF.translation.x + 0.39), p.y.min(2.06), p.z)
+        let pose = Transform::from_translation(ray.get_point(0.65))
             .with_rotation(Quat::from_rotation_y(yaw));
         commands
             .entity(id)
@@ -104,7 +104,7 @@ fn choose() -> Choice {
                 | co::FOS::NOCHANGEDIR
                 | co::FOS::DONTADDTORECENT,
         )?;
-        picker.SetTitle("Добавить книгу на полку")?;
+        picker.SetTitle("Добавить книгу в библиотеку")?;
         let pattern = format!("*.{}", FORMATS.join(";*."));
         picker.SetFileTypes(&[
             ("Книги", pattern.as_str()),
@@ -189,7 +189,7 @@ impl Library {
         }
         let slot = self.vacant();
         if slot >= CAPACITY {
-            return Err("На полке нет свободных мест");
+            return Err("На тумбе нет свободных мест");
         }
         self.store(slot, Some(path))?;
         Ok(slot)
@@ -248,35 +248,73 @@ pub(super) fn install(app: &mut App) {
         );
 }
 
+// Decode one file at a time, including on startup with a full cabinet.
+struct PrintJob {
+    slot: usize,
+    path: PathBuf,
+    task: JoinHandle<Option<Image>>,
+}
+
 // Reloading a mod may remove a support and its children. Rebuild only missing slots.
 fn populate(
     mut commands: Commands,
-    shelf: Single<Entity, With<Shelf>>,
-    library: Res<Library>,
+    shelf: Single<(Entity, &Body), With<Shelf>>,
+    mut library: ResMut<Library>,
     books: Query<&Book>,
     mut art: binding::Art,
+    mut printing: Local<Option<PrintJob>>,
+    time: Res<Time<Real>>,
 ) {
-    art.finish(|id| books.contains(id));
+    if printing.as_ref().is_some_and(|job| !job.task.is_finished()) {
+        return;
+    }
+    let mut ready = printing.take();
     if books.iter().len() == library.files.iter().flatten().count() {
         return;
     }
-    for (slot, path) in library.files.iter().enumerate() {
-        let Some(path) = path else {
+    for slot in 0..library.files.len() {
+        let Some(path) = library.file(slot) else {
             continue;
         };
         if books.iter().any(|b| b.slot == slot) {
             continue;
         }
         let (title, format) = details(path).unwrap();
+        let fallback = || binding::jacket(slot, title, format, (None, None));
+        let (image, failed) =
+            if let Some(job) = ready.take_if(|job| job.slot == slot && job.path == path) {
+                match job.task.join().ok().flatten() {
+                    Some(image) => (image, false),
+                    None => (fallback(), format == "pdf"),
+                }
+            } else if path.is_absolute() && matches!(format, "pdf" | "epub" | "fb2" | "txt") {
+                if printing.is_none() {
+                    let file = path.to_owned();
+                    *printing = Some(PrintJob {
+                        slot,
+                        path: file.clone(),
+                        task: std::thread::spawn(move || binding::from_file(slot, &file)),
+                    });
+                }
+                continue;
+            } else {
+                (fallback(), false)
+            };
         let id = commands
             .spawn((
                 Object(format!("library/{slot}")),
-                Book::home(slot, *shelf),
+                Book::home(slot, shelf.0, shelf.1),
                 Name::new(title.to_owned()),
                 Visibility::Inherited,
             ))
             .id();
-        art.bind(&mut commands, id, slot, path, title, format);
+        art.bind(&mut commands, id, image);
+        if failed {
+            library.notice = Some((
+                format!("Не удалось прочитать обложку PDF «{title}»"),
+                time.elapsed() + Duration::from_secs(4),
+            ));
+        }
     }
 }
 
@@ -402,12 +440,12 @@ fn visible_edge(mut a: Vec4, mut b: Vec4) -> Option<[Vec2; 2]> {
     Some([a, b].map(|p| Vec2::new(1. + p.x / p.w, 1. - p.y / p.w) * 0.5))
 }
 
-// Anchor the buttons below the visible part of the board, including when
-// the player is standing close enough that one end is outside the viewport.
+// Follow the row of spines even when the cabinet is moved or rotated.
 fn anchor(
     camera: &Camera,
     view: Transform,
     board: &GlobalTransform,
+    center: Vec3,
     scale: f32,
     away: bool,
 ) -> Option<Vec2> {
@@ -418,8 +456,7 @@ fn anchor(
     }
     let clip = camera.clip_from_view() * view.to_matrix().inverse();
     let end = |sign: f32| {
-        // From below, the back edge sits below the recessed strip light.
-        let local = Vec3::new(-BOARD.half().x, 0., BOARD.half().z * sign);
+        let local = center + Vec3::new((HALF_ROW + THICK * 0.5) * sign, 0., WIDTH * 0.5);
         clip * board.transform_point(local).extend(1.)
     };
     let [a, b] = visible_edge(end(-1.), end(1.))?.map(|p| p * size);
@@ -535,13 +572,14 @@ pub(crate) fn update(
         Res<ButtonInput<MouseButton>>,
     ),
     (walk, mut hands, mut lib): (Res<Walk>, ResMut<Hands>, ResMut<Library>),
-    shelf: Single<(Entity, &GlobalTransform), With<Shelf>>,
+    shelf: Single<(Entity, &Body, &GlobalTransform), With<Shelf>>,
     books: Query<(Entity, &Book)>,
     mut ui: Controls,
 ) {
     let now = time.elapsed();
-    let (board, pose) = *shelf;
-    let near = nearby(&walk, pose.translation());
+    let (board, cabinet, pose) = *shelf;
+    let center = row(cabinet);
+    let near = nearby(&walk, pose.transform_point(center));
     let selected = hands.book.and_then(|id| books.get(id).ok());
     let was_confirming = lib.confirming();
     if !was_confirming
@@ -559,6 +597,7 @@ pub(crate) fn update(
             &ui.camera,
             walk.camera(),
             pose,
+            center,
             ui.scale.0,
             away || confirming,
         )
@@ -615,7 +654,7 @@ pub(crate) fn update(
     if window.focused && near && add && !hands.busy() && lib.picker.is_none() {
         if lib.vacant() == CAPACITY {
             lib.notice = Some((
-                "На полке нет свободных мест".into(),
+                "На тумбе нет свободных мест".into(),
                 now + Duration::from_secs(3),
             ));
         } else {
@@ -632,7 +671,7 @@ pub(crate) fn update(
         let result = match choice {
             Ok(Some(path)) => Some(match lib.add(path) {
                 Ok(slot) => format!(
-                    "На полке   ·   {}",
+                    "В библиотеке   ·   {}",
                     details(lib.file(slot).unwrap()).unwrap().0
                 ),
                 Err(message) => message.into(),
@@ -667,9 +706,9 @@ pub(crate) fn update(
             commands
                 .entity(id)
                 .remove::<Motion>()
-                .insert(Book::home(book.slot, board));
+                .insert(Book::home(book.slot, board, cabinet));
             hands.put_back(id);
-            lib.notice = Some(("Возвращено на полку".into(), now + Duration::from_secs(2)));
+            lib.notice = Some(("Возвращено на тумбу".into(), now + Duration::from_secs(2)));
         }
     }
     lib.hint = if lib.picker.is_some() {
@@ -689,7 +728,7 @@ pub(crate) fn update(
         let back = if book.shelved {
             ""
         } else {
-            "    ·    H   Вернуть на полку"
+            "    ·    H   Вернуть на тумбу"
         };
         format!(
             "{title}    /    {}    ·    {action}{back}    ·    Del   Убрать",

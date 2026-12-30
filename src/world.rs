@@ -11,6 +11,12 @@ use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock, time::Duration};
 
 const ASSETS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/models.rs"));
 const DEFAULT: &str = include_str!("../assets/world/layout.json");
+// High walnut shelf built into house/shell.glb.
+const WALL_SHELF: Transform = Transform::from_xyz(-4.32, 2.0085, 2.82);
+const WALL_BOARD: Body = Body {
+    surface: true,
+    ..Body::fixed([0.36, 0.063, 1.45])
+};
 static BAKED: LazyLock<Layout> = LazyLock::new(|| Layout::parse(DEFAULT).expect("embedded layout"));
 
 #[derive(Clone, Copy, PartialEq, Debug, Deserialize)]
@@ -371,9 +377,7 @@ impl Room {
             }
         }
         match part.model.as_str() {
-            "house/shell" => self
-                .ball_parts
-                .push((crate::library::BOARD, pose * crate::library::SHELF)),
+            "house/shell" => self.ball_parts.push((WALL_BOARD, pose * WALL_SHELF)),
             "furniture/office-chair" | "furniture/armchair" => {
                 if let Some(body) = part.body {
                     self.seats.push(crate::seating::Seat::chair(
@@ -671,14 +675,12 @@ fn add(commands: &mut Commands, server: &AssetServer, p: &Part) -> Entity {
     if p.id == "sandals" {
         entity.insert(scene::Sandals(p.pose()));
     }
+    if p.id == "cabinet" {
+        entity.insert(crate::library::Shelf);
+    }
     let id = entity.id();
     if p.id == "shell" {
-        commands.spawn((
-            ChildOf(id),
-            crate::library::Shelf,
-            crate::library::BOARD,
-            crate::library::SHELF,
-        ));
+        commands.spawn((ChildOf(id), WALL_BOARD, WALL_SHELF));
     }
     for (body, local) in p.boards() {
         commands.spawn((ChildOf(id), body, local));

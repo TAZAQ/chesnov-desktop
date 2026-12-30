@@ -92,17 +92,28 @@ fn white_covers_with_dark_art_keep_a_white_spine() {
 }
 
 #[test]
-fn every_spine_fits_the_board() {
+fn unreadable_pdfs_get_a_white_fallback_in_any_slot() {
+    for slot in [0, CAPACITY - 1] {
+        let atlas = binding::jacket(slot, "Missing", "pdf", (None, None));
+        let cloth = 960 * 4;
+        assert_eq!(&atlas.data.unwrap()[cloth..cloth + 3], &[252; 3]);
+    }
+}
+
+#[test]
+fn every_spine_fits_the_cabinet_and_leaves_room_for_the_vases() {
+    let cabinet = Body::fixed([2.56, 0.715, 0.64]);
     let mut world = World::new();
     let shelf = world.spawn_empty().id();
     let mut previous = None;
     for i in 0..CAPACITY {
-        let entity = world.spawn(Book::home(i, shelf));
+        let entity = world.spawn(Book::home(i, shelf, &cabinet));
         let pose = *entity.get::<Transform>().unwrap();
         let body = *entity.get::<Body>().unwrap();
-        assert_eq!(pose.translation.y, BOARD.size[1]);
-        assert!(pose.translation.z.abs() + body.half().x <= BOARD.half().z);
-        assert!(pose.translation.x.abs() + body.half().z <= BOARD.half().x);
+        assert_eq!(pose.translation.y, cabinet.size[1]);
+        assert!(pose.translation.z.abs() + body.half().z <= cabinet.half().z);
+        assert!(pose.translation.x.abs() + body.half().x <= cabinet.half().x);
+        assert!(pose.translation.x + body.half().x < 0.26 - 0.0904 / 2.);
         if let Some(last) = previous {
             assert!(!body.overlaps(pose, body, last));
         }
@@ -215,8 +226,23 @@ fn shot(app: &mut App, handle: &Handle<Image>, name: &str) {
         .unwrap();
 }
 
+fn wait_for_slot(app: &mut App, slot: usize) {
+    let start = std::time::Instant::now();
+    loop {
+        app.update();
+        let w = app.world_mut();
+        if w.query::<&Book>().iter(w).any(|b| b.slot == slot) {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "book {slot} did not appear"
+        );
+    }
+}
+
 #[test]
-#[ignore = "render the shelf, carry a real body to a desk and return it at 5120 x 2160"]
+#[ignore = "render the cabinet, carry a real body to a desk and return it at 5120 x 2160"]
 fn borrow_and_return() {
     let (mut app, handle) = crate::preview::loaded_offscreen();
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
@@ -230,8 +256,8 @@ fn borrow_and_return() {
             ..default()
         })
         .id();
-    let from = Vec2::new(-3.08, 2.50);
-    let point = Vec3::new(-4.14, 2.19, 3.37);
+    let from = Vec2::new(0.82, 3.58);
+    let point = Vec3::new(1.06, 0.84, 4.996);
     aim(&mut app, from, point);
     shot(&mut app, &handle, "empty");
     let w = app.world_mut();
@@ -242,22 +268,55 @@ fn borrow_and_return() {
             .unwrap(),
         Visibility::Inherited
     );
-    w.resource_mut::<Library>().files = [
-        "Путь к озеру.epub",
-        "Высокие сосны.pdf",
-        "Остров сокровищ.fb2",
-        "Лес и горы.epub",
-        "Белые ночи.pdf",
-    ]
-    .map(|p| Some(PathBuf::from(p)))
-    .to_vec();
-    w.resource_mut::<Library>().files[2] = Some(specimen());
+    w.resource_mut::<Library>().files = vec![
+        Some("Путь к озеру.epub".into()),
+        Some("Высокие сосны.pdf".into()),
+        None,
+        Some("Лес и горы.epub".into()),
+        Some("Белые ночи.pdf".into()),
+    ];
+    // Deliver a real file after the initial scene has been rendered.
+    let index = std::env::temp_dir().join(format!("chesnov-import-{}.json", std::process::id()));
+    w.resource_mut::<Library>().manifest = Some(index.clone());
+    w.resource_mut::<Library>().picker = Some(std::thread::spawn(|| Ok(Some(specimen()))));
     w.get_mut::<Window>(win)
         .unwrap()
         .set_cursor_position(Some(Vec2::new(2560., 1080.)));
-    for _ in 0..15 {
-        app.update();
-    }
+    wait_for_slot(&mut app, 2);
+    assert_eq!(
+        Library::load(index.clone()).file(2),
+        Some(specimen().as_path())
+    );
+    fs::remove_file(index).unwrap();
+    // Check the first frame of the book, before any subsequent asset updates.
+    let w = app.world_mut();
+    let children = w
+        .query::<(&Book, &Children)>()
+        .iter(w)
+        .find(|(b, _)| b.slot == 2)
+        .unwrap()
+        .1;
+    let parts = w.get::<Children>(children[0]).unwrap();
+    let material = |i: usize| {
+        let handle = w.get::<MeshMaterial3d<StandardMaterial>>(parts[i]).unwrap();
+        w.resource::<Assets<StandardMaterial>>()
+            .get(&handle.0)
+            .unwrap()
+    };
+    assert_eq!(material(0).base_color, Color::srgb_u8(246, 246, 246));
+    let image = w
+        .resource::<Assets<Image>>()
+        .get(material(1).base_color_texture.as_ref().unwrap())
+        .unwrap();
+    let pixel = |x: usize| {
+        let offset = (1024 * 42 + x) * 4;
+        let data = image.data.as_ref().unwrap();
+        [data[offset], data[offset + 1], data[offset + 2]]
+    };
+    let [r, g, b] = pixel(150);
+    assert!(g > r && b > r);
+    let [r, g, b] = pixel(550);
+    assert!(r > g && r > b);
     shot(&mut app, &handle, "shelf");
     let w = app.world_mut();
     let (id, _, home) = w
@@ -415,7 +474,7 @@ fn borrow_and_return() {
     assert_eq!(w.query::<&Book>().iter(w).count(), 4);
     assert!(Library::load(index.clone()).file(2).is_none());
     assert_eq!(w.resource_mut::<Library>().add(specimen()), Ok(2));
-    app.update();
+    wait_for_slot(&mut app, 2);
     let w = app.world_mut();
     let replacement = w
         .query::<(Entity, &Book, &GlobalTransform)>()
@@ -436,5 +495,47 @@ fn borrow_and_return() {
     assert!(!w.resource::<Hands>().busy());
     assert_eq!(w.query::<&Book>().iter(w).count(), 4);
     assert!(specimen().is_file());
+    // Both the return target and the row must move with the cabinet.
+    let (cabinet, mut transform) = w
+        .query_filtered::<(Entity, &mut Transform), With<Shelf>>()
+        .single_mut(w)
+        .unwrap();
+    transform.translation.z -= 0.45;
+    transform.rotate_y(0.18);
+    let moved = *transform;
+    let (other, _, local) = w
+        .query::<(Entity, &Book, &Transform)>()
+        .iter(w)
+        .find(|(_, b, _)| b.slot == 0)
+        .unwrap();
+    let local = *local;
+    app.update();
+    let w = app.world_mut();
+    assert_eq!(w.get::<ChildOf>(other).unwrap().parent(), cabinet);
+    let expected = moved.transform_point(local.translation);
+    assert!(
+        w.get::<GlobalTransform>(other)
+            .unwrap()
+            .translation()
+            .distance(expected)
+            < 0.001
+    );
+    aim(&mut app, from, expected + Vec3::Y * 0.1);
+    for _ in 0..4 {
+        app.update();
+    }
+    mouse(&mut app, win, ButtonState::Pressed);
+    assert!(app.world().resource::<Hands>().busy());
+    key(&mut app, KeyCode::KeyH);
+    mouse(&mut app, win, ButtonState::Released);
+    let w = app.world_mut();
+    assert!(w.get::<Book>(other).unwrap().shelved);
+    assert!(
+        w.get::<GlobalTransform>(other)
+            .unwrap()
+            .translation()
+            .distance(expected)
+            < 0.001
+    );
     fs::remove_file(index).unwrap();
 }

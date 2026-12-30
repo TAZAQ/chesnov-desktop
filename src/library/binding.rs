@@ -10,7 +10,7 @@ use bevy::{
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use swash::{
     FontRef,
     scale::{Render, ScaleContext, Source},
@@ -55,76 +55,33 @@ fn font() -> Option<FontRef<'static>> {
     FontRef::from_index(&BYTES, 0)
 }
 
-type PrintJob = std::thread::JoinHandle<Option<(Handle<Image>, Image)>>;
-
-// Keep just one decoder active, even when reopening a full shelf.
-#[derive(Default)]
-struct Jobs {
-    waiting: std::collections::VecDeque<(Entity, usize, PathBuf, Handle<Image>)>,
-    running: Option<PrintJob>,
+// Prepare the final atlas before adding any meshes to the scene. The first
+// frame of a PDF must already contain the decoded cover, even on a cold load.
+pub(super) fn from_file(slot: usize, path: &Path) -> Option<Image> {
+    let (title, format) = super::details(path)?;
+    let pages = pages::load(path)?;
+    (!matches!(pages, (None, None))).then(|| jacket(slot, title, format, pages))
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
-pub(super) struct Art<'w, 's> {
+pub(super) struct Art<'w> {
     meshes: ResMut<'w, Assets<Mesh>>,
     materials: ResMut<'w, Assets<StandardMaterial>>,
     images: ResMut<'w, Assets<Image>>,
-    jobs: Local<'s, Jobs>,
 }
 
-impl Art<'_, '_> {
-    pub fn finish(&mut self, present: impl Fn(Entity) -> bool) {
-        if self
-            .jobs
-            .running
-            .as_ref()
-            .is_some_and(|job| !job.is_finished())
-        {
-            return;
-        }
-        if let Some(job) = self.jobs.running.take()
-            && let Ok(Some((handle, cover))) = job.join()
-            && let Some(mut old) = self.images.get_mut(&handle)
-        {
-            *old = cover;
-        }
-        while let Some((book, slot, path, handle)) = self.jobs.waiting.pop_front() {
-            if !present(book) {
-                continue;
-            }
-            self.jobs.running = Some(std::thread::spawn(move || {
-                let pages = pages::load(&path)?;
-                if matches!(pages, (None, None)) {
-                    return None;
-                }
-                let (title, ext) = super::details(&path)?;
-                Some((handle, jacket(slot, title, ext, pages)))
-            }));
-            break;
-        }
-    }
-
-    pub fn bind(
-        &mut self,
-        commands: &mut Commands,
-        book: Entity,
-        slot: usize,
-        path: &Path,
-        title: &str,
-        format: &str,
-    ) {
-        let image = self.images.add(jacket(slot, title, format, (None, None)));
-        if path.is_absolute() {
-            self.jobs
-                .waiting
-                .push_back((book, slot, path.into(), image.clone()));
-        }
+impl Art<'_> {
+    pub fn bind(&mut self, commands: &mut Commands, book: Entity, image: Image) {
         let ink = self.materials.add(StandardMaterial {
-            base_color_texture: Some(image),
+            base_color_texture: Some(self.images.add(image)),
             perceptual_roughness: 0.62,
             ..default()
         });
-        let paper = self.materials.add(Color::srgb(0.94, 0.86, 0.69));
+        let paper = self.materials.add(StandardMaterial {
+            base_color: Color::srgb_u8(246, 246, 246),
+            perceptual_roughness: 0.9,
+            ..default()
+        });
         let pivot = commands
             .spawn((
                 Cover::default(),
@@ -203,7 +160,7 @@ const LINEN: [[u8; 3]; 8] = [
 
 pub(super) fn cloth(page: &Page) -> [u8; 3] {
     let Page::Picture(pic) = page else {
-        return [243, 236, 218];
+        return [250; 3];
     };
     // Small white margins should not tint a coloured cover. If most of the
     // sheet is white it is the cover colour, even with dark artwork on top.
@@ -241,7 +198,7 @@ pub(super) fn inks([r, g, b]: [u8; 3]) -> ([u8; 3], [u8; 3]) {
 }
 
 fn typeset(text: &str, last: bool) -> image::RgbImage {
-    let mut paper = [255, 247, 226, 255].repeat(N * N);
+    let mut paper = [250, 250, 250, 255].repeat(N * N);
     let mut lines = vec![String::new()];
     for word in text.split_whitespace() {
         let line = lines.last_mut().unwrap();
@@ -307,12 +264,17 @@ fn face(atlas: &mut [u8], page: Page, x0: usize, base: [u8; 3]) {
     }
 }
 
-fn jacket(slot: usize, title: &str, ext: &str, (front, back): Pages) -> Image {
+pub(super) fn jacket(slot: usize, title: &str, ext: &str, (front, back): Pages) -> Image {
     let font = font();
-    let base = front
-        .as_ref()
-        .map(cloth)
-        .unwrap_or(LINEN[slot % LINEN.len()]);
+    let plain_pdf = ext == "pdf" && front.is_none();
+    let base = if plain_pdf {
+        [252; 3]
+    } else {
+        front
+            .as_ref()
+            .map(cloth)
+            .unwrap_or(LINEN[slot % LINEN.len()])
+    };
     let (lettering, trim) = inks(base);
     let mut px = vec![255u8; N * N * 4];
     for y in 0..N as i32 {
@@ -324,7 +286,7 @@ fn jacket(slot: usize, title: &str, ext: &str, (front, back): Pages) -> Image {
                 .abs()
                 .min((d - 53).abs() + 14)
                 .min((d + 109).abs() + 30);
-            let field = (160..465).contains(&x) && y < 397;
+            let field = !plain_pdf && (160..465).contains(&x) && y < 397;
             let band =
                 x < 112 && (matches!(y,20..=24|31..=32|87..=90|422..=425|479..=480|487..=491));
             let ink = if band || matches!(edge, 17..=20 | 27) || (field && y == 396) {

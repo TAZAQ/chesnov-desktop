@@ -74,55 +74,66 @@ fn pdf(path: &Path) -> Option<Pages> {
         core::HSTRING,
     };
     let _com = winsafe::CoInitializeEx(winsafe::co::COINIT::MULTITHREADED).ok()?;
-    // Prefer random access for large PDFs. Some Windows environments deny
-    // StorageFile even when the process can read the selected file itself.
-    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))
-        .and_then(|op| op.join());
-    let doc = if let Ok(file) = file {
-        PdfDocument::LoadFromFileAsync(&file).ok()?.join().ok()?
-    } else {
-        let data = bytes(File::open(path).ok()?)?;
+    // A StorageFile may open successfully even when the subsequent PDF
+    // load/render is denied. Retry the whole operation for bounded files.
+    let render = |doc: PdfDocument| -> Option<Pages> {
+        let last = doc.PageCount().ok()?.checked_sub(1)?;
+        let render = |i| -> Option<Page> {
+            let page = doc.GetPage(i).ok()?;
+            let size = page.Size().ok()?;
+            let scale = 1024. / size.Width.max(size.Height);
+            let options = PdfPageRenderOptions::new().ok()?;
+            options
+                .SetDestinationWidth((size.Width * scale).round().clamp(1., 1024.) as u32)
+                .ok()?;
+            options
+                .SetDestinationHeight((size.Height * scale).round().clamp(1., 1024.) as u32)
+                .ok()?;
+            options.SetIsIgnoringHighContrast(true).ok()?;
+            let stream = InMemoryRandomAccessStream::new().ok()?;
+            page.RenderWithOptionsToStreamAsync(&stream, &options)
+                .ok()?
+                .join()
+                .ok()?;
+            page.Close().ok()?;
+            let n = stream.Size().ok()?;
+            if n > LIMIT {
+                return None;
+            }
+            let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
+            let count = reader.LoadAsync(n as u32).ok()?.join().ok()?;
+            let mut data = vec![0; count as usize];
+            reader.ReadBytes(&mut data).ok()?;
+            picture(data)
+        };
+        Some((Some(render(0)?), render(last)))
+    };
+    let from_file = || {
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))
+            .ok()?
+            .join()
+            .ok()?;
+        render(PdfDocument::LoadFromFileAsync(&file).ok()?.join().ok()?)
+    };
+    from_file().or_else(|| {
+        let file = File::open(path).ok()?;
+        if file.metadata().ok()?.len() > LIMIT {
+            return None;
+        }
+        let data = bytes(file)?;
         let source = InMemoryRandomAccessStream::new().ok()?;
         let writer = DataWriter::CreateDataWriter(&source).ok()?;
         writer.WriteBytes(&data).ok()?;
         writer.StoreAsync().ok()?.join().ok()?;
         writer.DetachStream().ok()?;
         source.Seek(0).ok()?;
-        PdfDocument::LoadFromStreamAsync(&source)
-            .ok()?
-            .join()
-            .ok()?
-    };
-    let last = doc.PageCount().ok()?.checked_sub(1)?;
-    let render = |i| -> Option<Page> {
-        let page = doc.GetPage(i).ok()?;
-        let size = page.Size().ok()?;
-        let scale = 1024. / size.Width.max(size.Height);
-        let options = PdfPageRenderOptions::new().ok()?;
-        options
-            .SetDestinationWidth((size.Width * scale).round().clamp(1., 1024.) as u32)
-            .ok()?;
-        options
-            .SetDestinationHeight((size.Height * scale).round().clamp(1., 1024.) as u32)
-            .ok()?;
-        options.SetIsIgnoringHighContrast(true).ok()?;
-        let stream = InMemoryRandomAccessStream::new().ok()?;
-        page.RenderWithOptionsToStreamAsync(&stream, &options)
-            .ok()?
-            .join()
-            .ok()?;
-        page.Close().ok()?;
-        let n = stream.Size().ok()?;
-        if n > LIMIT {
-            return None;
-        }
-        let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
-        let count = reader.LoadAsync(n as u32).ok()?.join().ok()?;
-        let mut data = vec![0; count as usize];
-        reader.ReadBytes(&mut data).ok()?;
-        picture(data)
-    };
-    Some((render(0), render(last)))
+        render(
+            PdfDocument::LoadFromStreamAsync(&source)
+                .ok()?
+                .join()
+                .ok()?,
+        )
+    })
 }
 
 fn decode(data: &[u8]) -> String {

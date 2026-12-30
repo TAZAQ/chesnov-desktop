@@ -22,7 +22,7 @@
   {"id":"succulent","model":"props/succulent","parent":"workbench","at":[-0.91,0.806,-0.29],"yaw":8,"body":{"mode":"carry","size":[0.2074,0.32696,0.2074],"kg":1.3,"round":true},"scale":1.22},
   {"id":"planter","model":"props/succulent","parent":"table","at":[0.09,0.464,-0.51],"yaw":90,"body":{"mode":"carry","size":[0.1615,0.2546,0.1615],"kg":0.7,"round":true},"scale":0.95},
   {"id":"flowers","model":"props/succulent","parent":"cabinet","at":[1.02,0.715,0.005],"yaw":-175,"body":{"mode":"carry","size":[0.272,0.4288,0.272],"kg":2.1,"round":true},"scale":1.6},
-  {"id":"books","model":"props/books","parent":"cabinet","at":[-0.634628,0.715,0.0289235],"yaw":0,"body":{"mode":"carry","size":[0.679,0.292,0.201],"kg":8.4},"scale":1.23},
+  {"id":"books","model":"props/books","at":[-4.3,2.0715,2.82],"yaw":90,"body":{"mode":"carry","size":[0.679,0.292,0.201],"kg":8.4},"scale":1.23},
   {"id":"vase-a","model":"props/vase","parent":"cabinet","at":[0.51,0.715,0.015],"yaw":-180,"body":{"mode":"carry","size":[0.13673,0.50215,0.13673],"kg":0.94,"round":true},"scale":1.21},
   {"id":"vase-b","model":"props/vase","parent":"cabinet","at":[0.26,0.715,0.105],"yaw":-165,"body":{"mode":"carry","size":[0.0904,0.332,0.0904],"kg":0.48,"round":true},"scale":0.8},
   {"id":"vase-c","model":"props/vase","parent":"table","at":[-0.11,0.466,-0.475],"yaw":77,"body":{"mode":"carry","size":[0.05989,0.21995,0.05989],"kg":0.19,"round":true},"scale":0.53},
