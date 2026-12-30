@@ -212,6 +212,12 @@ fn check_outing() {
         ("sunlit", 4.74, -10.47, 0., -3.2, 0.17),
         ("evening-walk", 0.45, -12.05, 0., -2., 0.096),
         ("pines", -1.56, -18.68, 0., -22., 0.24),
+        ("porch-foot", 2.5, 8.52, 2.5, 7.4, -1.12),
+        ("deck-foot", -6.43, -2.735, -5.4, -2.735, -1.09),
+        ("logs", -2.64, -19.67, -4., -21.7, -0.43),
+        ("gap-east", 6.16, 4.61, 6.00, -0.75, -0.21),
+        ("terrace-pair", 0.26, -1.56, 1.79, -2.536, -0.736),
+        ("empty-hall", 2.32, 3.49, 2.06, 4.52, -0.943),
     ]
     .into_iter()
     .enumerate()
@@ -222,6 +228,11 @@ fn check_outing() {
             yaw: dir.x.atan2(dir.y),
             pitch,
             hud: false,
+            sandals: match name {
+                "terrace-pair" | "empty-hall" => walk::Sandals::Terrace,
+                "vestibule" | "shoes" | "hall" => walk::Sandals::Hall,
+                _ => walk::Sandals::Worn,
+            },
             light: if matches!(name, "evening-walk" | "entry-night") {
                 walk::Light::Dusk
             } else {
@@ -239,13 +250,17 @@ fn check_outing() {
         assert_eq!(image.dimensions(), (SIZE.x, SIZE.y));
         image.save(format!("target/preview/{name}.png")).unwrap();
         let w = app.world_mut();
-        let visible = w
-            .query_filtered::<&Visibility, With<scene::Sandals>>()
+        let (visible, transform) = w
+            .query_filtered::<(&Visibility, &Transform), With<scene::Sandals>>()
             .single(w)
             .unwrap();
         assert_eq!(
             *visible != Visibility::Hidden,
-            w.resource::<Walk>().indoors()
+            w.resource::<Walk>().sandals != walk::Sandals::Worn
+        );
+        assert_eq!(
+            *transform != Transform::IDENTITY,
+            w.resource::<Walk>().sandals == walk::Sandals::Terrace
         );
         if i == 0 {
             use bevy::camera::visibility::RenderLayers;
@@ -1262,10 +1277,10 @@ fn render_walkthrough() {
     }
 }
 
-// The clip and moving benchmark share a route. Ranges are separate takes,
+// The clip and benchmark share the same timings. Ranges are separate takes,
 // joined by cuts. Within each take use Walk::walk, including contacts.
 const CUTS: [usize; 7] = [0, 240, 378, 558, 816, 996, 1176];
-fn excursion() -> Vec<Walk> {
+fn excursion(tour: bool) -> Vec<Walk> {
     let mut cameras = Vec::with_capacity(1320);
     let mut visitor = Walk {
         hud: false,
@@ -1285,6 +1300,57 @@ fn excursion() -> Vec<Walk> {
                     v(2.42, 3.54 + 4.42 * a),
                     3.00 + 0.141 * ease(0.26, 1.66) - 0.994 * ease(2.94, 4.29),
                     -0.986 + 0.791 * ease(0.40, 2.13) - 0.151 * ease(2.69, 3.84),
+                )
+            }
+            // The benchmark below keeps its original route for comparisons.
+            // Film the same build at the two landings, aisle and blocked trail.
+            240..378 if tour => {
+                let a = ease(3.9, 6.6);
+                (
+                    v(2.07 + 0.54 * a, 8.53 + 0.57 * a),
+                    -0.07 + 0.12 * a,
+                    -1.005 + 0.997 * a,
+                )
+            }
+            378..558 if tour => {
+                let a = (t - 6.3) / 3.;
+                (
+                    v(6.16 - 0.20 * a * a, 4.84 - 5.26 * a),
+                    0.157 - 0.13 * ease(6.7, 9.3),
+                    -0.249 + 0.15 * a,
+                )
+            }
+            558..816 if tour => {
+                let a = ease(9.05, 13.07);
+                (
+                    v(-0.74 - 2.53 * a, -18.68 - 1.56 * a),
+                    1.06 - 0.58 * ease(10.03, 13.48),
+                    -0.468 + 0.325 * ease(11.02, 13.42),
+                )
+            }
+            816..996 if tour => {
+                let a = ease(13.71, 16.62);
+                (
+                    v(-6.47 + 3.03 * a, -2.735),
+                    -1.565 - 0.111 * a,
+                    -0.94 + 0.883 * ease(13.8, 16.04),
+                )
+            }
+            996..1176 if tour => {
+                let a = ease(16.43, 18.42);
+                let turn = ease(17.25, 19.37);
+                (
+                    v(0.26, -4.54 + 2.99 * a),
+                    -3.08 + 2.085 * turn,
+                    -0.17 - 0.582 * turn,
+                )
+            }
+            1176.. if tour => {
+                let a = ease(19.98, 22.17);
+                (
+                    v(2.4, 3.54 + 2.45 * a),
+                    3.287 - 0.149 * a,
+                    -0.975 + 0.702 * ease(20.24, 21.82),
                 )
             }
             240..378 => {
@@ -1366,14 +1432,28 @@ fn excursion() -> Vec<Walk> {
 }
 
 #[test]
+fn film_keeps_the_same_pair_across_cuts() {
+    let shots = excursion(true);
+    assert_eq!(shots[0].sandals, walk::Sandals::Hall);
+    for frame in [210, 423, 812, 955, 1020] {
+        assert_eq!(shots[frame].sandals, walk::Sandals::Worn);
+    }
+    for frame in [1140, 1200, 1319] {
+        assert_eq!(shots[frame].sandals, walk::Sandals::Terrace);
+    }
+    assert!(shots[1319].position.y > walk::BACK);
+    assert!(shots[550].footfall.grass > 225);
+}
+
+#[test]
 fn film_visits_both_surfaces() {
-    let shots = excursion();
+    let shots = excursion(false);
     assert!(shots[0].indoors());
     assert!(!shots[185].indoors());
-    for grass in [0, 1] {
+    for grass in [false, true] {
         let n = shots
             .windows(2)
-            .filter(|s| s[1].footfall != s[0].footfall && s[1].footfall & 1 == grass)
+            .filter(|s| s[1].footfall != s[0].footfall && (s[1].footfall.grass >= 128) == grass)
             .count();
         assert!(n > 1, "surface {grass} contacts {n}");
     }
@@ -1405,7 +1485,7 @@ fn measure_hike() {
         assert!(Instant::now() < deadline);
         app.update();
     }
-    let shots = excursion();
+    let shots = excursion(false);
     let mut csv = String::from("section,frame,x,z,milliseconds\n");
     let mut full = vec![];
     for (name, start, end) in [
@@ -1466,7 +1546,7 @@ fn record_garden(app: &mut App, handle: &Handle<Image>) {
         io::Write,
         process::{Command, Stdio},
     };
-    let cameras = excursion();
+    let cameras = excursion(true);
     ambience::tests::record("target/walk-film.pcm", &cameras, false);
     // Stream the full-resolution frames to FFmpeg to avoid a 30 GB temporary file.
     let mut encoder = Command::new("ffmpeg")

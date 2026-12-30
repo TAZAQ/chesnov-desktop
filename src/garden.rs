@@ -48,7 +48,7 @@ fn west_stair(p: Vec2) -> bool {
     (-5.49..=-4.1).contains(&p.x) && (p.y - WEST).abs() < 0.65
 }
 fn porch(p: Vec2) -> bool {
-    (p.x - DOOR).abs() < 1.47 && (BACK..7.59).contains(&p.y)
+    (p.x - DOOR).abs() < 1.15 && (BACK..7.59).contains(&p.y)
 }
 
 // Feet move along the walking line over stair nosings instead of teleporting
@@ -70,24 +70,32 @@ pub fn level(p: Vec2) -> f32 {
     soil(p)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Footing {
-    Silent,
-    Stone,
-    Grass,
-}
-pub fn footing(p: Vec2) -> Footing {
-    if (p.x.abs() <= HALF_WIDTH && (DECK..=BACK).contains(&p.y))
-        || west_stair(p)
-        || porch(p)
-        || shelter(p)
+// A 5 x 3 footprint spans heel to toe. The centre of each foot is
+// offset from the line of travel. At an edge both layers sound in
+// the same contact. Wood, the room and the gazebo stay silent.
+pub fn grass_share(p: Vec2, forward: Vec2, left: bool) -> Option<u8> {
+    let side = forward.perp();
+    let foot = p + side * if left { -0.085 } else { 0.085 };
+    if (foot.x.abs() <= HALF_WIDTH && (DECK..=BACK).contains(&foot.y))
+        || west_stair(foot)
+        || porch(foot)
+        || shelter(foot)
     {
-        Footing::Silent
-    } else if flags(p) & 1 != 0 {
-        Footing::Stone
-    } else {
-        Footing::Grass
+        return None;
     }
+    let mut grass = 0;
+    for along in [-0.12, -0.06, 0., 0.06, 0.12] {
+        for across in [-0.055, 0., 0.055] {
+            if flags(foot + forward * along + side * across) & 1 == 0 {
+                grass += 17; // 255 / 15
+            }
+        }
+    }
+    Some(grass)
+}
+
+pub fn at_door(p: Vec2) -> bool {
+    (p.x - DOOR).abs() < 0.344 && (BACK - RADIUS..=6.01).contains(&p.y)
 }
 
 pub fn outside_clear(p: Vec2) -> bool {
@@ -100,7 +108,7 @@ pub fn outside_clear(p: Vec2) -> bool {
     if west_stair(p) {
         return false;
     }
-    if dx < 0.344 && (BACK - RADIUS..=6.01).contains(&p.y) {
+    if at_door(p) {
         return true;
     }
     if dx < 0.68 && (5.99..7.59).contains(&p.y) {

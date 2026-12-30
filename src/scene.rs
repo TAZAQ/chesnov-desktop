@@ -1,5 +1,5 @@
 use crate::breeze;
-use crate::walk::{LAMP, Light, Walk};
+use crate::walk::{LAMP, Light, Sandals as SandalLocation, Walk};
 use bevy::{
     anti_alias::taa::TemporalAntiAliasing,
     asset::io::embedded::EmbeddedAssetRegistry,
@@ -525,13 +525,28 @@ fn forest_loaded(
 #[derive(Component)]
 pub struct Sandals;
 
-pub fn show_sandals(walk: Res<Walk>, mut pairs: Query<&mut Visibility, With<Sandals>>) {
-    for mut item in &mut pairs {
-        item.set_if_neq(if walk.indoors() {
-            Visibility::Inherited
-        } else {
+pub fn show_sandals(
+    walk: Res<Walk>,
+    mut pairs: Query<(&mut Visibility, &mut Transform), With<Sandals>>,
+) {
+    for (mut visible, mut pose) in &mut pairs {
+        visible.set_if_neq(if walk.sandals == SandalLocation::Worn {
             Visibility::Hidden
+        } else {
+            Visibility::Inherited
         });
+        if walk.sandals == SandalLocation::Terrace {
+            // The one model in studio.glb has its origin at the room origin.
+            // Rotate the soles about their centre and face the garden.
+            let pivot = Vec3::new(2.058, 0.0167, 4.528);
+            let rotation = Quat::from_rotation_y(std::f32::consts::PI - 0.11);
+            let centre = Vec3::new(1.79, 0.001, -2.536);
+            pose.set_if_neq(
+                Transform::from_translation(centre - rotation * pivot).with_rotation(rotation),
+            );
+        } else {
+            pose.set_if_neq(Transform::IDENTITY);
+        }
     }
 }
 
