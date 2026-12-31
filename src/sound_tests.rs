@@ -1,6 +1,33 @@
 use super::*;
 use crate::walk::WINDOWS;
 
+#[test]
+fn steam_is_local_and_tracks_the_listeners_head() {
+    let power = |pos, yaw, muted| {
+        let mut hot = Mixer::new(Arc::default(), 7);
+        let mut cold = Mixer::new(Arc::default(), 7);
+        let mut walk = Walk::default();
+        walk.position = pos;
+        walk.yaw = yaw;
+        walk.muted = muted;
+        cold.ears.update(&walk, true);
+        walk.steam = crate::sauna::DURATION;
+        hot.ears.update(&walk, true);
+        let mut power = Vec2::ZERO;
+        for _ in 0..5000 {
+            let delta = Vec2::from_array(hot.stereo()) - Vec2::from_array(cold.stereo());
+            power += delta * delta;
+        }
+        power
+    };
+    let here = Vec2::new(-7.3, -13.51);
+    let right = power(here, 0., false);
+    let left = power(here, std::f32::consts::PI, false);
+    assert!(right.y > 0.1 && right.y > right.x * 2. && left.x > left.y * 2.);
+    assert_eq!(power(Vec2::ZERO, 0., false), Vec2::ZERO);
+    assert_eq!(power(here, 0., true), Vec2::ZERO);
+}
+
 // Keep the regular test suite independent of a sound card. The optional
 // hardware check opens the real output with the source muted throughout.
 #[test]

@@ -37,7 +37,8 @@ struct Listener {
     y: AtomicU32,
     z: AtomicU32,
     yaw: AtomicU32,
-    closed: [AtomicU32; 2],
+    closed: [AtomicU32; 4],
+    steam: AtomicU32,
     night: AtomicBool,
     footfall: AtomicU32,
 }
@@ -60,6 +61,7 @@ impl Listener {
         };
         self.yaw.store(yaw.to_bits(), Relaxed);
         self.footfall.store(contact_word(walk.footfall), Relaxed);
+        self.steam.store(walk.steam.to_bits(), Relaxed);
         self.night.store(walk.light == Light::Dusk, Relaxed);
         self.audible.store(focused && !walk.muted, Relaxed);
     }
@@ -126,8 +128,8 @@ const PERCHES: [[Vec3; 4]; CALLS.len()] = [
         Vec3::new(-9.24, -1.3, -47.26),
     ],
     [
-        Vec3::new(7.06, 3.1, -4.77),
-        Vec3::new(-5.22, 3.5, -13.91),
+        Vec3::new(7.30, 3.1, -0.20),
+        Vec3::new(-6.29, 3.5, -16.78),
         Vec3::new(6.42, 2.7, -31.98),
         Vec3::new(8.56, -0.5, -41.24),
     ],
@@ -240,8 +242,53 @@ impl Steps {
         }
     }
 }
+// A band of noise decaying on the sample clock. Its independent seed
+// keeps a trip to the sauna from changing the next birdsong.
+#[derive(Default)]
+struct Hiss {
+    seed: u32,
+    fast: f32,
+    slow: f32,
+    gain: f32,
+    target: f32,
+    pan: f32,
+    remaining: f32,
+    envelope: f32,
+}
+
+impl Hiss {
+    fn locate(&mut self, ear: Vec3, yaw: f32, remaining: f32) {
+        if remaining > self.remaining {
+            self.envelope = 0.15 * (-1.6 * (crate::sauna::DURATION - remaining)).exp();
+        }
+        self.remaining = remaining;
+        if remaining <= 0. {
+            self.target = 0.;
+            return;
+        }
+        let delta = crate::sauna::STONES - ear;
+        self.pan = bird_field(delta, yaw).1;
+        self.target = self.envelope * ((4.7 - delta.length()) / 3.).clamp(0., 1.);
+        self.envelope *= (-1.6 * 120. / RATE as f32).exp();
+    }
+    fn mix(&mut self, frame: &mut [f32; 2]) {
+        if self.target == 0. && self.gain < 1e-5 {
+            return;
+        }
+        self.gain += (self.target - self.gain) * 0.004;
+        self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let noise = (self.seed >> 8) as f32 / 8_388_608. - 1.;
+        self.fast += 0.64 * (noise - self.fast);
+        self.slow += 0.17 * (noise - self.slow);
+        let s = (self.fast - self.slow) * self.gain;
+        frame[0] += s * (1. - self.pan);
+        frame[1] += s * (1. + self.pan);
+    }
+}
+
 struct Mixer {
     steps: Steps,
+    hiss: Hiss,
     ears: Arc<Listener>,
     seed: u32,
     phase: usize,
@@ -266,6 +313,7 @@ impl Mixer {
         Self {
             ears,
             steps: default(),
+            hiss: default(),
             seed,
             phase: 0,
             wait: 8 * RATE,
@@ -323,6 +371,7 @@ impl Mixer {
         if !playing && self.level < 0.00001 {
             self.steps.last = step;
             self.steps.remaining = 0;
+            self.hiss = default();
             self.level = 0.;
             return [0.; 2];
         }
@@ -342,6 +391,8 @@ impl Mixer {
             let ear = self.ears.position();
             self.room.closed = self.ears.closed.each_ref().map(read);
             self.room.locate(ear, read(&self.ears.yaw));
+            self.hiss
+                .locate(ear, read(&self.ears.yaw), read(&self.ears.steam));
         }
         let master = if !playing {
             0.
@@ -376,6 +427,7 @@ impl Mixer {
         };
         let mut frame = self.room.process(mix(self.world_pan), mix(self.pan));
         self.steps.mix(step, playing, &mut frame);
+        self.hiss.mix(&mut frame);
         let frame = frame.map(|s| s * self.level);
         self.phase += 1;
         if self.phase == LOOP + CROSS {

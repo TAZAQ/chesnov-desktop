@@ -359,7 +359,8 @@ mod tests {
         let mut room = Room::initial();
         for (edge, away) in [
             (Vec3::new(0., 0., -6.), Vec3::NEG_Z),
-            (Vec3::new(4.43, 0., -3.84), Vec3::X),
+            (Vec3::new(4.43, 0., -2.54), Vec3::X),
+            (Vec3::new(5.42, 0., -4.705), Vec3::NEG_Z),
             (Vec3::new(-4.43, 0., -4.65), Vec3::NEG_X),
         ] {
             for y in [0.6, 1.55] {
@@ -383,6 +384,12 @@ mod tests {
             ball.step(&mut t, 1. / 60., &mut room);
         }
         assert!(t.translation.x < -4.7);
+        let mut t = Transform::from_xyz(3.71, 0.6, -3.85);
+        ball.launch(Vec3::X);
+        for _ in 0..15 {
+            ball.step(&mut t, 1. / 60., &mut room);
+        }
+        assert!(t.translation.x > 4.9, "open bridge {t:?}");
     }
 
     #[test]

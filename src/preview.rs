@@ -592,7 +592,7 @@ fn measure_realism() {
             ("desk", -1.02, 2.26, 1.16, -0.37, Day),
             ("loft", 0.1, -0.84, -2.97, -0.14, Sunset),
             ("sleep", -2.93, 5.59, -2.85, -0.4, Day),
-            ("kitchen", -1.8, 1.55, 2.21, -0.19, Day),
+            ("kitchen", 7.12, -3.1, -1.24, -0.19, Day),
             ("porch", 0., -5.46, 0.4, -0.16, Day),
             ("house", -5.7, 11., -0.85, 0.10, Day),
             ("garden", -3.4, -8.97, -0.81, -0.1, Day),
@@ -605,6 +605,35 @@ fn measure_realism() {
             ("bay", 2.65, -52.7, 0.17, -0.15, Dawn),
             ("evening", 2.65, -52.7, 0.17, -0.15, Sunset),
             ("night", -1.95, -40.63, -0.56, -0.18, Dusk),
+        ],
+    );
+}
+
+#[test]
+#[ignore = "3440 x 1440 courtyard, bridge, sauna and reading nook"]
+fn measure_courtyard() {
+    use crate::walk::Light::*;
+    let (app, handle) = loaded_profile(None, EXPERIMENT_SIZE);
+    measure_sweeps(
+        app,
+        handle,
+        "target/courtyard",
+        &[
+            ("terrace", -2.72, -2.55, -0.95, -0.08, Day),
+            ("bridge", 2.42, -4.11, -1.60, -0.03, Sunset),
+            ("kitchen", 6.96, -2.42, -1.02, -0.19, Day),
+            ("table", 9.91, -3.25, 0.63, -0.19, Sunset),
+            ("court", 0.1, -10.26, -2.80, 0.07, Day),
+            ("banya", -1.51, -9.19, 1.04, 0.08, Sunset),
+            ("foyer", -5.69, -11.45, 1.17, -0.12, Day),
+            ("wash", -8.13, -11.35, 1.25, -0.18, Day),
+            ("steam", -7.24, -12.95, 0.59, -0.21, Day),
+            ("stove", -8.87, -13.49, -1.41, -0.18, Dusk),
+            ("nook", 3.37, 6.99, -1.85, -0.27, Day),
+            ("gallery", 1.97, 4.0, -1.62, -0.16, Day),
+            ("lights", -2.69, -11.50, 1.32, 0.09, Dusk),
+            ("trail", -1.63, -11.04, 0.12, -0.07, Dawn),
+            ("lake", 2.65, -52.7, 0.17, -0.16, Day),
         ],
     );
 }
@@ -1632,8 +1661,16 @@ pub(crate) fn loaded_offscreen() -> (App, Handle<Image>) {
     loaded_profile(None, SIZE)
 }
 
-fn loaded_profile(profile: Option<world::Live>, size: UVec2) -> (App, Handle<Image>) {
+pub(crate) fn loaded_profile(profile: Option<world::Live>, size: UVec2) -> (App, Handle<Image>) {
     let (mut app, handle) = render_target(false, true, size);
+    app.add_systems(
+        Update,
+        |mut failed: MessageReader<bevy::asset::UntypedAssetLoadFailedEvent>| {
+            if let Some(event) = failed.read().next() {
+                panic!("Could not load {}: {}", event.path, event.error);
+            }
+        },
+    );
     if let Some(live) = profile {
         app.insert_resource(live);
     }
@@ -2041,8 +2078,13 @@ fn render_walkthrough() {
                     lamp.intensity > 0. && !matches!(fixture, Some(scene::Fixture::Skylight(_)))
                 })
                 .count();
-            // Eight indoor/deck fixtures, one porch spill and the desk lamp.
-            assert_eq!(points, if lit { 10 } else { 0 });
+            let lamps = w
+                .query::<&scene::Fixture>()
+                .iter(w)
+                .filter(|f| matches!(f, scene::Fixture::Lamp(_)))
+                .count();
+            // Count all lit fixtures plus the bounce from the desk lamp.
+            assert_eq!(points, if lit { lamps + 1 } else { 0 });
             let lamp = w.query::<&SpotLight>().single(w).unwrap();
             assert_eq!(lamp.intensity > 0., lit);
             assert_eq!(lamp.shadow_maps_enabled, lit);

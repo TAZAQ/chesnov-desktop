@@ -19,6 +19,15 @@ enum Kind {
     Sofa,
     Sunbed,
     Bench(i8),
+    Fixed(FixedSeat),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum FixedSeat {
+    Reading,
+    Dining(i8),
+    Hall,
+    Steam,
 }
 
 #[derive(Clone, Copy)]
@@ -83,6 +92,18 @@ impl Seat {
     }
     pub fn swivels(self) -> bool {
         matches!(self.kind, Kind::Office | Kind::Lounge)
+    }
+    pub(crate) fn fixed(
+        id: Entity,
+        kind: FixedSeat,
+        pose: Transform,
+        body: Body,
+        index: usize,
+    ) -> Self {
+        Self {
+            kind: Kind::Fixed(kind),
+            ..Self::chair(id, pose, 1., body, false, index..index + 1)
+        }
     }
     pub fn bench(id: Entity, side: i8) -> Self {
         let pose = garden::pavilion()
@@ -273,7 +294,7 @@ impl Walk {
             } else if s.is_sofa() {
                 size[1] = 1.01
             }
-            let hit = if s.kind == Kind::Sunbed {
+            let hit = if matches!(s.kind, Kind::Sunbed | Kind::Fixed(_)) {
                 self.room.solids[s.skip()]
                     .iter()
                     .filter_map(|(b, p)| b.hit(*p, ray))
@@ -346,6 +367,9 @@ impl Walk {
                 Phase::Seated if r.chair.is_some_and(Seat::is_bench) => {
                     "Беседка    ·    ПКМ   Осмотреться    ·    E   Выйти к тропинке"
                 }
+                Phase::Seated if r.chair.is_some_and(|s| matches!(s.kind, Kind::Fixed(_))) => {
+                    "ПКМ   Осмотреться    ·    E   Встать"
+                }
                 Phase::Seated if r.chair.is_some_and(|s| s.kind == Kind::Sofa) => {
                     "Диван    ·    ПКМ   Осмотреться    ·    E   Встать"
                 }
@@ -375,6 +399,15 @@ impl Walk {
             }
             Some(Action::Sit(s)) if s.kind == Kind::Sunbed => Some("E   Лечь на шезлонг"),
             Some(Action::Sit(s)) if s.is_bench() => Some("E   Сесть на лавку"),
+            Some(Action::Sit(Seat {
+                kind: Kind::Fixed(place),
+                ..
+            })) => Some(match place {
+                FixedSeat::Reading => "E   Сесть в кресло",
+                FixedSeat::Hall => "E   Сесть на лавку",
+                FixedSeat::Steam => "E   Сесть на полок",
+                FixedSeat::Dining(_) => "E   Сесть за стол",
+            }),
             Some(Action::Sit(s)) if s.kind == Kind::Office => {
                 Some("E   Сесть в рабочее кресло    ·    Удерживай E, чтобы переставить")
             }
@@ -448,6 +481,10 @@ fn seated(s: Seat, at: Transform, head: Vec2, dock: bool, w: &Walk) -> View {
                 Kind::Bench(_) => 1.063,
                 Kind::Sofa => 1.115,
                 Kind::Sunbed => 0.98,
+                Kind::Fixed(FixedSeat::Steam) => 1.54,
+                Kind::Fixed(FixedSeat::Hall) => 1.11,
+                Kind::Fixed(FixedSeat::Dining(_)) => 1.18,
+                Kind::Fixed(FixedSeat::Reading) => 1.04,
                 Kind::Lounge => 0.657 + 0.525 * s.scale,
                 Kind::Office => 0.692 + 0.489 * s.scale,
             },
@@ -455,6 +492,8 @@ fn seated(s: Seat, at: Transform, head: Vec2, dock: bool, w: &Walk) -> View {
         pitch: match s.kind {
             Kind::Sofa => 0.075,
             Kind::Sunbed => 0.03,
+            Kind::Fixed(FixedSeat::Dining(_)) => -0.32,
+            Kind::Fixed(FixedSeat::Steam) => -0.31,
             _ => -0.12,
         } + head.y,
         zoom: 0.,
@@ -542,7 +581,10 @@ impl Rest {
             let exit = aisle(0., 1.61);
             let dir = (-exit).normalize() + (Vec2::new(4.92, -11.08) - exit).normalize();
             (exit, yaw(dir))
-        } else if seat.kind == Kind::Sunbed && w.room.clear(self.start.pos) {
+        } else if matches!(seat.kind, Kind::Sunbed | Kind::Fixed(_))
+            && w.room.clear(self.start.pos)
+            && seat.can_reach(&w.room, seat.pose.translation.xz(), self.start.pos)
+        {
             (self.start.pos, w.yaw)
         } else {
             let Some(v) = seat.exit(&w.room, seat.pose.translation.xz(), w.yaw) else {
@@ -640,7 +682,7 @@ impl Rest {
                     let u = t / 1.94;
                     done = u >= 1.;
                     bench_view(side, self.start, end, u, true)
-                } else if s.kind == Kind::Sunbed {
+                } else if matches!(s.kind, Kind::Sunbed | Kind::Fixed(_)) {
                     let u = t / 1.05;
                     done = u >= 1.;
                     self.start.mix(end, u)

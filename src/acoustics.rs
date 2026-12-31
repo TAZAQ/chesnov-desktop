@@ -68,7 +68,9 @@ pub(super) struct Room {
     filters: [Vec2; PATHS],
     direct: f32,
     open: f32,
-    pub closed: [f32; 2],
+    pub closed: [f32; 4],
+    shelter: f32,
+    shelter_target: f32,
     initialized: bool,
 }
 
@@ -82,7 +84,9 @@ impl Default for Room {
             filters: default(),
             direct: 0.,
             open: 0.,
-            closed: [0.; 2],
+            closed: [0.; 4],
+            shelter: 0.,
+            shelter_target: 0.,
             initialized: false,
         }
     }
@@ -111,6 +115,15 @@ impl Room {
         if ear.x < -HALF_WIDTH || ear.x > crate::garden::east_wall(ear.z) || ear.z > BACK + 0.51 {
             self.open = 1.;
         }
+        // The small cabins have no openings into the main house. Fade the
+        // outdoor stereo bed with distance from their own open doorway.
+        self.shelter_target = if crate::garden::cookhouse(ear.xz()) {
+            0.72 - 0.60 * (1. - self.closed[2]) / (1. + ear.xz().distance(Vec2::new(6.52, -3.85)))
+        } else if crate::garden::banya(ear.xz()) {
+            0.81 - 0.69 * (1. - self.closed[3]) / (1. + ear.xz().distance(Vec2::new(-5.37, -11.48)))
+        } else {
+            0.
+        };
         if crate::garden::indoors(ear.xz()) {
             self.open *= 1. - self.closed[usize::from(ear.z < (BACK + WINDOWS) * 0.5)];
             for (i, tap) in self.target.iter_mut().enumerate() {
@@ -125,6 +138,7 @@ impl Room {
         if !self.initialized {
             self.taps = self.target;
             self.direct = self.open;
+            self.shelter = self.shelter_target;
             self.initialized = true;
         }
     }
@@ -133,10 +147,11 @@ impl Room {
         self.cursor = (self.cursor + 1) & (HISTORY - 1);
         self.history[self.cursor] = source;
         self.direct += (self.open - self.direct) * 0.0016;
+        self.shelter += (self.shelter_target - self.shelter) * 0.0012;
         if self.direct > 0.9999 && self.open == 1. {
             self.taps = self.target;
             self.filters = [Vec2::ZERO; PATHS];
-            return outdoor;
+            return outdoor.map(|s| s * (1. - self.shelter));
         }
         let mut wet = Vec2::ZERO;
         for i in 0..PATHS {
@@ -163,6 +178,21 @@ impl Room {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn each_annex_has_its_own_exterior_door() {
+        for (i, p) in [
+            (2, Vec3::new(6.82, 1.56, -3.85)),
+            (3, Vec3::new(-5.66, 1.44, -11.48)),
+        ] {
+            let level = |door| {
+                let mut room = Room::default();
+                room.closed[door] = 1.;
+                room.locate(p, 0.);
+                room.process([1.; 2], [1.; 2])[0]
+            };
+            assert!(level(i) < level(5 - i) * 0.5);
+        }
+    }
     fn response(pos: Vec3, yaw: f32) -> Vec<[f32; 2]> {
         let mut room = Room::default();
         room.locate(pos, yaw);

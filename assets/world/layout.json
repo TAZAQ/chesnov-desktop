@@ -42,8 +42,16 @@
   {"id":"forest-flowers","model":"nature/flowers","at":[0,0,0],"yaw":0},
   {"id":"forest-windthrow","model":"nature/windthrow","at":[0,0,0],"yaw":0},
   {"id":"wing","model":"house/rooms","at":[0,0,0],"yaw":0},
-  {"id":"bath","model":"house/bath","at":[0,0,0],"yaw":0},
-  {"id":"kitchen","model":"house/kitchen","at":[4.105,0,3.78],"yaw":-90},
+  {"id":"library","model":"house/library","at":[0,0,0],"yaw":0},
+  {"id":"crossings","model":"house/crossings","at":[0,0,0],"yaw":0},
+  {"id":"cookhouse","model":"house/cookhouse","at":[0,0,0],"yaw":0},
+  {"id":"kitchen","model":"house/kitchen","at":[10.76,0,-3.85],"yaw":-90},
+  {"id":"banya","model":"house/banya","at":[0,0,0],"yaw":0},
+  {"id":"bath","model":"house/bath","at":[-5.06,-0.12,-4.34],"yaw":180},
+  {"id":"cookhouse-door","model":"house/lodge-door","at":[5.935,0.011,-3.265],"yaw":90,"body":{"mode":"fixed","size":[0.056,2.24,1.17]}},
+  {"id":"banya-door","model":"house/lodge-door","at":[-4.785,-0.109,-12.065],"yaw":-90,"body":{"mode":"fixed","size":[0.056,2.24,1.17]}},
+  {"id":"shower-door","model":"house/wash-door","at":[-7.90,-0.096,-10.86],"yaw":-90,"body":{"mode":"fixed","size":[0.056,2.09,0.94]}},
+  {"id":"steam-door","model":"house/steam-door","at":[-7.67,-0.096,-12.21],"yaw":180,"body":{"mode":"fixed","size":[0.056,2.09,0.94]}},
   {"id":"clothes","model":"house/wardrobe","at":[0,0,0],"yaw":0},
   {"id":"sofa","model":"furniture/sofa","at":[0,0,5.18],"yaw":0,"body":{"mode":"slide","size":[2.3,0.463,0.962],"kg":83,"surface":true,"round":false}},
   {"id":"slider-left","model":"house/slider","at":[-2.315,0,-1.876],"yaw":0,"body":{"mode":"fixed","size":[1.539,2.54,0.06],"kg":0,"surface":false,"round":false}},
@@ -73,5 +81,5 @@
   {"id":"bed-pillow-left","model":"props/pillow-bed","at":[0.345,0.538,0.643],"yaw":-15.126085791453734,"parent":"bed","body":{"mode":"carry","size":[0.638,0.113,0.412],"kg":0.9,"surface":true,"round":false}},
   {"id":"forest-trail","model":"nature/lake-trail","at":[0,0,0],"yaw":0},
   {"id":"bedroom-door","model":"house/bedroom-door","at":[-3.0836180538273736,0.018,4.875856588764712],"yaw":73,"body":{"mode":"fixed","size":[0.055,2.34,1.116],"kg":0,"surface":false,"round":false}},
-  {"id":"bath-door","model":"house/bath-door","at":[3.079801387532264,0.018,7.887943882987033],"yaw":163,"body":{"mode":"fixed","size":[0.055,2.34,0.918],"kg":0,"surface":false,"round":false}}
+  {"id":"library-door","model":"house/bath-door","at":[3.079801387532264,0.018,7.887943882987033],"yaw":163,"body":{"mode":"fixed","size":[0.055,2.34,0.918],"kg":0,"surface":false,"round":false}}
 ]

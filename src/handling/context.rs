@@ -6,6 +6,7 @@ use bevy::prelude::*;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Action {
     Door,
+    Steam,
     Picture,
     Read,
     Add,
@@ -116,6 +117,9 @@ impl Hands {
         if crate::home::frame(walk).is_some() {
             return Some(Picture);
         }
+        if crate::sauna::aimed(walk) {
+            return Some(Steam);
+        }
         if walk.action().is_some() {
             return Some(Furniture);
         }
@@ -153,6 +157,8 @@ impl Hands {
         Some(match self.focus? {
             Furniture | Leave | Work => return walk.furniture_hint(),
             Recall => "E   Вернуть мяч на стойку",
+            Steam if walk.steam > 0. => "Парная    ·    Камни прогреваются",
+            Steam => "E   Поддать пару",
             Light if walk.lit => "E   Выключить лампу    ·    Удерживай E, чтобы перенести",
             Light => "E   Включить лампу    ·    Удерживай E, чтобы перенести",
             Laptop if walk.inspecting => "E   Отойти от ноутбука",

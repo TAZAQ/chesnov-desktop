@@ -117,6 +117,9 @@ fn toggle(
 // Use the same garden perimeter, two exits and terrace stairs as the walker.
 pub(crate) fn open_space(p: Vec2, r: f32) -> bool {
     use crate::{garden, walk::OPENING};
+    if garden::annex_level(p).is_some() {
+        return true;
+    }
     if !garden::on_floor(p, Vec2::splat(r)) {
         return garden::shelter(p) || garden::outside_clear(p);
     }
@@ -568,6 +571,7 @@ pub(crate) fn drag(
         Some(Action::Work) => walk.work_at_desk(),
         Some(Action::Laptop) => walk.interact(),
         Some(Action::Light) => walk.lit = !walk.lit,
+        Some(Action::Steam) if walk.steam <= 0. => walk.steam = crate::sauna::DURATION,
         _ => {}
     }
     let grab = hands.fired == Some(Action::Move);

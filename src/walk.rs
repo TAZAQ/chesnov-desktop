@@ -77,6 +77,7 @@ pub struct Walk {
     pub lit: bool,
     pub hud: bool,
     pub wind: bool,
+    pub steam: f32,
     pub muted: bool,
     pub stride: f32,
     pub footfall: Footfall,
@@ -104,6 +105,7 @@ impl Default for Walk {
             lit: false,
             hud: true,
             wind: true,
+            steam: 0.,
             muted: false,
             stride: 0.,
             footfall: default(),
@@ -311,11 +313,16 @@ impl Walk {
     }
 
     pub fn on_deck(&self) -> bool {
-        self.position.y < WINDOWS && self.position.y >= DECK && self.position.x.abs() <= HALF_WIDTH
+        (self.position.y < WINDOWS
+            && self.position.y >= DECK
+            && self.position.x.abs() <= HALF_WIDTH)
+            || garden::bridge(self.position)
     }
 
     pub fn indoors(&self) -> bool {
         garden::indoors(self.position)
+            || garden::cookhouse(self.position)
+            || garden::banya(self.position)
     }
 }
 
@@ -324,16 +331,18 @@ impl crate::world::Room {
         self.clear_except(p, 0..0)
     }
     pub fn clear_except(&self, p: Vec2, skip: std::ops::Range<usize>) -> bool {
-        if !garden::on_floor(p, Vec2::splat(RADIUS)) {
+        if garden::on_floor(p, Vec2::splat(RADIUS)) {
+            if (p.y - WINDOWS).abs() < RADIUS + 0.055 && p.x.abs() > OPENING - RADIUS {
+                return false;
+            }
+        } else if garden::annex_level(p).is_none() {
             if !garden::outside_clear(p) {
                 return false;
             }
-            // The trail only has terrain collisions. Check furniture again on the sand.
-            if p.y > -41. && !garden::at_door(p) && !garden::porch(p) {
+            // Only the trail is free of building and furniture collisions.
+            if p.y > -41. && p.y <= garden::TRAILHEAD {
                 return true;
             }
-        } else if (p.y - WINDOWS).abs() < RADIUS + 0.055 && p.x.abs() > OPENING - RADIUS {
-            return false;
         }
         !self
             .solids
@@ -497,19 +506,27 @@ fn go_to(walk: &mut Walk, x: f32, z: f32) {
 }
 
 #[test]
-fn kitchen_shower_and_grill_have_clear_approaches() {
+fn kitchen_library_and_grill_have_clear_approaches() {
     let mut walk = Walk::default();
+    let route = [
+        (0., -3.85),
+        (5.64, -3.85),
+        (7.21, -3.85),
+        (9.94, -3.85),
+        (9.94, -5.13),
+        (9.94, -2.16),
+    ];
+    for &(x, z) in route.iter().chain(route.iter().rev()) {
+        go_to(&mut walk, x, z);
+    }
+    go_to(&mut walk, 0., 3.24);
     let route = [
         (2.10, 3.10),
         (3.10, 3.78),
         (2.51, 5.37),
         (2.51, 6.99),
         (3.98, 6.99),
-        (4.39, 7.43),
-        (4.52, 7.96),
-        (4.05, 7.42),
-        (4.01, 6.42),
-        (4.76, 6.416),
+        (4.03, 7.35),
     ];
     for &(x, z) in route.iter().chain(route.iter().rev()) {
         go_to(&mut walk, x, z);
@@ -531,8 +548,59 @@ fn kitchen_shower_and_grill_have_clear_approaches() {
 }
 
 #[test]
+fn walk_from_home_to_both_rooms_of_the_banya_and_back() {
+    let mut walk = Walk::default();
+    let route = [
+        (0., 3.24),
+        (0., garden::WEST),
+        (-5.86, garden::WEST),
+        (-5.87, -5.64),
+        (-4.67, -7.9),
+        (-1.95, -9.55),
+        (-1.30, -10.15),
+        (-1.35, -11.48),
+        (-4.42, -11.48),
+        (-5.37, -11.48),
+        (-7.16, -11.40),
+        (-8.37, -11.33),
+        (-9.12, -11.33),
+        (-9.45, -11.77),
+        (-9.45, -12.30),
+        (-9.45, -11.77),
+        (-9.12, -11.33),
+        (-9.07, -10.76),
+        (-9.82, -10.76),
+        (-9.07, -10.76),
+        (-9.12, -11.33),
+        (-8.37, -11.33),
+        (-7.20, -11.40),
+        (-7.20, -13.27),
+        (-8.95, -13.50),
+    ];
+    for &(x, z) in route.iter().chain(route.iter().rev()) {
+        go_to(&mut walk, x, z);
+        if x < -5.35 && z < -10.2 {
+            assert!(walk.indoors());
+            assert!(garden::grass_share(walk.position, Vec2::X, true).is_none());
+        }
+    }
+    for (x, z) in [
+        (7., -6.3),
+        (10.72, -3.48),
+        (5.8, -4.7),
+        (-6.22, -13.42),
+        (-8., -14.1),
+        (-9.39, -13.1),
+        (-4.54, -10.59),
+        (-10.58, -10.83),
+    ] {
+        assert!(!clear(Vec2::new(x, z)), "missing solid {x} {z}");
+    }
+}
+
+#[test]
 fn expanded_bay_and_front_landing_have_solid_edges() {
-    assert!(clear(Vec2::new(5.03, 7.28)));
+    assert!(clear(Vec2::new(4.52, 7.61)));
     assert!(!clear(Vec2::new(5.31, 7.28)));
     assert!(!clear(Vec2::new(5.03, 5.93)));
     assert!(clear(Vec2::new(2.46, 10.37)));
@@ -698,7 +766,7 @@ fn sandals_travel_with_the_wearer_only() {
 }
 
 #[test]
-fn pass_the_bathroom_bay_both_ways() {
+fn walk_around_the_reading_bay_and_kitchen_both_ways() {
     use garden::DOOR;
     let route = [
         (0., 3.12),
@@ -712,9 +780,10 @@ fn pass_the_bathroom_bay_both_ways() {
         (5.55, 10.10),
         (6.16, 6.634),
         (6.16, 1.757),
-        (5.89, -0.76),
-        (5.73, -3.64),
-        (5.68, -5.89),
+        (9.5, -0.5),
+        (11.72, -0.66),
+        (11.72, -7.0),
+        (7.5, -7.3),
         (5.09, -7.21),
         (4.13, -8.4),
         (3.36, -10.14),

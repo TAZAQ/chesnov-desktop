@@ -11,10 +11,20 @@ fn aim(w: &mut Walk, from: Vec2, at: Vec3) {
     w.pitch = d.y.atan2(d.xz().length());
 }
 
+fn fixed_approach(place: FixedSeat) -> (Vec2, &'static str) {
+    match place {
+        FixedSeat::Reading => (Vec2::new(3.92, 7.19), "reading"),
+        FixedSeat::Dining(-1) => (Vec2::new(7.32, -4.11), "dining-left"),
+        FixedSeat::Dining(_) => (Vec2::new(9.46, -4.11), "dining-right"),
+        FixedSeat::Hall => (Vec2::new(-6.88, -11.55), "banya-seat"),
+        FixedSeat::Steam => (Vec2::new(-7.31, -13.26), "steam"),
+    }
+}
+
 #[test]
 fn all_seats_reachable_and_exits_clear() {
     let mut w = Walk::default();
-    assert_eq!(w.room.seats.len(), 7);
+    assert_eq!(w.room.seats.len(), 12);
     for s in w.room.seats.clone() {
         let center = s.pose.translation;
         let from = match s.kind {
@@ -24,12 +34,19 @@ fn all_seats_reachable_and_exits_clear() {
             Kind::Lounge if center.z < 0. => Vec2::new(3.12, 0.05),
             Kind::Lounge => Vec2::new(3.15, -0.07),
             Kind::Bench(_) => aisle(0., 0.94),
+            Kind::Fixed(place) => fixed_approach(place).0,
         };
         assert!(w.room.clear(from), "{from:?}");
         aim(
             &mut w,
             from,
-            center + Vec3::Y * if s.kind == Kind::Sunbed { 0.36 } else { 0.49 },
+            center
+                + Vec3::Y
+                    * match s.kind {
+                        Kind::Sunbed | Kind::Fixed(FixedSeat::Hall) => 0.36,
+                        Kind::Fixed(FixedSeat::Steam) => 0.72,
+                        _ => 0.49,
+                    },
         );
         let Some(Action::Sit(got)) = w.action() else {
             panic!("no seat at {center:?}")
@@ -694,6 +711,7 @@ fn check_seating() {
         let (from, name) = match s.kind {
             Kind::Office => continue,
             Kind::Sofa => (Vec2::new(0., 6.44), "sofa"),
+            Kind::Fixed(place) => fixed_approach(place),
             Kind::Sunbed => (center.xz() - Vec2::X * 1.15, "sunbed"),
             Kind::Lounge if center.z < 0. => (Vec2::new(3.12, 0.05), "lounge-a"),
             Kind::Lounge => (Vec2::new(3.15, -0.07), "lounge-b"),
@@ -714,7 +732,8 @@ fn check_seating() {
                 + Vec3::Y
                     * match s.kind {
                         Kind::Sofa => 0.91,
-                        Kind::Sunbed => 0.36,
+                        Kind::Sunbed | Kind::Fixed(FixedSeat::Hall) => 0.36,
+                        Kind::Fixed(FixedSeat::Steam) => 0.72,
                         _ => 0.49,
                     },
         );

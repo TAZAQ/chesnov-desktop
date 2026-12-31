@@ -184,7 +184,8 @@ impl Part {
         } else {
             Transform::IDENTITY
         };
-        panels.iter().map(move |&(at, size, surface)| {
+        let seats = fixtures::seats(&self.model).iter().map(|s| &s.0);
+        panels.iter().chain(seats).map(move |&(at, size, surface)| {
             (
                 Body {
                     surface,
@@ -439,6 +440,16 @@ impl Room {
         let first = self.solids.len();
         self.solids
             .extend(part.boards().map(|(b, t)| (b, pose * t)));
+        let seats = fixtures::seats(&part.model);
+        let start = self.solids.len() - seats.len();
+        for (i, &(_, kind, [dx, dz], yaw)) in seats.iter().enumerate() {
+            let (body, base) = self.solids[start + i];
+            let at = base
+                * Transform::from_xyz(dx * part.scale, 0., dz * part.scale)
+                    .with_rotation(Quat::from_rotation_y(yaw));
+            self.seats
+                .push(crate::seating::Seat::fixed(id, kind, at, body, start + i));
+        }
         if let Some(b) = part.interaction_body() {
             if b.mode != Mode::Carry {
                 self.solids.push((b, pose));
@@ -533,9 +544,10 @@ impl Room {
             }
             "house/deck" => {
                 // Slats are closer together than the diameter of the ball.
-                // Keep the opening on the west side for the stairs.
+                // Open west for the stairs and east for the kitchen walk.
                 panel([9.02, 1.79, 0.14], Vec3::new(0., -0.69, -5.985), 0.);
-                panel([0.14, 1.79, 3.98], Vec3::new(4.431, -0.69, -4.), 0.);
+                panel([0.14, 1.79, 1.24], Vec3::new(4.431, -0.69, -5.37), 0.);
+                panel([0.14, 1.79, 0.94], Vec3::new(4.431, -0.69, -2.48), 0.);
                 panel([0.14, 1.79, 2.68], Vec3::new(-4.431, -0.69, -4.647), 0.);
                 panel([0.14, 1.79, 0.156], Vec3::new(-4.431, -0.69, -2.085), 0.);
             }

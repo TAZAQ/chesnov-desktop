@@ -28,14 +28,14 @@ impl Travel {
 }
 #[derive(Resource, Default)]
 pub(crate) struct Home {
-    doors: [Travel; 4],
+    doors: [Travel; 8],
     pub hint: Option<&'static str>,
 }
 
 impl Home {
-    pub fn closed(&self) -> [f32; 2] {
+    pub fn closed(&self) -> [f32; 4] {
         // Only exterior doors attenuate the sound of the garden.
-        [self.doors[0].t, self.doors[1].t]
+        [0, 1, 4, 5].map(|i| self.doors[i].t)
     }
 }
 #[derive(Component)]
@@ -49,7 +49,11 @@ impl Leaf {
             "door" => 0,
             "slider-left" | "slider-right" => 1,
             "bedroom-door" => 2,
-            "bath-door" => 3,
+            "library-door" => 3,
+            "cookhouse-door" => 4,
+            "banya-door" => 5,
+            "shower-door" => 6,
+            "steam-door" => 7,
             _ => return None,
         };
         Some(Self { open, which })
@@ -60,6 +64,8 @@ impl Leaf {
             0 => (0.646, 90.),
             2 => (0.558, 163.),
             3 => (0.459, 163.),
+            4 | 5 => (0.585, 90.),
+            6 | 7 => (0.47, -90.),
             _ => return self.open * Transform::from_xyz(1.545 * t, 0., 0.),
         };
         let hinge = self.open.transform_point(Vec3::Z * radius);
@@ -86,13 +92,17 @@ pub(crate) fn near(w: &Walk) -> Option<usize> {
     if (w.position.y - WINDOWS).abs() < 1.77 && w.position.x.abs() < 2.45 {
         return Some(1);
     }
-    // The bathroom and entry share a hall. In the overlap, favour the
+    // Several doors share a hall. In the overlap, favour the
     // opening the player is facing. Keep the door in reach during a swing.
     let look = w.camera().forward().xz().normalize_or_zero();
     [
         (0, Vec2::new(garden::DOOR, BACK), 1.86),
         (2, Vec2::new(-1.992, 5.135), 1.92),
         (3, Vec2::new(3.31, 6.99), 1.8),
+        (4, Vec2::new(6.52, -3.85), 1.78),
+        (5, Vec2::new(-5.37, -11.48), 1.64),
+        (6, Vec2::new(-8.37, -11.33), 1.53),
+        (7, Vec2::new(-7.20, -12.68), 1.43),
     ]
     .into_iter()
     .filter_map(|(id, center, reach)| {
@@ -470,6 +480,112 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "courtyard doors with actual E handling at 3440 x 1440"]
+    fn courtyard_doors() {
+        let size = crate::EXPERIMENT_SIZE;
+        let (mut app, image) = crate::preview::loaded_profile(None, size);
+        app.world_mut().spawn(Window {
+            focused: true,
+            resolution: (size.x, size.y).into(),
+            ..default()
+        });
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1. / 25.),
+        ));
+        frames(&mut app, 8);
+        for (i, threshold, inside, outside) in [
+            (
+                4,
+                Vec2::new(6.52, -3.85),
+                Vec2::X * 1.13,
+                Vec2::NEG_X * 1.53,
+            ),
+            (
+                5,
+                Vec2::new(-5.37, -11.48),
+                Vec2::NEG_X * 1.09,
+                Vec2::X * 1.51,
+            ),
+            (
+                6,
+                Vec2::new(-8.37, -11.33),
+                Vec2::NEG_X * 0.81,
+                Vec2::X * 1.26,
+            ),
+            (
+                7,
+                Vec2::new(-7.20, -12.68),
+                Vec2::NEG_Y * 0.64,
+                Vec2::Y * 1.29,
+            ),
+        ] {
+            for offset in [inside, outside] {
+                let mut walk = app.world_mut().resource_mut::<Walk>();
+                walk.position = threshold + offset;
+                walk.yaw = offset.x.atan2(offset.y);
+                walk.pitch = 0.;
+                assert!(walk.room.clear(walk.position), "approach {i} {offset}");
+                assert!(walk.room.clear(threshold), "open {i}");
+                assert_eq!(near(&walk), Some(i));
+                toggle(&mut app);
+                assert_eq!(
+                    app.world().resource::<Home>().doors[i].t,
+                    1.,
+                    "close {i} {offset}"
+                );
+                assert!(!app.world().resource::<Walk>().room.clear(threshold));
+                toggle(&mut app);
+                assert_eq!(
+                    app.world().resource::<Home>().doors[i].t,
+                    0.,
+                    "open {i} {offset}"
+                );
+                assert!(app.world().resource::<Walk>().room.clear(threshold));
+            }
+        }
+        for (name, light) in [("steam-day", Light::Day), ("steam-dusk", Light::Dusk)] {
+            let w = app.world_mut();
+            let mut walk = w.resource_mut::<Walk>();
+            walk.position = Vec2::new(-8.37, -13.49);
+            walk.light = light;
+            walk.yaw = -1.54;
+            walk.pitch = -0.27;
+            walk.hud = false;
+            frames(&mut app, 15);
+            let before = crate::preview::snapshot(&mut app, &image)
+                .try_into_dynamic()
+                .unwrap()
+                .into_rgb8();
+            let w = app.world_mut();
+            w.resource_mut::<ButtonInput<KeyCode>>()
+                .press(KeyCode::KeyE);
+            w.run_system_once(crate::handling::drag).unwrap();
+            w.resource_mut::<ButtonInput<KeyCode>>()
+                .reset(KeyCode::KeyE);
+            assert_eq!(w.resource::<Hands>().fired, Some(Action::Steam));
+            frames(&mut app, 22);
+            assert!(app.world().resource::<Walk>().steam > 0.);
+            let after = crate::preview::snapshot(&mut app, &image)
+                .try_into_dynamic()
+                .unwrap()
+                .into_rgb8();
+            after.save(format!("target/preview/{name}.png")).unwrap();
+            let diff = (285..630)
+                .flat_map(|y| (1450..1840).map(move |x| (x, y)))
+                .map(|(x, y)| after.get_pixel(x, y)[1] as i32 - before.get_pixel(x, y)[1] as i32)
+                .sum::<i32>() as f32
+                / (345. * 390.);
+            println!("{name} steam brightness change {diff}");
+            assert!(
+                (4.0..105.).contains(&diff),
+                "invisible or overexposed steam, {name}"
+            );
+            frames(&mut app, 105);
+            assert_eq!(app.world().resource::<Walk>().steam, 0.);
+        }
+    }
+
+    #[test]
     #[ignore = "native resolution cottage: doors, support contacts, photo frames and lights"]
     fn walk_home() {
         let (mut app, handle) = crate::preview::loaded_offscreen();
@@ -490,7 +606,11 @@ mod tests {
                 Vec2::new(0., -1.58),
                 "bedroom-door",
             ),
-            (Vec2::new(3.31, 6.99), Vec2::new(-1.37, -0.83), "bath-door"),
+            (
+                Vec2::new(3.31, 6.99),
+                Vec2::new(-1.37, -0.83),
+                "library-door",
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -533,7 +653,7 @@ mod tests {
         shot(
             &mut app,
             &handle,
-            "bath",
+            "library",
             Vec3::new(2.625, 1.419, 6.99),
             Vec3::new(5.11, 1.14, 7.22),
             Light::Day,
@@ -597,8 +717,8 @@ mod tests {
             &mut app,
             &handle,
             "kitchen",
-            Vec3::new(1.63, 1.53, 3.28),
-            Vec3::new(4.2, 1.15, 3.78),
+            Vec3::new(7.08, 1.53, -3.23),
+            Vec3::new(10.62, 1.15, -3.78),
             Light::Day,
         );
         shot(

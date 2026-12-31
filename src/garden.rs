@@ -9,16 +9,16 @@ const NZ: usize = 701;
 const GRID: &[u8; 3 * NX * NZ] = include_bytes!("../assets/garden.bin");
 pub const DOOR: f32 = 2.46;
 pub const WEST: f32 = -2.735;
-pub const BATH_EAST: f32 = 5.4;
+pub const BAY_EAST: f32 = 5.4;
 const GAZEBO: Vec2 = Vec2::new(6.7, -13.42);
 const LANDING: f32 = 10.79;
 const STAIR_END: f32 = 11.93;
 
 pub fn east_wall(z: f32) -> f32 {
-    if z >= 6. { BATH_EAST } else { HALF_WIDTH }
+    if z >= 6. { BAY_EAST } else { HALF_WIDTH }
 }
 
-// The whole footprint must fit, including at the inside corner of the bathroom bay.
+// The whole footprint must fit, including at the inside corner of the reading nook.
 pub fn on_floor(p: Vec2, half: Vec2) -> bool {
     p.x - half.x >= -HALF_WIDTH
         && p.x + half.x <= east_wall(p.y - half.y)
@@ -28,6 +28,34 @@ pub fn on_floor(p: Vec2, half: Vec2) -> bool {
 
 pub fn indoors(p: Vec2) -> bool {
     p.y >= WINDOWS && on_floor(p, Vec2::ZERO)
+}
+
+// Keep the main building's window and sound portals separate. Each annex has
+// its own floor datum, with a continuous approach from the deck or garden.
+pub fn cookhouse(p: Vec2) -> bool {
+    (6.45..=11.25).contains(&p.x) && (-6.30..=-1.40).contains(&p.y)
+}
+
+pub fn banya(p: Vec2) -> bool {
+    (-10.60..=-5.30).contains(&p.x) && (-14.80..=-10.20).contains(&p.y)
+}
+
+pub fn bridge(p: Vec2) -> bool {
+    (HALF_WIDTH - RADIUS..=6.45).contains(&p.x) && (p.y + 3.85).abs() <= 0.90
+}
+
+pub fn annex_level(p: Vec2) -> Option<f32> {
+    if bridge(p) || cookhouse(p) {
+        return Some(0.);
+    }
+    if banya(p) {
+        let tile = p.x < -8.43 && p.y >= -13.04;
+        return Some(if tile { -0.101 } else { -0.12 });
+    }
+    if (-5.30..=-3.40).contains(&p.x) && (p.y + 11.48).abs() <= 0.97 {
+        return Some((-0.12_f32).lerp(-0.52, ((p.x + 4.25) / 0.85).clamp(0., 1.)));
+    }
+    None
 }
 
 fn cell(mut p: Vec2) -> Vec2 {
@@ -67,7 +95,12 @@ fn flags(p: Vec2) -> u8 {
 }
 
 pub fn soft_ground(p: Vec2) -> bool {
-    !(on_floor(p, Vec2::ZERO) || west_stair(p) || porch(p) || shelter(p)) && flags(p) & 1 == 0
+    !(on_floor(p, Vec2::ZERO)
+        || west_stair(p)
+        || porch(p)
+        || shelter(p)
+        || annex_level(p).is_some())
+        && flags(p) & 1 == 0
 }
 
 fn soil(p: Vec2) -> f32 {
@@ -112,7 +145,10 @@ pub fn level(p: Vec2) -> f32 {
         return crate::lake::level(p);
     }
     if on_floor(p, Vec2::ZERO) {
-        return if p.x > 3.37 && p.y >= 6. { 0.019 } else { 0. };
+        return 0.;
+    }
+    if let Some(y) = annex_level(p) {
+        return y;
     }
     if west_stair(p) {
         return soil(p) * ((-p.x - 4.50) / 0.99).clamp(0., 1.);
@@ -139,6 +175,7 @@ pub fn grass_share(p: Vec2, forward: Vec2, left: bool) -> Option<u8> {
     let side = forward.perp();
     let foot = p + side * if left { -0.085 } else { 0.085 };
     if on_floor(foot, Vec2::ZERO)
+        || annex_level(foot).is_some()
         || west_stair(foot)
         || porch(foot)
         || shelter(foot)
@@ -179,7 +216,7 @@ pub fn outside_clear(p: Vec2) -> bool {
     {
         return true;
     }
-    if (HALF_WIDTH..BATH_EAST + 0.59).contains(&p.x) && (5.5..9.33).contains(&p.y) {
+    if (HALF_WIDTH..BAY_EAST + 0.59).contains(&p.x) && (5.5..9.33).contains(&p.y) {
         return false;
     }
     if p.x.abs() < 4.84 && p.y > DECK - RADIUS && p.y < BACK - 0.01 {
@@ -199,7 +236,7 @@ pub fn outside_clear(p: Vec2) -> bool {
 
 // The ball shares the woodland boundary, but has its own finite deck rails.
 pub fn object_clear(p: Vec2) -> bool {
-    flags(p) & 2 == 0
+    annex_level(p).is_some() || flags(p) & 2 == 0
 }
 
 pub fn forest_clear(p: Vec2) -> bool {

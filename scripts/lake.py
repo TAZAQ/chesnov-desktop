@@ -81,7 +81,14 @@ def bank(x, d):
     coves = (3.4*np.sin(4*angle) + 2.45*np.sin(7*angle+.8)
              + 1.27*np.sin(11*angle-1.6) + .46*np.sin(.36*x-.22*d) + .25*np.cos(.16*x+.53*d))
     edge = np.hypot(a*.955, d-100)-50 + point + coves*smooth(.35,1.14,abs(angle))
-    return mix(strand(x)-d, edge, smooth(12,21,np.hypot(a,d-50)))
+    shore = mix(strand(x)-d, edge, smooth(12,21,np.hypot(a,d-50)))
+    # Glacial ridges and their shallow peninsulas run obliquely to the lake basin.
+    vein = d+.26*(x+35.)
+    scallop = .27*np.sin(.91*x-.21*d) + .42*np.sin(.34*x+.76*d)
+    toe = 7.5-np.hypot((x+38)*.307,(vein-94)*.89) + scallop
+    finger = 3.65-np.hypot((x+25)*.225,(vein-90)*.89)+scallop*.52
+    inlet = 5.-np.hypot((x-34)*.29,(vein-92)) + .66*scallop
+    return np.maximum.reduce([shore,toe,finger,inlet])
 
 
 def cove(x, d):
@@ -113,6 +120,12 @@ def terrain(x, d, path):
     slope = .21 + .068*ridge + .053*np.sin(.36*x-.31*d)
     upland = np.minimum(distance, 13)*slope + smooth(.2, 12, distance)*(1.62+.58*ridge+.49*folds)
     beach = distance*(.16+.023*np.cos(.58*x-.25*d)) + rough*.41
+    y1 = 4.1*np.exp(-((x+57)/19)**2-((d-111)/26)**2) + .62*np.exp(-((x+37)/15)**2-((d-89)/10)**2)
+    y2 = 4.3*np.exp(-((x-43)/34)**2-((d-121)/19)**2)
+    y3 = 29*np.exp(-((x-94)/61)**2-((d-200)/23)**2)+22*np.exp(-((x+94)/62)**2-((d-208)/34)**2) + 9*np.exp(-((x-7)/40)**2-((d-217)/27)**2)
+    mass = ((1.25+y1+y2+.65*ridge+.22*folds)*smooth(.0,12,distance)
+              +y3*smooth(8,29,distance) + .12*np.minimum(distance,20))
+    upland = mix(upland,mass,smooth(60,79,d)*smooth(.0,2,distance))
     shore = WATER + mix(upland, beach, sand)
     # Sheltered shallows give way to a deeper, uneven bed.
     shore += np.minimum(distance,0)*smooth(0,4,-distance)*(.20+.11*np.sin(.52*x+.33*d))
@@ -433,6 +446,9 @@ def ground(shore):
                np.arange(15.25,22,.25),np.arange(22,77,.9)]
     ds = np.r_[np.linspace(split,55,187),np.arange(55.25,64,.25),np.arange(64,173,.85)] if shore \
         else np.r_[22.53,22.61,22.69,22.77,np.linspace(22.85,split,201)]
+    if shore:
+        xs = np.r_[np.arange(-148,-72,2.2),xs,np.arange(78,149,2.2)]
+        ds = np.r_[ds,np.arange(174,235,2.2)]
     x, d = np.meshgrid(xs, ds)
     path = trail(x, d)
     y = surface(x,d,path)
@@ -481,6 +497,12 @@ def ground(shore):
     sand *= (1+.094*grain+.064*np.cos(.59*x+.9*d)+.045*np.sin(11*wash+grain))[:,None]
     sand *= (1-.42*smooth(1.12,.42,abs(x-pier_x))*smooth(48.18,48.88,d))[:,None]
     moss = mix(moss, earth*.87, smooth(1.13,.97,bay)[:,None])
+    if shore:
+        # Pale, dry hummocks on the knoll and cooler undergrowth behind.
+        ledge = np.exp(-((x+26)/20)**2 - ((d-88)/12)**2)
+        moss *= 1.-.26*smooth(55,85,d)[:,None]
+        moss *= 1.+(ledge * (.6+.24*grain))[:,None]*[1.46,.86,.61]
+        moss *= 1.+smooth(106,202,d)[:,None]*[-.34,-.23,.41]
     shade = occlusion(xs,ds)
     shade *= 1-.34*np.exp(-((r-.55)/.114)**2)*smooth(.96,1.05,bay)
     moss *= shade[:,None]
@@ -532,6 +554,191 @@ def root_flares(roots):
     patches("Buttress roots",textured("Exposed roots","knotted_pine_bark"),v[:,None]+[0,9,10,0,10,1],
             POSITION=pos.reshape(-1,3),NORMAL=n.reshape(-1,3),
             TEXCOORD_0=uv.reshape(-1,2),COLOR_0=colour.reshape(-1,3))
+
+
+def stand(x,d,b):
+    # Four scales. Height of vegetation tracks soil depth and exposure.
+    if d < 58 or (abs(x)<14 and d<62):
+        return 1,1
+    if b>18:
+        undulation = .5+.5*sin(.103*x+.130*d+.3*cos(.14*x))
+        return .67+.24*undulation,.73+.55*undulation
+    old = .50 + .23*sin(.136*x-.12*d) + .21*cos(.104*d+.185*x) + .18*sin(.347*x+.19*d)
+    mature = .56 + .30*cos(.085*x+.148*d)+.18*sin(.096*x-.067*d)
+    # Rocky point, sheltered inlet and a broken margin of young birches.
+    gap = max(np.exp(-((x+15)/14)**2-((d-146)/12)**2),
+              np.exp(-((x-29)/13)**2-((d-75)/12)**2),
+              np.exp(-((x+33)/13)**2-((d-94)/10)**2))
+    t = float(smooth(.6,9,b))
+    age = (.39+.28*old+.5*mature) * (.66+.34*t) * (1.-.75*gap)
+    density = (.33+.85*old)*(.32+.68*t)*(1.-.98*gap)
+    if d>76 and d<97 and x<0 and x>-31:
+        return 0,0
+    return min(density,1.), age
+
+def occupant(x,d):
+    return (sin(49.61*x+83.87*d)*22468.39) % 1
+
+def granite():
+    # Long fractured ledges point along the same axis as the spur.
+    local = random.Random(3001)
+    def height(x,d):
+        return float(surface(x,d,trail(x,d)))
+    for i in range(120):
+        x=local.uniform(-45,-8)
+        d=local.uniform(76,99)
+        edge=bank(x,d)
+        if not (-1.9<edge<2.8): continue
+        w=local.uniform(.39,1.84)
+        y=max(WATER-.62*w,height(x,d)-.17*w)
+        place(template("rocks",local.randrange(4)),x,y,d,local.uniform(1.05,1.53),w*.85,w*.55,w*1.48)
+    for x,d,s,i in [(-27,90,.98,12),(-26.1,89,.63,2),(-25,88,.58,60),(-21.7,88.9,.55,18),(-17.7,85,.42,2),(-24,91,.83,18),(-23.3,88.2,.72,56),(-28.5,91,.74,58)]:
+        if bank(x,d)<.65: continue
+        place(template("trees",i),x,height(x,d)-.39,d,local.uniform(0,tau),1.2*s,s,1.17*s)
+    for i in range(128):
+        x=local.uniform(-30.,-9.)
+        d=local.uniform(79,98)
+        if bank(x,d)<.29: continue
+        s=local.uniform(.33,1.05)
+        place(template("understory",1),x,height(x,d)-.19*s,d,local.uniform(0,tau),s,s*.81,s)
+
+def deciduous_groves():
+    # The eaves of four small stands use true branches and close leaf sprays.
+    # Aspen has a narrow high crown. Silver birch has drooping outer twigs.
+    local = random.Random(3317)
+    unif = local.uniform
+    def broadleaf(birch, variant):
+        p,n,uv,rgb,bend,faces=[],[],[],[],[],[]
+        leader=unif(-.102,.102)
+        wave=unif(-1.,1.)
+        def stem(t):
+            return np.array([leader*10*t+.105*sin(6*t)*wave,10*t,.33*wave*t+.18*sin(5*t)])
+        def tube(a,b,r,s,tint,sections):
+            axis=b-a
+            axis=axis/np.linalg.norm(axis)
+            tangent=np.cross(axis,[1,0,0])
+            tangent/=np.linalg.norm(tangent)
+            normal=np.cross(axis,tangent)
+            start=len(p)
+            for i in range(sections):
+                angle=tau*i/sections
+                out=cos(angle)*tangent+sin(angle)*normal
+                for center,rad in [(a,r),(b,s)]:
+                    k=len(p)
+                    pt=center+rad*out
+                    p.append(pt)
+                    n.append(out)
+                    uv.append([0.,0.])
+                    rgb.append(np.array(tint)*(unif(.69,1.) if rad>.047 and local.random()>.032 else .48))
+                    bend.append([.0015*pt[1]**2,0.])
+                k=start+i*2
+                j=start+(i+1)%sections*2
+                faces.extend([k,j,j+1,k,j+1,k+1])
+        for i in range(58):
+            t=i/58
+            r=.139*(1.-t)**.82+.009
+            s=.139*(1.-t-1/58)**.82+.009
+            tone=([.66,.645,.53] if birch else [.23,.258,.172]) if t>.093 else [.128,.105,.086]
+            if birch and i%7==3: tone=[.23,.20,.18]
+            tube(stem(t),stem(t+1/58),r,s,tone,8)
+        branches=[]
+        count=31 if birch else 36
+        for i in range(count):
+            t=mix(.28 if birch else .39,.97,(i+unif(0.,.9))/count)
+            a=i*2.39+unif(-.35,.35)
+            side=np.array([cos(a),0,sin(a)])
+            broad= (1.-(t-.23)**3*2.03) if birch else np.sqrt(max(.0,1.-((t-.615)/.375)**2))
+            length=unif(1.24,2.34)*broad
+            up=np.array([0.,min(unif(.65,1.66),(.99-t)*8),0.])
+            root=stem(t)
+            mid=root+side*length*.46+up*.62
+            tip=root+side*length+up
+            tube(root,mid,.036*(1.3-t),.018*(1.3-t),[.14,.102,.069],4)
+            tube(mid,tip,.018*(1.3-t),.005,[.061,.048,.036],4)
+            branches.append((t,a,mid,tip))
+        timber=primitive(bark,faces,POSITION=p,NORMAL=n,TEXCOORD_0=uv,COLOR_0=rgb,TEXCOORD_1=bend)
+        p,n,uv,rgb,bend,faces=[],[],[],[],[],[]
+        for t,a,mid,tip in branches:
+            for j in range(19):
+                angle=a+unif(-1.61,1.61)
+                root=mid+unif(.03,1.09)*(tip-mid)
+                reach=unif(.32,1.)*(1 if birch else .91)
+                v=np.array([cos(angle)*reach,unif(-1.12,.39) if birch else unif(-.44,.78),sin(angle)*reach])
+                across=unif(.14,.41)*np.array([-sin(angle),unif(-.77,.77),cos(angle)])
+                tint=unif(.52,1.03)*(.55+.55*t)*np.array([.88,1.,.61] if birch else [.62,.81,.65])
+                first=len(p)
+                for q in (0.,.5,1.):
+                    for sign in (-1,1):
+                        lobe=root+v*q+across*sign*(1.-.26*q)
+                        lobe[1]+=.22*sin(q*3.14)
+                        p.append(lobe)
+                        n.append([.51*cos(angle+sign*.71),.86,.51*sin(angle+sign*.71)])
+                        rgb.append(tint*(.70+.30*q))
+                        uv.append([.69+.16*sign,.66-.64*q])
+                        bend.append([.0015*lobe[1]**2+.023*q,.04*q])
+                faces.extend(first+j for j in [0,1,2,1,3,2,2,3,4,3,5,4])
+        sprays=primitive(leaves,faces,POSITION=p,NORMAL=n,TEXCOORD_0=uv,COLOR_0=rgb,TEXCOORD_1=bend)
+        label=('Silver birch ' if birch else 'Aspen ')+str(variant)
+        return put("meshes",dict(name=label,primitives=[timber,sprays]))
+    bark=put('materials',dict(name="Dark bark",pbrMetallicRoughness=dict(metallicFactor=0,roughnessFactor=.94)))
+    leaves=material('trees',original('trees')[0]['meshes'][57]['primitives'][0]['material'])
+    canopies=[[broadleaf(kind,i) for i in range(3)] for kind in (False,True)]
+    placed=[]
+    for cx,cd,rad,amount,kind in [(-31,92,6,9,1),(-40,80,7.3,11,0),(-34,89,6,6,0),
+                   (25,74,7.,14,1),(33,75,7.,11,0),(29,84,6,12,1),(-42,132,9.,12,1),
+                   (12,55,4.,7,1),(-13,56,4.,9,1),(-7,130,6,10,0),(37,104,10,12,1),(-22,81,4,3,1),(-30,84,5.,5,1),(22,67,6.,5,1)]:
+        for i in range(amount*6):
+            if amount==0:break
+            x,d=cx+unif(-rad,rad),cd+unif(-rad,rad)
+            edge=bank(x,d)
+            if edge<.97 or edge>9.9 or (d<61 and abs(x-pier_x)<11.6):continue
+            if any((u-x)**2+(w-d)**2<2.8 for u,w in placed):continue
+            y=float(surface(x,d,trail(x,d)))
+            s=unif(.52,1.17)*(.56+.48*smooth(.65,5.,edge))
+            if d<60: s*=.78
+            width=s*unif(.82,1.23)
+            place(local.choice(canopies[kind]),x,y-.40,d,unif(0,tau),width,s,width)
+            amount-=1
+            placed.append((x,d))
+    assert placed
+
+def heath():
+    # Clusters of low Vaccinium-like foliage follow shallow pockets in the rock
+    # and columns of light on the wooded side of the final switchback.
+    r=random.Random(920)
+    sample=r.uniform
+    p,n,uv,rgb,bend,faces=[],[],[],[],[],[]
+    anchors=[]
+    for cx,cd,rad in [(-7,43,4),(-4.8,40.5,2.1),(3,41,4),(12.8,46,2.),(-10,49,2.2),
+                     (18.,58.,4.7),(-23,87,7),(-29,89,6),(26,74,7),(-13,56,4.2)]:
+        for i in range(12):
+            x0,d0=cx+sample(-rad,rad),cd+sample(-rad,rad)
+            for _ in range(13):
+                anchors.append([x0+sample(-1.35,1.35),d0+sample(-.64,.64)])
+    x,d=np.transpose(anchors)
+    path=trail(x,d)
+    y=surface(x,d,path)
+    keep=(y>WATER+.11)&(path[0]>1.45)&(cove(x,d)>1.17)&(d>39.6)
+    for x,d,y in zip(x[keep],d[keep],y[keep]):
+        dry=d>65 or .31*sin(.82*x)+sin(1.33*d)>.5
+        h=sample(.16,.42) if not dry else sample(.1,.26)
+        tone=np.array([.74,.94,.46] if not dry else [1.,.88,.41])*sample(.66,1.)
+        for _ in range(11):
+            a=sample(0,tau)
+            length=sample(.11,.29)
+            width=sample(.054,.103)
+            top=h*sample(.61,1.18)
+            k=len(p)
+            for q in (0.,.5,1.):
+                for sign in (-1,1):
+                    p.append([x+length*q*cos(a)-width*sign*sin(a),y-.052+top*q+.09*sin(q*2.7),-d+length*q*sin(a)+width*sign*cos(a)])
+                    n.append([.5*cos(a+.5*sign),.866,.5*sin(a+.5*sign)])
+                    uv.append([.69+.16*sign,.66-.64*q])
+                    rgb.append(tone*(.35+.63*q))
+                    bend.append([.03*q,.013*q])
+            faces.extend(k+j for j in [0,1,2,1,3,2,2,3,4,3,5,4])
+    leaf_material = original('trees')[0]['meshes'][57]['primitives'][0]['material']
+    patches('Heath',material('trees',leaf_material),faces,POSITION=p,NORMAL=n,TEXCOORD_0=uv,COLOR_0=rgb,TEXCOORD_1=bend)
 
 
 def foliage(shore):
@@ -610,7 +817,10 @@ def foliage(shore):
         yaw, height = rnd(0,tau),s*rnd(.81,1.24)
         if i in (0,2,12,48):
             height = max(1.05,height)
-        place(template("trees",i),x,base,d,yaw,s,height,s)
+        den,age = stand(x,d,bank(x,d))
+        if occupant(x,d)<den:
+            xz = s*(.33+.67*age)
+            place(template("trees",i),x,base,d,yaw,xz,height*age,xz)
     root_flares(roots)
 
     # Offset the mossy rock faces by their footprint so the walkable strip stays clear.
@@ -1014,7 +1224,7 @@ def ridge_atlas():
     # Conifers, birches and two kinds of sedge share a single cutout.
     atlas = Image.new("RGBA", (2048, 640), (26,39,33,0))
     draw = ImageDraw.Draw(atlas)
-    for i,(shape,depth) in enumerate([(.84,.9),(.36,.63),(.57,.84),(.69,.74)]):
+    for i,(shape,depth) in enumerate([(.85,.96),(.27,.44),(.65,.94),(.85,.85)]):
         x0 = i*256+128
         draw.polygon([(x0-4,637),(x0,11),(x0+4,637)],(44,37,32))
         draw.polygon([(x0-3,637),(x0,215),(x0+1,637)],(67,55,43))
@@ -1043,7 +1253,7 @@ def ridge_atlas():
                                   col,width=int(length*.09)+1)
     for i in (4,5):
         x0 = i*256+128
-        draw.polygon([(x0-3,637),(x0,37),(x0+4,637)],(87,87,77))
+        draw.polygon([(x0-4,637),(x0,37),(x0+4,637)],(181,182,168) if i==4 else (98,101,83))
         draw.polygon([(x0-3,637),(x0,104),(x0,637)],(136,135,118))
         bark = random.Random(945+i)
         for _ in range(52):
@@ -1053,8 +1263,8 @@ def ridge_atlas():
         # Branches rise outwards, then trail down in loose groups of leaves.
         for j in reversed(range(37)):
             t = (j+rnd(-.5,.5))/37
-            y0 = 96+t*(392 if i==4 else 336)
-            reach = (-1)**j*(19+74*sin(t*2.7))*rnd(.17 if j%5==1 else .32,1.01)
+            y0 = 96+t*(408 if i==4 else 294)
+            reach = (-1)**j*(19+(74*sin(t*2.7) if i==4 else 82*sin(.31+2.67*t)**.54))*rnd(.17 if j%5==1 else .32,1.01)
             rise = min(y0-36,rnd(72,137))
             draw.line([(x0,y0),(x0+.66*reach,y0-.42*rise),(x0+reach,y0-rise)],(84,79,64),width=2)
             for _ in range(15):
@@ -1094,15 +1304,23 @@ def ridge():
     mat = ridge_atlas()
     rng.seed(4658)
     x,d = np.meshgrid(np.arange(-71,74,1.63), np.arange(22.9,170,1.63))
+    x,d = x.ravel(),d.ravel()
+    bx,bd = np.meshgrid(np.arange(-137,140,2.72),np.arange(64,219,2.72))
+    inland = bank(bx,bd)
+    second = (inland>18.) & (inland<78.) & ((bd>85)|(abs(bx)<99))
+    x,d = np.r_[x,bx[second]],np.r_[d,bd[second]]
     x = x.ravel()+[rnd(0,1.63) for _ in range(x.size)]
     d = d.ravel()+[rnd(0,1.63) for _ in range(d.size)]
     inland = bank(x,d)
     dist = np.hypot(x-pier_x,d-53)
-    keep = ((d>=48)&(dist>16)&(inland>1.15)&(inland<18.)) | ((d<48)&(abs(x)>16)&(abs(x)<32))
+    keep = ((d>=48)&(dist>16)&(inland>1.15)&(inland<77.)) | ((d<48)&(abs(x)>16)&(abs(x)<32))
     x,d,dist = x[keep],d[keep],dist[keep]
     h = surface(x,d,trail(x,d))
     idx,pos,norm,uv,colors,bend = [],[],[],[],[],[]
     for x,d,r,y,b in zip(x,d,dist,h,inland[keep]):
+        den,age = stand(x,d,b)
+        if occupant(x,d)>=den:
+            continue
         a = (x-pier_x)/r
         c = (d-53)/r
         if d<48:
@@ -1111,23 +1329,51 @@ def ridge():
         # Mature trees share a skyline with their neighbours. Birch groves follow
         # sheltered low banks, with a cooler layer of conifers behind them.
         grove = sin(.22*x+.12*d)+.74*sin(.32*d-.13*x)+.38*cos(.71*x+.53*d)
-        birch = d>48 and b<12.5 and grove>rnd(.08,.94)
+        soil = .5+.5*sin(.184*x-.085*d+.32*cos(.31*x))
+        moist = smooth(10.,1.7,b)
+        pioneer = np.exp(-((x-28)/15)**2 - ((d-78)/19)**2)
+        deciduous = d>51 and b<24 and grove+.66*moist+1.7*pioneer>rnd(.78,1.64)
+        aspen = deciduous and soil>.64 and b>2.9
+        spruce = not deciduous and (soil-.53*moist+rnd(-.20,.20)>.21 or b>26)
         top = (13.1+3.27*sin(.113*x+.086*d)+2.3*sin(.082*d-.22*x)
                +1.31*sin(.47*x-.35*d))*(1-.2*smooth(50,102,r))
         height = top*rnd(.56,1.25)*(.4+.61*smooth(1.15,9,b))
-        if birch:
-            height *= .87
-        width = height*(rnd(.22,.33) if birch else rnd(.157,.286))
+        height *= age
+        if deciduous:
+            height *= .88
+        width = height*(rnd(.245,.39) if deciduous else rnd(.174,.295))
         shade = np.array([.94+.08*grove,1.,.98-.09*grove])*rnd(.62,1.27)
-        u = rng.randrange(4,6) if birch else rng.randrange(4)
+        u = (5 if aspen else 4) if deciduous else (rng.choice([0,2,3]) if spruce else 1)
+        if spruce:
+            shade *= [.64,.78,.85]
+            width *= .91
+        elif aspen:
+            shade *= [.82,1.,1.18]
+            width *= .86
+        elif deciduous:
+            shade *= [1.25,1.16,.83]
+        else:
+            width *= 1.10
+            shade *= [.91,.98,1.02]
+        if d>109:
+            # Leave a shallow valley between the headlands, visible from the path.
+            valley=np.exp(-((x+15.)/22.)**2-((d-152)/24.)**2)
+            height *= (1.-.62*valley)
+            width *= (1.-.48*valley)
+        if b>16:
+            height *= .77+.22*sin(.06*x-.17*d)
+            shade *= .78
+        if b>18:
+            width *= 1.05
+            shade *= [.85,.95,1.07]
         lean = height*rnd(-.059,.059)
         # Replace the front rank with branched trees on the headlands.
         if (d>=48 and b<4.8 and r<43) or (d<48 and abs(x)<19):
             continue
-        if d>=48 and ((r<27 and b<11) or (b<10 and rng.random()<.14)):
-            model = rng.choice([56,58]) if birch else rng.choice([64,66,68,72,76,80])
-            sy = height/(4.7 if birch else 12.1)
-            sx = width/(2.4 if birch else 2.95)
+        if d>=48 and ((r<27 and b<11) or (b<10 and rng.random()<.09)):
+            model = rng.choice([56,58]) if deciduous else rng.choice([64,66,68,72,76,80])
+            sy = height/(4.7 if deciduous else 12.1)
+            sx = width/(2.4 if deciduous else 2.95)
             place(template("trees",model),x,y-.39,d,rnd(0,tau),sx,sy,sx)
             continue
         # Bow the distant crowns toward the lake. Normals wrap around
@@ -1182,6 +1428,9 @@ def bake(shore):
         cache.cache_clear()
     foliage(shore)
     if shore:
+        granite()
+        deciduous_groves()
+        heath()
         jetty()
         reeds()
     paving(shore)

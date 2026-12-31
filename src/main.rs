@@ -31,6 +31,7 @@ mod pacing;
 mod portal;
 #[cfg(test)]
 mod preview;
+mod sauna;
 mod scene;
 mod seating;
 mod silhouette;
@@ -127,6 +128,7 @@ fn setup(app: &mut App) {
     handling::install(app);
     library::install(app);
     home::install(app);
+    sauna::install(app);
     lift::panel::install(app);
     app.add_systems(
         PostUpdate,
@@ -372,6 +374,18 @@ fn present(
         "Предметы    ·    Удерживай E или ЛКМ, чтобы взять    ·    Колесо   Повернуть    ·    F2   Готово"
     } else if walk.near_desk() {
         "PgUp / PgDn   Высота    ·    M + 1 / 2 / 3   Запомнить    ·    1 / 2 / 3   Применить"
+    } else if garden::cookhouse(walk.position) {
+        "Летняя кухня     /     M   Звук     ·     R   Домой     ·     Esc   Выйти"
+    } else if garden::banya(walk.position) {
+        if walk.position.x < -8.37 && walk.position.y > -13.04 {
+            "Душевая     /     M   Звук     ·     R   Домой     ·     Esc   Выйти"
+        } else if walk.position.y < -12.68 {
+            "Парная     /     M   Звук     ·     R   Домой     ·     Esc   Выйти"
+        } else {
+            "Баня     /     M   Звук     ·     R   Домой     ·     Esc   Выйти"
+        }
+    } else if walk.indoors() && walk.position.x > 3.31 && walk.position.y > 6. {
+        "Библиотека     /     M   Звук     ·     R   Вернуться     ·     Esc   Выйти"
     } else if walk.indoors() && walk.position.x > 1.8 && walk.position.y > 6.62 {
         "Прихожая     /     Пройди через дверь, чтобы выйти в сад     ·     M   Звук     ·     Esc   Выйти"
     } else if !walk.indoors() && !walk.on_deck() {
@@ -382,9 +396,9 @@ fn present(
         }
     } else if walk.on_deck() {
         if walk.wind {
-            "Терраса   ·   Лестница слева у стены      /      B   Выключить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
+            "Терраса   ·   Слева спуск к бане, справа кухня      /      B   Выключить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
         } else {
-            "Терраса   ·   Лестница слева у стены      /      B   Включить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
+            "Терраса   ·   Слева спуск к бане, справа кухня      /      B   Включить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
         }
     } else {
         "WASD   Ходить    ·    Shift   Быстрее    ·    ПКМ или стрелки   Осмотр    ·    E   Действие    ·    M   Звук    ·    T   Время суток    ·    Удерживай E   Взять    ·    F11   Полный экран    ·    Esc   Выход"

@@ -348,8 +348,13 @@ pub fn furnish(
         (2.24, 1.85, -1.39, 23300., 4.45),
         (2.77, 2.35, 3.93, 5600., 3.65),
         (-3.82, 2.03, 7.12, 13200., 3.2),
+        (4.72, 1.82, 6.81, 4100., 2.42),
+        (8.47, 2.24, -4.22, 18500., 4.12),
+        (-6.57, 1.93, -11.54, 6300., 2.94),
+        (-9.34, 1.98, -11.75, 3850., 2.48),
+        (-8.01, 1.76, -13.88, 3800., 2.72),
     ] {
-        commands.spawn((
+        let mut fill = commands.spawn((
             Fixture::Skylight(lumens),
             PointLight {
                 color: Color::srgb(0.82, 0.91, 1.),
@@ -360,17 +365,32 @@ pub fn furnish(
             },
             Transform::from_xyz(x, y, z),
         ));
+        if z < -13. {
+            fill.insert(VolumetricLight);
+        }
     }
     // Keep wall lights local. The trim already glows in the material.
     for (x, y, z, lumens, range) in [
         (2.46, 2.16, 10.26, 1820., 3.12),
         (-3.96, 1.44, 5.67, 3380., 4.51),
-        (4.31, 2.52, 7.26, 2650., 2.24),
+        (4.02, 1.39, 6.30, 1680., 2.24),
+        (8.39, 1.97, -5.14, 3350., 3.80),
+        (9.50, 2.25, -2.65, 2280., 3.50),
+        (-6.89, 2.09, -11.57, 1750., 2.80),
+        (-9.45, 2.00, -11.96, 1820., 2.40),
+        (-7.715, 1.72, -14.33, 1540., 2.91),
+        (-6.46, 0.46, -13.55, 870., 1.98),
+        (5.52, 1.02, -4.58, 780., 2.54),
+        (-4.31, 0.92, -10.74, 1280., 2.94),
+        (6.09, 1.79, -4.61, 850., 2.37),
+        (6.09, 1.79, -3.09, 850., 2.37),
+        (-4.94, 1.67, -12.24, 1050., 2.57),
+        (-4.94, 1.67, -10.72, 1050., 2.57),
         (3.42, 2.67, 3.78, 2130., 2.91),
         (0., 2.54, 6.53, 1560., 3.71),
         (2.22, 2.54, 7.63, 1240., 2.64),
     ] {
-        commands.spawn((
+        let mut fixture = commands.spawn((
             Fixture::Lamp(lumens),
             crate::silhouette::lights(),
             PointLight {
@@ -383,6 +403,9 @@ pub fn furnish(
             },
             Transform::from_xyz(x, y, z),
         ));
+        if z < -14. {
+            fixture.insert(VolumetricLight);
+        }
     }
 }
 
@@ -503,7 +526,7 @@ pub fn daylight(
     mut probe: Single<&mut GeneratedEnvironmentMapLight>,
     mut reflections: Single<&mut EnvironmentMapLight>,
     mut sunlight: Single<(&mut DirectionalLight, &mut Transform)>,
-    mut lamps: Query<(&Fixture, &mut PointLight)>,
+    mut lamps: Query<(&Fixture, &mut PointLight, Has<VolumetricLight>)>,
     mut ambient: ResMut<GlobalAmbientLight>,
 ) {
     let (image, brightness, intensity, lux, color, position, interior) = match walk.light {
@@ -576,17 +599,34 @@ pub fn daylight(
         start: 6.5 + open * 13.5,
         end: 38. + open * 135.,
     };
+    // Keep the cottage clear. The dip between the two wooded banks needs
+    // enough aerial perspective to separate it from the trees on the point.
+    let day_haze = DAY_HAZE.mix(&Color::srgba(0.55, 0.65, 0.71, 0.70), open);
+    if walk.light == Light::Day {
+        fog.color = day_haze;
+    }
     let bounce = match walk.light {
         Light::Day => 1.,
         Light::Dawn => 0.36,
         Light::Sunset => 0.49,
         Light::Dusk => 0.045,
     };
+    // Bevy only scatters point lights with a shadow map. Keep just one
+    // shadowed steam-room light, and only while someone is in the bathhouse.
+    let banya = crate::garden::banya(walk.position);
+    let shadows = |l: &Fixture, volumetric: bool| {
+        if volumetric {
+            banya && matches!(l, Fixture::Lamp(_)) == (interior > 0.)
+        } else {
+            interior > 0. && matches!(l, Fixture::Lamp(lumens) if *lumens > 8000.)
+        }
+    };
     if probe.environment_map == *image
         && sky.brightness == brightness
-        && !lamps
-            .iter()
-            .any(|(l, bulb)| bulb.intensity != l.intensity(interior, bounce))
+        && !lamps.iter().any(|(l, bulb, vol)| {
+            bulb.intensity != l.intensity(interior, bounce)
+                || bulb.shadow_maps_enabled != shadows(l, vol)
+        })
     {
         return;
     }
@@ -598,7 +638,7 @@ pub fn daylight(
     };
     fog.color = match walk.light {
         Light::Dawn => Color::srgba(0.86, 0.64, 0.65, 0.38),
-        Light::Day => DAY_HAZE,
+        Light::Day => day_haze,
         Light::Sunset => Color::srgba(0.6, 0.55, 0.49, 0.26),
         Light::Dusk => Color::srgba(0.22, 0.31, 0.48, 0.44),
     };
@@ -610,10 +650,9 @@ pub fn daylight(
     sun.illuminance = lux;
     sun.color = color;
     **transform = Transform::from_translation(position).looking_at(Vec3::ZERO, Vec3::Y);
-    for (fixture, mut lamp) in &mut lamps {
+    for (fixture, mut lamp, vol) in &mut lamps {
         lamp.intensity = fixture.intensity(interior, bounce);
-        lamp.shadow_maps_enabled =
-            interior > 0. && matches!(fixture, Fixture::Lamp(lumens) if *lumens > 8000.);
+        lamp.shadow_maps_enabled = shadows(fixture, vol);
         if let Fixture::Skylight(_) = fixture {
             lamp.color = match walk.light {
                 Light::Sunset => Color::srgb(1., 0.77, 0.57),
@@ -867,6 +906,7 @@ pub fn loaded(
         if matches!(
             name.0.as_str(),
             "Warm inset"
+                | "Amber opal"
                 | "Lantern diffuser"
                 | "industrial_wall_sconce_bulb"
                 | "modern_ceiling_lamp_01_glass"

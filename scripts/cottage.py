@@ -1124,12 +1124,14 @@ def layout():
     for name in ['books','phone','laptop','notebook','notebook-closed','vase-a','vase-b','vase-c']:
         parts[name]['body']['surface']=True
     add('wing','house/rooms')
-    add('bath','house/bath')
+    add('bath','house/bath',[-5.06,-.12,-4.34],180)
     for name,x,z,width,angle in [('bedroom-door',-2.55,5.039,1.116,73),
                                  ('bath-door',3.214,7.449,.918,163)]:
         center=f.add((x,.018,z),rot((0,0,-width/2),math.radians(angle)))
         add(name,'house/'+name,center,angle,[.055,2.34,width])
-    add('kitchen','house/kitchen',[4.105,0,3.78],-90)
+    parts['library-door']=parts.pop('bath-door')
+    parts['library-door']['id']='library-door'
+    add('kitchen','house/kitchen',[10.76,0,-3.85],-90)
     add('clothes','house/wardrobe')
     add('sofa','furniture/sofa',[0,0,5.18],0,[2.3,.463,.962],flat=True)
     parts['sofa']['body'].update(mode='slide',kg=83)
