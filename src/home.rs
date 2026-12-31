@@ -388,6 +388,7 @@ fn doors_meet_and_hinge_stays_still() {
     for (name, side) in [("slider-left", -1.), ("slider-right", 1.)] {
         let (leaf, body) = from_layout(name);
         assert!(leaf.open.translation.x.abs() + body.half().x < 2.997);
+        assert!(leaf.open.translation.y + body.half().y * 2. < 2.546);
         let edge = leaf.pose(1.).translation.x * side - body.half().x;
         assert!((0.0..0.001).contains(&edge));
     }
@@ -536,8 +537,18 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let eye = Vec3::new(x + dx, base + 1.50, z + dz);
             let at = Vec3::new(x, base + 1.15, z);
+            // Step back for both photos to fit the lintel and the sill in
+            // the normal game lens. Approach the handle for the actual E press.
+            let eye = at + Vec3::new(dx, 0., dz).normalize() * 2.38 + Vec3::Y * 0.16;
+            let approach = |app: &mut App| {
+                let mut walk = app.world_mut().resource_mut::<Walk>();
+                walk.position = Vec2::new(x + dx, z + dz);
+                walk.eye = 1.50;
+                let d = at - walk.camera().translation;
+                walk.pitch = d.y.atan2(d.xz().length());
+                assert_eq!(near(&walk), Some(i), "{name}");
+            };
             shot(
                 &mut app,
                 &image,
@@ -546,8 +557,8 @@ mod tests {
                 at,
                 Light::Day,
             );
+            approach(&mut app);
             let walk = app.world().resource::<Walk>();
-            assert_eq!(near(walk), Some(i), "{name}");
             assert!(walk.room.clear(at.xz()), "open {name}");
             toggle(&mut app);
             assert_eq!(
@@ -567,6 +578,7 @@ mod tests {
                 at,
                 Light::Day,
             );
+            approach(&mut app);
             toggle(&mut app);
             assert_eq!(
                 app.world().resource::<Home>().doors[i].t,

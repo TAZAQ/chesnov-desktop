@@ -8,6 +8,7 @@ const NX: usize = 481;
 const NZ: usize = 701;
 const GRID: &[u8; 3 * NX * NZ] = include_bytes!("../assets/garden.bin");
 pub const DOOR: f32 = 2.46;
+#[cfg(test)]
 pub const WEST: f32 = -2.735;
 pub const BAY_EAST: f32 = 5.4;
 const GAZEBO: Vec2 = Vec2::new(-14.19, -12.50);
