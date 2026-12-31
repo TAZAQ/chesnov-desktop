@@ -1,13 +1,20 @@
 //! The contact normal points from the struck body towards the ball.
 //! Linear impulses are in world space, torque is about the ceiling anchor.
-use super::{Ball, Bodies, Body, Hands, Mode, Motion, Walk, ball, open_space};
+use super::{Ball, Bodies, Body, Hands, Mode, Motion, Walk, ball, prop_space};
 use crate::world::Room;
 use bevy::prelude::*;
 
 #[derive(Clone, Copy)]
 enum Shape {
-    Prop { body: Body, laptop: bool },
-    Pendant { rest: Transform, scale: f32 },
+    Prop {
+        body: Body,
+        laptop: bool,
+        display: bool,
+    },
+    Pendant {
+        rest: Transform,
+        scale: f32,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -30,11 +37,25 @@ impl Target {
         Self {
             id,
             pose,
-            shape: Shape::Prop { body, laptop },
+            shape: Shape::Prop {
+                body,
+                laptop,
+                display: false,
+            },
             velocity: Vec3::ZERO,
         }
     }
 
+    pub fn display(id: Entity, body: Body, pose: Transform) -> Self {
+        Self {
+            shape: Shape::Prop {
+                body,
+                laptop: false,
+                display: true,
+            },
+            ..Self::prop(id, body, pose, false)
+        }
+    }
     pub fn pendant(id: Entity, pose: Transform, rest: Transform, scale: f32) -> Self {
         Self {
             id,
@@ -47,9 +68,37 @@ impl Target {
     pub(super) fn contact(&self, p: Vec3) -> Option<(Vec3, f32)> {
         let frame = self.pose;
         match self.shape {
+            Shape::Prop { display: true, .. } => {
+                let mut hit = ball::overlap(
+                    p,
+                    Body::fixed([0.378, 0.026, 0.228]),
+                    frame * Transform::from_xyz(0., 0., -0.012),
+                )
+                .or_else(|| {
+                    ball::overlap(
+                        p,
+                        Body::fixed([0.058, 0.389, 0.058]),
+                        frame * Transform::from_xyz(0., 0.026, -0.074),
+                    )
+                });
+                for i in -2..=2 {
+                    let x = i as f32 * 0.162;
+                    let slice = frame
+                        * Transform::from_xyz(x, 0.214, x * x / 3.6 - 0.024)
+                            .with_rotation(Quat::from_rotation_y(-x / 1.8));
+                    if let Some(contact) =
+                        ball::overlap(p, Body::fixed([0.165, 0.364, 0.044]), slice)
+                        && hit.is_none_or(|h| h.1 < contact.1)
+                    {
+                        hit = Some(contact);
+                    }
+                }
+                hit
+            }
             Shape::Prop {
                 body,
                 laptop: false,
+                ..
             } => ball::overlap(p, body, frame),
             Shape::Prop { laptop: true, .. } => {
                 let base = ball::overlap(p, Body::fixed([0.382, 0.021, 0.261]), frame);
@@ -159,17 +208,21 @@ fn advance(i: usize, h: f32, room: &mut Room, bodies: &Bodies) -> Option<(Entity
     let mut support = None;
     let mut top = room.floor(pos.xz());
     let mut soft = false;
+    let mut polished = false;
     let mut overhang = Vec3::ZERO;
     for (id, b, g, _) in bodies {
-        if !b.surface || id == a.id {
+        let b = &room.face(id, *b);
+        if !b.surface || id == a.id || super::carried_by(id, a.id, bodies) {
             continue;
         }
         let base = g.compute_transform();
         let center = (base.rotation.inverse() * (pos - base.translation)).xz();
-        let local = center.abs();
-        let inset = body.limits(pose, *b, base);
-        let edge = 2. * b.half().xz() - inset;
-        if local.cmpge(edge).any() {
+        // A projected box test alone leaves false contacts at rotated corners.
+        let projected = Transform {
+            translation: pos.with_y(base.translation.y + b.gap),
+            ..pose
+        };
+        if !body.overlaps(projected, *b, base) {
             continue;
         }
         let at = Transform {
@@ -184,8 +237,40 @@ fn advance(i: usize, h: f32, room: &mut Room, bodies: &Bodies) -> Option<(Entity
             top = y;
             support = Some((id, base));
             soft = cloth;
-            let beyond = center - center.clamp(-b.half().xz(), b.half().xz());
+            polished = room.polished == Some(id);
+            let mass =
+                center + (base.rotation.inverse() * pose.rotation * room.center_of_mass(a.id)).xz();
+            let beyond = b.overhang(mass);
             overhang = base.rotation * Vec3::new(beyond.x, 0., beyond.y);
+        }
+    }
+    // Never freeze at the height of the last valid hand pose over the
+    // terrace rail. Let gravity carry the object down one of its sides.
+    for &(rail, base) in &room.ball_parts {
+        if rail.size[1] != 1.79 {
+            continue;
+        }
+        let local = (base.rotation.inverse() * (pos - base.translation)).xz();
+        let span = 2. * rail.half().xz() - body.limits(pose, rail, base);
+        if local.abs().cmplt(span).all() {
+            let axis = if span.x < span.y {
+                Vec3::X * local.x.signum()
+            } else {
+                Vec3::Z * local.y.signum()
+            };
+            let cap = base.translation.y + rail.size[1];
+            if old.y >= cap - 0.002 && cap >= top {
+                top = cap;
+                overhang = axis;
+                support = None;
+            } else if old.y < cap {
+                let d = if span.x < span.y {
+                    span.x - local.x.abs()
+                } else {
+                    span.y - local.y.abs()
+                };
+                pos += axis * (d + 0.002);
+            }
         }
     }
     velocity.y -= GRAVITY * h;
@@ -197,19 +282,22 @@ fn advance(i: usize, h: f32, room: &mut Room, bodies: &Bodies) -> Option<(Entity
         let friction = if overhang != Vec3::ZERO {
             velocity += overhang.normalize_or_zero() * (GRAVITY * h * 0.45);
             0.
+        } else if polished {
+            0.063 // smooth lacquer once static friction is broken
         } else if soft {
             0.92
         } else {
-            0.36
+            0.18
         };
         let v = velocity.xz();
         let new = v - v.clamp_length_max(friction * normal_speed);
         velocity = Vec3::new(new.x, 0., new.y);
     }
     pose.translation = pos;
-    let blocked = !open_space(pos.xz(), body.half().xz().max_element())
+    let blocked = !prop_space(pos.xz(), body.half().xz().max_element())
         || bodies.iter().any(|(id, b, g, _)| {
             b.mode != Mode::Carry
+                && !super::carried_by(id, a.id, bodies)
                 && !support.is_some_and(|(base, _)| base == id)
                 && body.overlaps(pose, *b, g.compute_transform())
         })
@@ -229,7 +317,10 @@ fn advance(i: usize, h: f32, room: &mut Room, bodies: &Bodies) -> Option<(Entity
     } else {
         for j in 0..room.targets.len() {
             let other = room.targets[j];
-            if i == j {
+            if i == j
+                || support.is_some_and(|(id, _)| id == other.id)
+                || super::carried_by(other.id, a.id, bodies)
+            {
                 continue;
             }
             let Shape::Prop { body: shape, .. } = other.shape else {
@@ -259,7 +350,8 @@ fn advance(i: usize, h: f32, room: &mut Room, bodies: &Bodies) -> Option<(Entity
     }
     room.targets[i].pose = pose;
     room.targets[i].velocity = velocity;
-    support
+    // Keep falling and sliding objects in world space until contact settles.
+    support.filter(|_| velocity == Vec3::ZERO && (pose.translation.y - top).abs() < 0.001)
 }
 
 pub(super) fn pin_mount(
@@ -424,7 +516,7 @@ mod tests {
     fn basketball_rests_on_either_hall_board() {
         let mut room = Room::initial();
         for top in [0.47, 1.975] {
-            let mut t = Transform::from_xyz(1.59, top + 0.39, 4.51);
+            let mut t = Transform::from_xyz(1.59, top + 0.39, 7.72);
             let mut b = Ball::default();
             for _ in 0..192 {
                 b.step(&mut t, 1. / 64., &mut room);
@@ -719,7 +811,7 @@ mod tests {
 
         let plant = id(app.world_mut(), "planter");
         let phone = id(app.world_mut(), "phone");
-        let entrance = Vec2::new(2.72, 4.55);
+        let entrance = Vec2::new(2.72, 7.75);
         aim(
             &mut app,
             entrance,
@@ -727,9 +819,9 @@ mod tests {
             0.31,
             Light::Day,
         );
-        let top = release(&mut app, plant, Vec3::new(1.76, 1.952, 4.75));
+        let top = release(&mut app, plant, Vec3::new(1.76, 1.952, 7.95));
         assert!((top.y - 1.975).abs() < 0.001);
-        let upper = release(&mut app, phone, Vec3::new(1.76, 1.952, 4.35));
+        let upper = release(&mut app, phone, Vec3::new(1.76, 1.952, 7.55));
         let ray = Ray3d::new(
             Vec3::new(2.72, 1.55, upper.z),
             Dir3::new(Vec3::new(-0.96, 0.402, 0.)).unwrap(),
@@ -750,13 +842,13 @@ mod tests {
             -0.72,
             Light::Day,
         );
-        let bench = release(&mut app, phone, Vec3::new(1.60, 0.47, 4.51));
+        let bench = release(&mut app, phone, Vec3::new(1.60, 0.47, 7.72));
         assert!((bench.y - 0.47).abs() < 0.001);
         shot(&mut app, "entry-bench");
-        aim(&mut app, Vec2::new(-1.32, 3.01), 2.08, -0.47, Light::Day);
-        let linen = release(&mut app, laptop, Vec3::new(-2.61, 0.655, 3.32));
+        aim(&mut app, Vec2::new(-1.815, 6.24), 2.08, -0.47, Light::Day);
+        let linen = release(&mut app, laptop, Vec3::new(-3.055, 0.655, 6.55));
         assert!((0.62..0.74).contains(&linen.y));
-        throw(&mut app, Vec3::new(-2.99, 1.38, 4.11), Vec3::ZERO);
+        throw(&mut app, Vec3::new(-3.435, 1.38, 7.34), Vec3::ZERO);
         for _ in 0..80 {
             app.update();
         }

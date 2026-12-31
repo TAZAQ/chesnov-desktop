@@ -68,6 +68,7 @@ pub(super) struct Room {
     filters: [Vec2; PATHS],
     direct: f32,
     open: f32,
+    pub closed: [f32; 2],
     initialized: bool,
 }
 
@@ -81,6 +82,7 @@ impl Default for Room {
             filters: default(),
             direct: 0.,
             open: 0.,
+            closed: [0.; 2],
             initialized: false,
         }
     }
@@ -108,6 +110,17 @@ impl Room {
             .max(((ear.z - BACK + 0.53 - rear * 0.5) / 1.04).clamp(0., 1.));
         if ear.x.abs() > HALF_WIDTH || ear.z > BACK + 0.51 {
             self.open = 1.;
+        }
+        if (WINDOWS..=BACK).contains(&ear.z) && ear.x.abs() <= HALF_WIDTH {
+            self.open *= 1. - self.closed[usize::from(ear.z < (BACK + WINDOWS) * 0.5)];
+            for (i, tap) in self.target.iter_mut().enumerate() {
+                if i / 2 == 1 {
+                    continue;
+                } // the fixed side panes are always closed
+                let t = self.closed[usize::from(i / 2 != 7)];
+                tap.gain *= 1. - 0.78 * t;
+                tap.alpha *= 1. - 0.73 * t;
+            }
         }
         if !self.initialized {
             self.taps = self.target;
@@ -176,5 +189,24 @@ mod tests {
             near.iter().map(|s| s[1] * s[1]).sum::<f32>()
                 > near.iter().map(|s| s[0] * s[0]).sum::<f32>()
         );
+    }
+}
+#[test]
+fn closing_each_door_muffles_its_own_opening() {
+    for (door, ear, direct, other) in [
+        (0, Vec3::new(crate::garden::DOOR, 1.55, BACK - 0.18), 14, 0),
+        (1, Vec3::new(0., 1.55, WINDOWS + 0.18), 0, 14),
+    ] {
+        let mut room = Room::default();
+        room.locate(ear, 0.);
+        let open = room.target;
+        assert!(room.open > 0.);
+        room.closed[door] = 1.;
+        room.locate(ear, 0.);
+        assert_eq!(room.open, 0.);
+        assert!(room.target[direct].gain.length() < open[direct].gain.length() * 0.23);
+        assert!(room.target[direct].alpha < open[direct].alpha);
+        assert_eq!(room.target[other].gain, open[other].gain);
+        assert_eq!(room.target[2].gain, open[2].gain);
     }
 }

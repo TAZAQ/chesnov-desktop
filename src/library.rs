@@ -59,8 +59,14 @@ impl Book {
         Body {
             mode: Mode::Carry,
             kg: 0.64,
+            surface: !self.shelved,
             ..Body::fixed(size)
         }
+    }
+
+    pub(crate) fn spilled(mut self) -> (Self, Body, f32) {
+        self.shelved = false;
+        (self, self.body(), (self.slot % 10) as f32 * 0.055)
     }
 
     fn home(slot: usize, thickness: f32, shelf: Entity) -> impl Bundle {
@@ -130,9 +136,9 @@ fn details(path: &Path) -> Option<(&str, &'static str)> {
 type Choice = Result<Option<PathBuf>, &'static str>;
 
 #[cfg(windows)]
-fn choose() -> Choice {
+pub(crate) fn pick_file(photo: bool) -> Choice {
     use winsafe::{self as w, co, prelude::*};
-    fn dialog() -> w::HrResult<Option<PathBuf>> {
+    fn dialog(photo: bool) -> w::HrResult<Option<PathBuf>> {
         let _com = w::CoInitializeEx(co::COINIT::APARTMENTTHREADED)?;
         let picker = w::CoCreateInstance::<w::IFileOpenDialog>(
             &co::CLSID::FileOpenDialog,
@@ -146,14 +152,19 @@ fn choose() -> Choice {
                 | co::FOS::NOCHANGEDIR
                 | co::FOS::DONTADDTORECENT,
         )?;
-        picker.SetTitle("Добавить книгу в библиотеку")?;
-        let pattern = format!("*.{}", FORMATS.join(";*."));
-        picker.SetFileTypes(&[
-            ("Книги", pattern.as_str()),
-            ("PDF", "*.pdf"),
-            ("EPUB", "*.epub"),
-            ("FictionBook", "*.fb2"),
-        ])?;
+        if photo {
+            picker.SetTitle("Выбрать изображение для рамки")?;
+            picker.SetFileTypes(&[("Фотографии", "*.png;*.jpg;*.jpeg")])?;
+        } else {
+            picker.SetTitle("Добавить книгу в библиотеку")?;
+            let pattern = format!("*.{}", FORMATS.join(";*."));
+            picker.SetFileTypes(&[
+                ("Книги", pattern.as_str()),
+                ("PDF", "*.pdf"),
+                ("EPUB", "*.epub"),
+                ("FictionBook", "*.fb2"),
+            ])?;
+        }
         let owner = w::HWND::GetForegroundWindow()
             .filter(|hwnd| hwnd.GetWindowThreadProcessId().1 == std::process::id())
             .unwrap_or(w::HWND::NULL);
@@ -163,11 +174,11 @@ fn choose() -> Choice {
         let path = picker.GetResult()?.GetDisplayName(co::SIGDN::FILESYSPATH)?;
         Ok(Some(path.into()))
     }
-    dialog().map_err(|_| "Не удалось открыть окно выбора книги")
+    dialog(photo).map_err(|_| "Не удалось открыть окно выбора файла")
 }
 
 #[cfg(not(windows))]
-fn choose() -> Choice {
+pub(crate) fn pick_file(_photo: bool) -> Choice {
     Err("Выбор файлов доступен в Windows")
 }
 
@@ -715,6 +726,7 @@ pub(crate) fn update(
             let message = match lib.remove(book.slot) {
                 Ok(()) => {
                     hands.put_back(id);
+                    crate::handling::unload(&mut commands, id);
                     commands.entity(id).despawn();
                     "Книга убрана из библиотеки"
                 }
@@ -737,7 +749,7 @@ pub(crate) fn update(
                 now + Duration::from_secs(3),
             ));
         } else {
-            lib.picker = Some(std::thread::spawn(choose));
+            lib.picker = Some(std::thread::spawn(|| pick_file(false)));
         }
     }
     if lib.picker.as_ref().is_some_and(JoinHandle::is_finished) {
@@ -782,6 +794,7 @@ pub(crate) fn update(
             if book.shelved || selected.is_some_and(|(e, b)| !b.shelved && e != id) {
                 continue;
             }
+            crate::handling::unload(&mut commands, id);
             commands.entity(id).remove::<Motion>().insert(Book::home(
                 book.slot,
                 book.thickness,

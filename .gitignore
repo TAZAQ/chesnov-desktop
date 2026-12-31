@@ -1,6 +1,9 @@
 /target/
 /dist/
 /.local/
+__pycache__/
+picture-[01].png
+picture-[01].new.png
 library.json
 library.json.tmp
 reading.json

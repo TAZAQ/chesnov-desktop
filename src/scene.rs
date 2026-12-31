@@ -231,7 +231,7 @@ pub fn furnish(
             light_tint: Color::srgb(1., 0.88, 0.74),
             ..default()
         },
-        Transform::from_xyz(0., 1.75, 1.75).with_scale(Vec3::new(9., 3.5, 7.5)),
+        Transform::from_xyz(0., 1.75, 3.35).with_scale(Vec3::new(9., 3.5, 10.7)),
     ));
     // The local light covers a four-metre sitting area. Limit its six
     // cube faces independently of the large outdoor cascade maps.
@@ -262,11 +262,12 @@ pub fn furnish(
 
     // Keep wall lights local. The trim already glows in the material.
     for (x, y, z, lumens, range) in [
-        (0., 2.68, 4.83, 5200., 2.4),
-        (-4.12, 1.87, 2.82, 1900., 1.5),
-        (-2.75, 0.33, -5.59, 810., 1.94),
-        (2.75, 0.33, -5.59, 810., 1.94),
-        (2.46, 2.16, 6.48, 1820., 3.12),
+        (2.46, 2.16, 9.68, 1820., 3.12),
+        (-3.96, 1.44, 5.67, 3380., 4.51),
+        (3.77, 2.52, 4.81, 2650., 2.05),
+        (-3.67, 2.67, 3.04, 2130., 2.91),
+        (0., 2.54, 6.53, 1560., 3.71),
+        (2.22, 2.54, 7.63, 1240., 2.64),
     ] {
         commands.spawn((
             Fixture(lumens),
@@ -288,8 +289,11 @@ pub fn attach_lights(commands: &mut Commands, owner: Entity, id: &str) {
     // All offsets are in the fixture's own frame, in metres.
     let fill = match id {
         "pendant" => Some((0., 0.435, 0., 8900., 4.3)),
-        "sconce-0" | "sconce-1" => Some((0., -0.02, 0.30, 4100., 2.25)),
-        "sconce-2" => Some((0., -0.02, 0.30, 4100., 2.50)),
+        "lantern-5" => Some((0., 0.061, 0., 7730., 5.46)),
+        "lantern-4" => Some((0., 0.33, 0., 1450., 2.65)),
+        "lantern-2" | "lantern-3" => Some((0., 0.176, 0., 264., 1.41)),
+        name if name.starts_with("lantern-") => Some((0., 0.33, 0., 724., 1.94)),
+        "barbecue" => Some((3.17, 0.815, -0.263, 853., 2.11)),
         _ => None,
     };
     if let Some((x, y, z, lumens, range)) = fill {
@@ -375,13 +379,13 @@ pub fn adapt_display(
 }
 
 pub fn daylight(
-    walk: Res<Walk>,
-    skies: Res<Skies>,
+    (walk, skies): (Res<Walk>, Res<Skies>),
     mut sky: Single<(&mut Skybox, &mut DistanceFog)>,
     mut probe: Single<&mut GeneratedEnvironmentMapLight>,
     mut reflections: Single<&mut EnvironmentMapLight>,
     mut sunlight: Single<(&mut DirectionalLight, &mut Transform)>,
     mut lamps: Query<(&Fixture, &mut PointLight)>,
+    mut ambient: ResMut<GlobalAmbientLight>,
 ) {
     let (image, brightness, intensity, lux, color, position, interior) = match walk.light {
         Light::Day => (
@@ -402,21 +406,42 @@ pub fn daylight(
             SUNSET_POSITION,
             3.8,
         ),
+        Light::Dawn => (
+            &skies.sunset,
+            1135.,
+            1270.,
+            4530.,
+            Color::srgb(1., 0.817, 0.772),
+            Vec3::new(5.14, 1.26, -1.62),
+            2.1,
+        ),
         Light::Dusk => (
             &skies.dusk,
-            444.,
-            336.,
-            490.,
+            194.,
+            139.,
+            181.,
             Color::srgb(0.55, 0.73, 1.),
             DAY_POSITION,
             8.,
         ),
     };
     let (sky, fog) = &mut *sky;
-    if sky.image.as_ref() == Some(image) {
+    if sky.image.as_ref() == Some(image)
+        && sky.brightness == brightness
+        && !lamps
+            .iter()
+            .any(|(l, bulb)| bulb.intensity != l.0 * interior)
+    {
         return;
     }
+    ambient.brightness = match walk.light {
+        Light::Day => 765.,
+        Light::Sunset => 546.,
+        Light::Dusk => 129.,
+        Light::Dawn => 431.,
+    };
     fog.color = match walk.light {
+        Light::Dawn => Color::srgba(0.86, 0.64, 0.65, 0.38),
         Light::Day => DAY_HAZE,
         Light::Sunset => Color::srgba(0.6, 0.55, 0.49, 0.26),
         Light::Dusk => Color::srgba(0.22, 0.31, 0.48, 0.44),
@@ -574,7 +599,10 @@ pub fn loaded(
     mut commands: Commands,
     server: Res<AssetServer>,
     meshes: Query<(&MeshMaterial3d<StandardMaterial>, &GltfMaterialName)>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    (mut materials, mut pictures): (
+        ResMut<Assets<StandardMaterial>>,
+        ResMut<crate::home::Pictures>,
+    ),
 ) {
     let lights = &mut loading.bulbs;
     for entity in children.iter_descendants(event.entity) {
@@ -582,12 +610,11 @@ pub fn loaded(
             continue;
         };
         match name.0.as_str() {
+            "Art print" | "Bedroom art" => {
+                pictures.register(&mat.0, usize::from(name.0 == "Bedroom art"))
+            }
             "Desktop display" => {
                 if let Some(mut screen) = materials.get_mut(&mat.0) {
-                    use bevy::math::Affine2;
-                    // The original display selected a small crop of a panorama.
-                    screen.uv_transform = Affine2::from_scale(Vec2::new(1. / 0.252, 1. / 0.226))
-                        * Affine2::from_translation(Vec2::new(-0.393, -0.387));
                     screen.base_color_texture = Some(server.load("embedded://desktop.png"));
                     screen.base_color = Color::linear_rgb(1.55, 1.55, 1.55);
                 }

@@ -14,10 +14,11 @@ fn aim(w: &mut Walk, from: Vec2, at: Vec3) {
 #[test]
 fn all_seats_reachable_and_exits_clear() {
     let mut w = Walk::default();
-    assert_eq!(w.room.seats.len(), 5);
+    assert_eq!(w.room.seats.len(), 6);
     for s in w.room.seats.clone() {
         let center = s.pose.translation;
         let from = match s.kind {
+            Kind::Sofa => Vec2::new(0., 6.44),
             Kind::Office => Vec2::new(-1.35, 1.74),
             Kind::Lounge if center.z < 1. => Vec2::new(3.12, 1.41),
             Kind::Lounge => Vec2::new(3.15, 1.13),
@@ -331,11 +332,9 @@ fn monitor_fits_even_on_a_narrow_window() {
         .unwrap();
     let at = seat.dock(&w).unwrap();
     seated(seat, at, Vec2::ZERO, true, &w).apply(&mut w);
-    let monitor = w.room.desk.unwrap().monitor();
-    let d = w.camera().translation.distance(monitor);
+    let corners = w.room.desk.unwrap().framing(w.camera().translation);
     for aspect in [1., 1.6, 16. / 9., 5120. / 2160., 32. / 9.] {
-        let height = 2. * d * (w.lens(aspect) * 0.5).tan();
-        let coverage = Vec2::new(1.002 / (height * aspect), 0.449 / height);
+        let coverage = corners / Vec2::new(aspect, 1.) / (w.lens(aspect) * 0.5).tan();
         assert!(
             coverage.max_element() <= 0.861 && coverage.max_element() > 0.82,
             "{coverage:?}"
@@ -392,10 +391,10 @@ fn check_screen(app: &mut App) {
         .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
         .single(w)
         .unwrap();
-    for x in [-0.501, 0.501] {
-        for y in [-0.2245, 0.2245] {
+    for x in [-0.39861, 0.39861] {
+        for y in [-0.16686, 0.16686] {
             let uv = cam
-                .world_to_viewport(t, desk.monitor() + Vec3::new(x, y, 0.))
+                .world_to_viewport(t, desk.monitor() + Vec3::new(x, y, 0.0447))
                 .unwrap();
             assert!(
                 uv.x > 250. && uv.x < 4870. && uv.y > 105. && uv.y < 2055.,
@@ -535,7 +534,7 @@ fn check_seating() {
     let low = walk(&app).room.desk.unwrap();
     let w = app.world_mut();
     let ball = w.query_filtered::<Entity, With<Ball>>().single(w).unwrap();
-    let rider = low.pose.transform_point(Vec3::new(0.69, 0.926, 0.29));
+    let rider = low.pose.transform_point(Vec3::new(0.69, 0.926, -0.23));
     w.get_mut::<Transform>(ball).unwrap().translation = rider;
     panel_key(&mut app, KeyCode::Digit3);
     frames(&mut app, 248);
@@ -572,6 +571,7 @@ fn check_seating() {
         let center = s.pose.translation;
         let (from, name) = match s.kind {
             Kind::Office => continue,
+            Kind::Sofa => (Vec2::new(0., 6.44), "sofa"),
             Kind::Lounge if center.z < 1. => (Vec2::new(3.12, 1.41), "lounge-a"),
             Kind::Lounge => (Vec2::new(3.15, 1.13), "lounge-b"),
             Kind::Bench(side) => (
@@ -598,8 +598,8 @@ fn check_seating() {
     shot(&mut app, &handle, "trail-13");
     at(
         &mut app,
-        Vec2::new(-1.25, 3.98),
-        Vec3::new(-2.59, 0.67, 4.01),
+        Vec2::new(-1.865, 7.21),
+        Vec3::new(-3.035, 0.67, 7.24),
     );
     assert!(matches!(walk(&app).action(), Some(Action::Bed)));
     press(&mut app, KeyCode::KeyE);

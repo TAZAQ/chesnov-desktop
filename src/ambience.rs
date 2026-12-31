@@ -37,6 +37,7 @@ struct Listener {
     y: AtomicU32,
     z: AtomicU32,
     yaw: AtomicU32,
+    closed: [AtomicU32; 2],
     night: AtomicBool,
     footfall: AtomicU32,
 }
@@ -67,12 +68,18 @@ fn start(mut commands: Commands, mut sounds: ResMut<Assets<Forest>>) {
 }
 
 fn listen(
+    home: Option<Res<crate::home::Home>>,
     walk: Res<Walk>,
     window: Single<&Window>,
     player: Single<&AudioPlayer<Forest>>,
     sounds: Res<Assets<Forest>>,
 ) {
     if let Some(track) = sounds.get(&player.0) {
+        if let Some(home) = home {
+            for (tap, closed) in track.0.closed.iter().zip(home.closed()) {
+                tap.store(closed.to_bits(), Relaxed);
+            }
+        }
         track.0.update(&walk, window.focused);
     }
 }
@@ -273,6 +280,7 @@ impl Mixer {
         if self.phase.is_multiple_of(120) {
             let read = |v: &AtomicU32| f32::from_bits(v.load(Relaxed));
             let ear = Vec3::new(read(&self.ears.x), read(&self.ears.y), read(&self.ears.z));
+            self.room.closed = self.ears.closed.each_ref().map(read);
             self.room.locate(ear, read(&self.ears.yaw));
         }
         let master = if !playing {

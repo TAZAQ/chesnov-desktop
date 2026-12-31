@@ -14,6 +14,7 @@ pub struct Desk {
     pub id: Entity,
     pub pose: Transform,
     pub base: f32,
+    pub screen: Option<Transform>,
     pub scale: f32,
 }
 impl Desk {
@@ -24,8 +25,29 @@ impl Desk {
         self.extension() + TOP * self.scale
     }
     pub fn monitor(self) -> Vec3 {
+        self.screen_pose().translation
+    }
+    pub fn screen_pose(self) -> Transform {
         self.pose
-            .transform_point(Vec3::new(0.005, 1.2725, -0.210) * self.scale)
+            * self
+                .screen
+                .unwrap_or(Transform::from_xyz(0.005, 0.806, -0.210))
+            * Transform::from_xyz(0., 0.396, 0.)
+    }
+    // Project the curved corners and the centre of both long edges.
+    // The rim sits 44.7 mm nearer to the eye than the panel centre.
+    pub fn framing(self, eye: Vec3) -> Vec2 {
+        let at = self.screen_pose();
+        let view = Transform::from_translation(eye).looking_at(at.translation, Vec3::Y);
+        let mut slope = Vec2::ZERO;
+        for x in [-0.39861, 0., 0.39861] {
+            for y in [-0.16686, 0.16686] {
+                let p = at.transform_point(Vec3::new(x, y, if x == 0. { 0. } else { 0.0447 }));
+                let local = view.rotation.inverse() * (p - eye);
+                slope = slope.max(local.xy().abs() / (-local.z).max(0.001));
+            }
+        }
+        slope
     }
     pub fn near(self, at: Vec2) -> bool {
         let d = self.pose.rotation.inverse() * (Vec3::new(at.x, 0., at.y) - self.pose.translation);
@@ -111,6 +133,10 @@ pub fn align(
     }
 }
 
+pub fn cable_end(t: Transform) -> Vec3 {
+    t.transform_point(Vec3::new(-1.18, 0.68, -0.36))
+}
+pub const OUTLET: Vec3 = Vec3::new(-4.42, 0.48, -0.36);
 const MIN: f32 = 0.600;
 const MAX: f32 = 1.200;
 const TOP: f32 = 0.806;
@@ -275,7 +301,7 @@ fn obstructed(
     sphere: Vec3,
 ) -> bool {
     let moving = |id: Entity, parent: Option<&ChildOf>| {
-        id == desk.id || parent.is_some_and(|p| p.parent() == desk.id)
+        id == desk.id || parent.is_some() && crate::handling::carried_by(id, desk.id, bodies)
     };
     let collision = |shape: Body, pose: Transform| {
         let mut next = pose;
@@ -488,6 +514,7 @@ mod tests {
             id,
             pose: Transform::IDENTITY,
             base: 0.,
+            screen: None,
             scale: 1.,
         };
         world

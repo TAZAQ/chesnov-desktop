@@ -1,0 +1,608 @@
+//! Door motion stays on the same entities as the collider and the mesh.
+//! A blocked panel can always be reversed by a second key press.
+use crate::{
+    garden,
+    handling::{Hands, ball},
+    library::Library,
+    walk::{BACK, RADIUS, WINDOWS, Walk},
+    world::{Body, Object},
+};
+use bevy::prelude::*;
+
+#[derive(Clone, Copy, Default)]
+struct Travel {
+    t: f32,
+    closing: bool,
+}
+impl Travel {
+    fn step(self, dt: f32) -> f32 {
+        (self.t + dt * if self.closing { 1.26 } else { -1.26 }).clamp(0., 1.)
+    }
+    fn label(self) -> &'static str {
+        if self.closing {
+            "O   Открыть"
+        } else {
+            "O   Закрыть"
+        }
+    }
+}
+#[derive(Resource, Default)]
+pub(crate) struct Home {
+    doors: [Travel; 2],
+    pub hint: Option<&'static str>,
+}
+
+impl Home {
+    pub fn closed(&self) -> [f32; 2] {
+        self.doors.map(|door| door.t)
+    }
+}
+#[derive(Component)]
+pub(crate) struct Leaf {
+    open: Transform,
+    which: usize,
+}
+impl Leaf {
+    pub fn from_part(name: &str, open: Transform) -> Option<Self> {
+        let which = match name {
+            "door" => 0,
+            "slider-left" | "slider-right" => 1,
+            _ => return None,
+        };
+        Some(Self { open, which })
+    }
+    fn pose(&self, t: f32) -> Transform {
+        let t = t * t * (3. - 2. * t);
+        if self.which == 0 {
+            let hinge = self.open.transform_point(Vec3::Z * 0.646);
+            let spin = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2 * t);
+            Transform::from_translation(hinge + spin * (self.open.translation - hinge))
+                .with_rotation(spin * self.open.rotation)
+        } else {
+            self.open * Transform::from_xyz(1.545 * t, 0., 0.)
+        }
+    }
+}
+
+pub(crate) fn install(app: &mut App) {
+    app.init_resource::<Home>()
+        .init_resource::<Pictures>()
+        .add_systems(Startup, wire)
+        .add_systems(
+            Update,
+            (doors, paint)
+                .chain()
+                .after(crate::input)
+                .before(crate::present),
+        )
+        .add_systems(PostUpdate, cable.before(TransformSystems::Propagate));
+}
+fn near(w: &Walk) -> Option<usize> {
+    if w.position.distance(Vec2::new(garden::DOOR, BACK)) < 1.86 {
+        Some(0)
+    } else if (w.position.y - WINDOWS).abs() < 1.77 && w.position.x.abs() < 2.45 {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+fn doors(
+    mut home: ResMut<Home>,
+    (walk, lib, hands): (Res<Walk>, Res<Library>, Res<Hands>),
+    time: Res<Time>,
+    (window, keys): (Single<&Window>, Res<ButtonInput<KeyCode>>),
+    mut leaves: Query<(&Leaf, &Body, &mut Transform)>,
+    obstacles: Query<(&Body, &GlobalTransform), Without<Leaf>>,
+    ball: Query<&Transform, (With<ball::Ball>, Without<Leaf>)>,
+) {
+    home.hint = None;
+    if keys.just_pressed(KeyCode::F5) {
+        home.doors = default();
+        return;
+    }
+    if lib.reading()
+        || lib.confirming()
+        || walk.opening.is_some()
+        || walk.rest.is_some()
+        || !window.focused
+    {
+        return;
+    }
+    let current = near(&walk);
+    if let Some(i) = current
+        && !hands.busy()
+    {
+        if keys.just_pressed(KeyCode::KeyO) {
+            home.doors[i].closing = !home.doors[i].closing;
+        }
+        home.hint = Some(home.doors[i].label());
+    }
+    for i in 0..2 {
+        let travel = home.doors[i];
+        let next = travel.step(time.delta_secs().min(0.066));
+        if next == travel.t {
+            continue;
+        }
+        // Sweep at most two centimetres at a time, keeping both sliding
+        // panels synchronised if either one is obstructed.
+        let steps = ((next - travel.t).abs() * 160.).ceil() as i32;
+        let stopped = leaves
+            .iter()
+            .filter(|(l, ..)| l.which == i)
+            .any(|(leaf, b, _)| {
+                (1..=steps).any(|j| {
+                    let pose = leaf.pose(travel.t.lerp(next, j as f32 / steps as f32));
+                    b.blocks(pose, walk.position, RADIUS)
+                        || ball
+                            .iter()
+                            .any(|at| ball::overlap(at.translation, *b, pose).is_some())
+                        || obstacles
+                            .iter()
+                            .any(|(shape, at)| b.overlaps(pose, *shape, at.compute_transform()))
+                })
+            });
+        if stopped {
+            if current == Some(i) {
+                home.hint = Some("Проход занят    ·    O   Изменить направление");
+            }
+            continue;
+        }
+        home.doors[i].t = next;
+        for (leaf, _, mut pose) in &mut leaves {
+            if leaf.which == i {
+                pose.set_if_neq(leaf.pose(next));
+            }
+        }
+    }
+}
+
+#[derive(Component)]
+struct Wire;
+fn wire(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+) {
+    commands.spawn((
+        Wire,
+        Mesh3d(meshes.add(Cuboid::new(0.041, 0.032, 1.))),
+        MeshMaterial3d(mats.add(StandardMaterial {
+            base_color: Color::srgb(0.24, 0.25, 0.25),
+            ..default()
+        })),
+    ));
+}
+fn cable(
+    roots: Query<(&Object, &Transform), Without<Wire>>,
+    mut wire: Single<&mut Transform, With<Wire>>,
+) {
+    let Some((_, t)) = roots.iter().find(|(o, _)| o.0 == "workbench") else {
+        return;
+    };
+    let a = crate::lift::OUTLET + Vec3::X * 0.08;
+    let b = crate::lift::cable_end(*t);
+    wire.set_if_neq(
+        Transform::from_translation(a.midpoint(b))
+            .looking_at(b, Vec3::Y)
+            .with_scale(Vec3::new(1., 1., a.distance(b) + 0.03)),
+    );
+}
+
+// Keep per-frame imports next to the executable. No source path, EXIF,
+// full-size scan or external file dependency survives the import.
+use std::{path::PathBuf, thread::JoinHandle};
+type Import = Result<Option<image::DynamicImage>, &'static str>;
+#[derive(Resource, Default)]
+pub(crate) struct Pictures {
+    frames: [Option<Handle<StandardMaterial>>; 2],
+    photos: [Option<Handle<Image>>; 2],
+    jobs: [Option<JoinHandle<Import>>; 2],
+    error: Option<(&'static str, f32)>,
+}
+fn photo_path(i: usize) -> Option<PathBuf> {
+    (!cfg!(test))
+        .then(|| {
+            std::env::current_exe()
+                .ok()
+                .map(|p| p.with_file_name(format!("picture-{i}.png")))
+        })
+        .flatten()
+}
+fn photo(file: PathBuf, i: usize) -> Import {
+    let failure = "Не удалось прочитать изображение";
+    let mut reader = image::ImageReader::open(file).map_err(|_| failure)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    limits.max_alloc = Some(256 << 20);
+    reader.limits(limits);
+    use image::ImageDecoder;
+    let mut decoder = reader.into_decoder().map_err(|_| failure)?;
+    let orientation = decoder.orientation().ok();
+    let mut image = image::DynamicImage::from_decoder(decoder).map_err(|_| failure)?;
+    if let Some(o) = orientation {
+        image.apply_orientation(o);
+    }
+    let w = if i == 0 { 1172 } else { 1418 };
+    Ok(Some(image.resize_to_fill(
+        w,
+        1536,
+        image::imageops::FilterType::Lanczos3,
+    )))
+}
+impl Pictures {
+    pub(crate) fn register(&mut self, mat: &Handle<StandardMaterial>, i: usize) {
+        self.frames[i] = Some(mat.clone());
+        if let Some(file) = photo_path(i).filter(|p| p.is_file())
+            && self.jobs[i].is_none()
+        {
+            self.jobs[i] = Some(std::thread::spawn(move || photo(file, i)));
+        }
+    }
+}
+fn frame(w: &Walk) -> Option<usize> {
+    let cam = w.camera();
+    let ray = Ray3d::new(cam.translation, cam.forward());
+    [
+        (4.39, 2., 0.20, 1.12, 1.47),
+        (-1.487, 1.83, 6.57, 0.899, 0.974),
+    ]
+    .into_iter()
+    .enumerate()
+    .find_map(|(i, (x, y, z, width, height))| {
+        let side = if i == 0 {
+            cam.translation.x > 1.92
+        } else {
+            cam.translation.x < -1.42
+        };
+        let t = (x - ray.origin.x) / ray.direction.x;
+        let p = ray.get_point(t);
+        (side
+            && (0.01..2.62).contains(&t)
+            && (p.z - z).abs() < width * 0.54
+            && (p.y - y).abs() < height * 0.54)
+            .then_some(i)
+    })
+}
+fn paint(
+    w: Res<Walk>,
+    mut home: ResMut<Home>,
+    mut pictures: ResMut<Pictures>,
+    (window, keys): (Single<&Window>, Res<ButtonInput<KeyCode>>),
+    lib: Res<Library>,
+    time: Res<Time>,
+    (mut images, mut materials): (ResMut<Assets<Image>>, ResMut<Assets<StandardMaterial>>),
+) {
+    for i in 0..2 {
+        if pictures.jobs[i]
+            .as_ref()
+            .is_some_and(|job| job.is_finished())
+        {
+            match pictures.jobs[i]
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or(Err("Не удалось загрузить фото"))
+            {
+                Ok(Some(img)) => {
+                    let h = images.add(Image::from_dynamic(img, true, default()));
+                    pictures.photos[i] = Some(h.clone());
+                    if let Some(handle) = &pictures.frames[i]
+                        && let Some(mut m) = materials.get_mut(handle)
+                    {
+                        if i == 1 {
+                            use bevy::math::Affine2;
+                            m.uv_transform = Affine2::from_scale(Vec2::new(1. / 0.43, 1.))
+                                * Affine2::from_translation(Vec2::new(-0.285, 0.));
+                        }
+                        m.base_color = Color::WHITE;
+                        m.base_color_texture = Some(h);
+                    }
+                }
+                Ok(None) => {}
+                Err(msg) => pictures.error = Some((msg, 3.)),
+            }
+        }
+    }
+    if lib.reading() || lib.confirming() || w.opening.is_some() || !window.focused {
+        return;
+    }
+    if let Some((msg, remain)) = pictures.error {
+        pictures.error = (remain > 0.).then_some((msg, remain - time.delta_secs()));
+        home.hint = Some(msg);
+    } else if let Some(i) = frame(&w)
+        && pictures.jobs.iter().all(Option::is_none)
+    {
+        home.hint = Some("P   Установить фото в рамку");
+        if keys.just_pressed(KeyCode::KeyP) {
+            pictures.jobs[i] = Some(std::thread::spawn(move || {
+                let Some(path) = crate::library::pick_file(true)? else {
+                    return Ok(None);
+                };
+                let img = photo(path, i)?;
+                if let (Some(out), Some(im)) = (photo_path(i), &img) {
+                    let tmp = out.with_extension("new.png");
+                    im.save(&tmp)
+                        .and_then(|_| std::fs::rename(tmp, out).map_err(image::ImageError::IoError))
+                        .map_err(|_| "Не удалось сохранить фото рядом с приложением")?;
+                }
+                Ok(img)
+            }));
+        }
+    }
+}
+
+#[test]
+fn doors_meet_and_hinge_stays_still() {
+    let mut centers = vec![];
+    for s in [-1., 1.] {
+        let pose = Transform::from_xyz(2.315 * s, 0., -1.876).with_rotation(Quat::from_rotation_y(
+            if s > 0. { std::f32::consts::PI } else { 0. },
+        ));
+        centers.push(
+            Leaf::from_part("slider-left", pose)
+                .unwrap()
+                .pose(1.)
+                .translation,
+        );
+    }
+    assert!((centers[0].distance(centers[1]) - 1.54).abs() < 0.001);
+    let leaf = Leaf::from_part("door", Transform::from_xyz(3.096, 0., 7.99)).unwrap();
+    let hinge = Vec3::Z * 0.646;
+    for i in 0..=50 {
+        let pose = leaf.pose(i as f32 / 50.);
+        assert!(
+            pose.transform_point(hinge)
+                .distance(leaf.open.transform_point(hinge))
+                < 0.001
+        );
+    }
+    assert!(Body::fixed([0.166, 2.32, 1.3]).blocks(
+        leaf.pose(1.),
+        Vec2::new(garden::DOOR, BACK),
+        RADIUS
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::handling::Motion;
+    use crate::walk::Light;
+    use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
+    fn frames(app: &mut App, n: usize) {
+        for _ in 0..n {
+            app.update();
+        }
+    }
+    fn toggle(app: &mut App) {
+        let w = app.world_mut();
+        w.resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyO);
+        w.run_system_once(doors).unwrap();
+        w.resource_mut::<ButtonInput<KeyCode>>()
+            .reset(KeyCode::KeyO);
+        frames(app, 23);
+    }
+    fn object(app: &mut App, name: &str) -> Entity {
+        let w = app.world_mut();
+        w.query::<(Entity, &Object)>()
+            .iter(w)
+            .find(|(_, o)| o.0 == name)
+            .unwrap()
+            .0
+    }
+    fn set(app: &mut App, id: Entity, p: Vec3) {
+        app.world_mut()
+            .entity_mut(id)
+            .remove::<ChildOf>()
+            .insert(Transform::from_translation(p));
+        // Like a hand release, expose the world pose before the next fixed tick.
+        app.update();
+        app.world_mut().entity_mut(id).insert(Motion::default());
+    }
+    fn position(app: &App, id: Entity) -> Vec3 {
+        app.world()
+            .get::<GlobalTransform>(id)
+            .unwrap()
+            .translation()
+    }
+    fn shot(app: &mut App, handle: &Handle<Image>, name: &str, eye: Vec3, at: Vec3, light: Light) {
+        {
+            let mut w = app.world_mut().resource_mut::<Walk>();
+            w.position = eye.xz();
+            w.eye = eye.y - garden::level(eye.xz());
+            let d = at - eye;
+            w.yaw = (-d.x).atan2(-d.z);
+            w.pitch = d.y.atan2(d.xz().length());
+            w.hud = false;
+            w.light = light;
+        }
+        frames(app, 17);
+        crate::preview::snapshot(app, handle)
+            .try_into_dynamic()
+            .unwrap()
+            .into_rgb8()
+            .save(format!("target/preview/cottage-{name}.png"))
+            .unwrap();
+    }
+
+    #[test]
+    #[ignore = "native resolution cottage: doors, support contacts, photo frames and lights"]
+    fn walk_home() {
+        let (mut app, handle) = crate::preview::loaded_offscreen();
+        app.world_mut().spawn(Window {
+            focused: true,
+            resolution: (5120, 2160).into(),
+            ..default()
+        });
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1. / 25.),
+        ));
+        frames(&mut app, 6);
+        for (i, p) in [Vec2::new(garden::DOOR, BACK), Vec2::new(0., WINDOWS)]
+            .into_iter()
+            .enumerate()
+        {
+            let near = p + Vec2::Y * if i == 0 { -1.736 } else { 1.43 };
+            app.world_mut().resource_mut::<Walk>().position = p;
+            toggle(&mut app);
+            assert!(app.world().resource::<Home>().doors[i].t < 1.);
+            assert!(app.world().resource::<Walk>().room.clear(p));
+            app.world_mut().resource_mut::<Walk>().position = near;
+            frames(&mut app, 22);
+            assert_eq!(app.world().resource::<Home>().doors[i].t, 1., "door {i}");
+            assert!(!app.world().resource::<Walk>().room.clear(p));
+            shot(
+                &mut app,
+                &handle,
+                if i == 0 { "door" } else { "panes" },
+                Vec3::new(near.x, 1.55, near.y),
+                Vec3::new(p.x, 1.18, p.y),
+                Light::Day,
+            );
+            toggle(&mut app);
+            assert!(app.world().resource::<Walk>().room.clear(p));
+            assert_eq!(app.world().resource::<Home>().doors[i].t, 0.);
+        }
+        shot(
+            &mut app,
+            &handle,
+            "office",
+            Vec3::new(-2.154, 1.446, 1.249),
+            Vec3::new(-2.677, 1.007, 0.055),
+            Light::Day,
+        );
+        shot(
+            &mut app,
+            &handle,
+            "bath",
+            Vec3::new(2.432, 1.419, 4.87),
+            Vec3::new(4.449, 1.058, 4.618),
+            Light::Day,
+        );
+        shot(
+            &mut app,
+            &handle,
+            "lounge",
+            Vec3::new(0.978, 1.586, 7.705),
+            Vec3::new(-0.066, 0.994, 4.67),
+            Light::Day,
+        );
+        let book = object(&mut app, "notebook");
+        let phone = object(&mut app, "phone");
+        set(&mut app, book, Vec3::new(0., 0.162, 1.2));
+        frames(&mut app, 13);
+        let at = position(&app, book);
+        assert!(at.y < 0.001, "book {at}");
+        set(&mut app, phone, at + Vec3::Y * 0.15);
+        frames(&mut app, 17);
+        assert_eq!(
+            app.world().get::<ChildOf>(phone).map(ChildOf::parent),
+            Some(book)
+        );
+        assert!((position(&app, phone).y - at.y - 0.015).abs() < 0.001);
+        set(&mut app, phone, at + Vec3::new(0.164, 0.084, 0.));
+        frames(&mut app, 30);
+        assert!(position(&app, phone).x > 0.184);
+        assert!(position(&app, phone).y < 0.001);
+        set(&mut app, book, Vec3::new(0., 1.24, -5.985));
+        frames(&mut app, 42);
+        let landed = position(&app, book);
+        assert!(
+            landed.y < 0.001 && (landed.z + 5.985).abs() > 0.13,
+            "on rail {landed}"
+        );
+        let dresser = object(&mut app, "cabinet");
+        let vase = object(&mut app, "vase-a");
+        for _ in 0..12 {
+            app.world_mut()
+                .get_mut::<Transform>(dresser)
+                .unwrap()
+                .translation
+                .z -= 0.026;
+            app.update();
+        }
+        frames(&mut app, 3);
+        assert!(app.world().get::<ChildOf>(vase).is_none());
+        frames(&mut app, 45);
+        let dropped = position(&app, vase);
+        assert!(dropped.y < 0.001, "on dresser {dropped:?}");
+        let pics = app.world().resource::<Pictures>();
+        assert!(pics.frames.iter().all(Option::is_some));
+        shot(
+            &mut app,
+            &handle,
+            "kitchen",
+            Vec3::new(-1.92, 1.53, 3.135),
+            Vec3::new(-4.2, 1.29, 2.96),
+            Light::Day,
+        );
+        shot(
+            &mut app,
+            &handle,
+            "tv",
+            Vec3::new(0., 1.115, 5.226),
+            Vec3::new(0.02, 1.37, 8.5),
+            Light::Day,
+        );
+        shot(
+            &mut app,
+            &handle,
+            "tower",
+            Vec3::new(-2.87, 0.35, 0.76),
+            Vec3::new(-3.42, 0.451, -0.03),
+            Light::Day,
+        );
+        shot(
+            &mut app,
+            &handle,
+            "sleep",
+            Vec3::new(-1.966, 1.49, 5.47),
+            Vec3::new(-3.11, 1.21, 7.832),
+            Light::Dusk,
+        );
+        shot(
+            &mut app,
+            &handle,
+            "night",
+            Vec3::new(6.09, 1.09, -9.6),
+            Vec3::new(7.7, 0.98, -12.56),
+            Light::Dusk,
+        );
+        shot(
+            &mut app,
+            &handle,
+            "first",
+            Vec3::new(0., 1.55, -4.),
+            Vec3::new(1.6, 1.76, -12.45),
+            Light::Dawn,
+        );
+        shot(
+            &mut app,
+            &handle,
+            "garden",
+            Vec3::new(6.16, 1.26, -9.39),
+            Vec3::new(7.82, 0.991, -12.46),
+            Light::Day,
+        );
+        let profile = app.world_mut().resource_mut::<Pictures>().into_inner();
+        profile.jobs[1] = Some(std::thread::spawn(|| photo("assets/desktop.png".into(), 1)));
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while app.world().resource::<Pictures>().jobs[1].is_some() {
+            assert!(std::time::Instant::now() < limit);
+            app.update();
+        }
+        let frames = app.world().resource::<Pictures>();
+        assert!(frames.photos[1].is_some(), "{:?}", frames.error);
+        shot(
+            &mut app,
+            &handle,
+            "photo",
+            Vec3::new(-3.618, 1.61, 6.52),
+            Vec3::new(-1.48, 1.83, 6.57),
+            Light::Day,
+        );
+    }
+}

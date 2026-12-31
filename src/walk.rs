@@ -2,7 +2,7 @@ use crate::garden;
 use bevy::prelude::*;
 
 pub const HALF_WIDTH: f32 = 4.5;
-pub const BACK: f32 = 5.5;
+pub const BACK: f32 = 8.7;
 pub const DECK: f32 = -6.0;
 pub const WINDOWS: f32 = -2.0;
 pub const OPENING: f32 = 1.55;
@@ -16,6 +16,7 @@ pub enum Light {
     Day,
     Sunset,
     Dusk,
+    Dawn,
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,7 +98,7 @@ impl Default for Walk {
             roll: 0.,
             inspecting: false,
             focus: 0.,
-            position: Vec2::new(0.0, 4.34),
+            position: Vec2::new(0.0, 3.24),
             yaw: 0.0,
             pitch: -0.095,
             lit: false,
@@ -192,13 +193,14 @@ impl Walk {
         // Sunset turns on the lamp. Keep a manual override into the evening.
         match self.light {
             Light::Day => self.lit = true,
-            Light::Dusk => self.lit = false,
+            Light::Dusk | Light::Dawn => self.lit = false,
             Light::Sunset => {}
         }
         self.light = match self.light {
             Light::Day => Light::Sunset,
             Light::Sunset => Light::Dusk,
-            Light::Dusk => Light::Day,
+            Light::Dusk => Light::Dawn,
+            Light::Dawn => Light::Day,
         };
     }
 
@@ -323,7 +325,9 @@ impl crate::world::Room {
     }
     pub fn clear_except(&self, p: Vec2, skip: std::ops::Range<usize>) -> bool {
         if p.x.abs() > HALF_WIDTH - RADIUS || p.y < DECK + RADIUS || p.y > BACK - RADIUS {
-            return garden::outside_clear(p);
+            return garden::outside_clear(p)
+                && (!garden::at_door(p)
+                    || !self.solids.iter().any(|(b, t)| b.blocks(*t, p, RADIUS)));
         }
         if (p.y - WINDOWS).abs() < RADIUS + 0.055 && p.x.abs() > OPENING - RADIUS {
             return false;
@@ -356,9 +360,11 @@ mod tests {
         }
         assert!(walk.opening.is_none() && clear(walk.position));
         assert!((walk.eye - EYE).abs() < 0.001);
-        walk.walk(Vec2::NEG_Y, 3.);
+        for (x, z) in [(-1.97, 6.1), (-1.97, 3.2), (0., 3.2), (0., -2.95)] {
+            go_to(&mut walk, x, z);
+        }
         assert!(walk.on_deck());
-        assert!(!clear(Vec2::new(-2.735, 4.05)));
+        assert!(!clear(Vec2::new(-3.18, 7.28)));
     }
 
     #[test]
@@ -445,6 +451,8 @@ mod tests {
         assert!(!visitor.lit);
         visitor.lit = true;
         visitor.next_light();
+        assert_eq!(visitor.light, Light::Dawn);
+        visitor.next_light();
         assert_eq!(visitor.light, Light::Day);
         assert!(!visitor.lit);
     }
@@ -485,18 +493,41 @@ fn go_to(walk: &mut Walk, x: f32, z: f32) {
 }
 
 #[test]
+fn kitchen_shower_and_grill_have_clear_approaches() {
+    let mut walk = Walk::default();
+    let route = [
+        (-2.85, 3.10),
+        (1.98, 3.10),
+        (1.98, 4.87),
+        (3.10, 4.87),
+        (3.10, 4.07),
+    ];
+    for &(x, z) in route.iter().chain(route.iter().rev()) {
+        go_to(&mut walk, x, z);
+    }
+    let pavilion = crate::garden::pavilion();
+    walk.position = Vec2::new(4.92, -11.08);
+    let route = [(0., 2.05), (1.89, 2.05), (3.15, 1.22), (3.15, 0.43)];
+    for &(x, z) in route.iter().chain(route.iter().rev()) {
+        let p = pavilion.transform_point(Vec3::new(x, 0., z));
+        go_to(&mut walk, p.x, p.z);
+    }
+}
+
+#[test]
 fn garden_loop_both_ways() {
     use crate::garden::{DOOR, WEST};
     let route = [
         (0., 3.12),
-        (DOOR, 3.12),
-        (DOOR, 4.92),
-        (DOOR, 6.12),
-        (DOOR, 7.77),
-        (1.72, 7.94),
-        (-3.4, 7.41),
-        (-5.65, 5.8),
-        (-5.97, 2.),
+        (1.98, 3.12),
+        (1.98, 6.56),
+        (DOOR, 6.56),
+        (DOOR, 9.320),
+        (DOOR, 10.970),
+        (1.72, 11.140),
+        (-3.4, 10.610),
+        (-5.65, 9.000),
+        (-5.97, 2.914),
         (-5.86, WEST),
         (-5.87, -5.64),
         (-4.67, -7.9),
@@ -562,15 +593,25 @@ fn sandals_travel_with_the_wearer_only() {
         assert_eq!(p.sandals, expected, "at {}", p.position);
     };
     through(&[(0., WEST), (-5.96, WEST)], Hall);
-    through(&[(0., WEST), (0., 3.12), (DOOR, 3.12), (DOOR, 5.42)], Hall);
     through(
         &[
-            (DOOR, 5.78),
-            (DOOR, 7.88),
-            (1.72, 7.94),
-            (-3.4, 7.41),
-            (-5.65, 5.8),
-            (-5.97, 2.),
+            (0., WEST),
+            (0., 3.12),
+            (1.98, 3.12),
+            (1.98, 6.56),
+            (DOOR, 6.56),
+            (DOOR, 8.568),
+        ],
+        Hall,
+    );
+    through(
+        &[
+            (DOOR, 8.980),
+            (DOOR, 11.080),
+            (1.72, 11.140),
+            (-3.4, 10.610),
+            (-5.65, 9.000),
+            (-5.97, 2.914),
             (-5.86, WEST),
         ],
         Worn,
@@ -583,15 +624,23 @@ fn sandals_travel_with_the_wearer_only() {
     through(
         &[
             (0., 3.12),
-            (DOOR, 3.12),
-            (DOOR, 7.88),
-            (1.01, 7.97),
-            (DOOR, 7.88),
+            (1.98, 3.12),
+            (1.98, 6.56),
+            (DOOR, 6.56),
+            (DOOR, 11.080),
+            (1.01, 11.170),
+            (DOOR, 11.080),
         ],
         Terrace,
     );
     assert!(p.footfall.barefoot);
-    for &(x, z) in &[(DOOR, 3.12), (0., 3.12), (0., -1.6)] {
+    for &(x, z) in &[
+        (DOOR, 6.56),
+        (1.98, 6.56),
+        (1.98, 3.12),
+        (0., 3.12),
+        (0., -1.6),
+    ] {
         go_to(&mut p, x, z);
     }
     assert_eq!(p.sandals, Terrace);
@@ -603,15 +652,18 @@ fn sandals_travel_with_the_wearer_only() {
 
 #[test]
 fn pass_the_woodpile_both_ways() {
+    use garden::DOOR;
     let route = [
         (0., 3.12),
-        (2.46, 3.12),
-        (2.46, 6.12),
-        (2.46, 7.77),
-        (3.18, 7.93),
-        (4.99, 6.63),
-        (6.16, 4.25),
-        (6.16, 1.3),
+        (1.98, 3.12),
+        (1.98, 6.56),
+        (DOOR, 6.56),
+        (2.46, 9.320),
+        (2.46, 10.970),
+        (3.18, 11.130),
+        (4.99, 9.830),
+        (6.16, 6.634),
+        (6.16, 1.757),
         (5.89, -0.76),
         (5.73, -3.64),
         (5.68, -5.89),
@@ -625,10 +677,10 @@ fn pass_the_woodpile_both_ways() {
     let mut p = Walk::default();
     for &(x, z) in route.iter().chain(route.iter().rev()) {
         go_to(&mut p, x, z);
-        if z > 5.6 || x > 4.5 {
+        if z > BACK || x > 4.5 {
             assert_eq!(p.sandals, Sandals::Worn);
         }
-        if z == 1.3 {
+        if z == 1.757 {
             assert!(!p.footfall.barefoot && p.footfall.grass == 255);
         }
     }

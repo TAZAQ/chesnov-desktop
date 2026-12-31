@@ -8,7 +8,9 @@ use bevy::prelude::*;
 
 pub(crate) mod ball;
 mod impact;
+mod supports;
 pub(crate) use impact::Target;
+pub(crate) use supports::unload;
 pub(crate) mod stand;
 pub(crate) use ball::Ball;
 
@@ -18,6 +20,7 @@ pub struct Hands {
     pub can_recall: bool,
     pub book: Option<Entity>,
     book_yaw: f32,
+    slide: Vec3,
     held: Option<Grip>,
 }
 
@@ -31,7 +34,7 @@ struct Grip {
 }
 
 // Active velocity in world space. A free prop falls until it finds support.
-#[derive(Component)]
+#[derive(Component, Default)]
 pub(crate) struct Motion(Vec3);
 
 impl Hands {
@@ -78,6 +81,10 @@ pub fn install(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
+            supports::inertia.before(TransformSystems::Propagate),
+        )
+        .add_systems(
+            PostUpdate,
             impact::pin_mount.before(TransformSystems::Propagate),
         );
 }
@@ -113,6 +120,19 @@ pub(crate) fn open_space(p: Vec2, r: f32) -> bool {
 pub(crate) fn within_reach(from: Vec2, to: Vec2, radius: f32) -> bool {
     let count = (from.distance(to) / 0.05).ceil().max(1.) as usize;
     (1..=count).all(|i| open_space(from.lerp(to, i as f32 / count as f32), radius))
+}
+
+// The guardrail is a finite collider, not a pedestrian boundary.
+fn prop_space(p: Vec2, r: f32) -> bool {
+    if p.y < WINDOWS - r - 0.035 {
+        crate::garden::object_clear(p)
+    } else {
+        open_space(p, r)
+    }
+}
+fn prop_reach(from: Vec2, to: Vec2, r: f32) -> bool {
+    let count = (from.distance(to) / 0.05).ceil().max(1.) as usize;
+    (1..=count).all(|i| prop_space(from.lerp(to, i as f32 / count as f32), r))
 }
 
 impl Body {
@@ -157,6 +177,13 @@ impl Body {
         }
         axes.into_iter()
             .all(|n| delta.dot(n).abs() < self.extent(a, n) + other.extent(b, n))
+    }
+    pub(crate) fn overhang(self, center: Vec2) -> Vec2 {
+        if self.round {
+            center - center.clamp_length_max(self.half().x)
+        } else {
+            center - center.clamp(-self.half().xz(), self.half().xz())
+        }
     }
     fn limits(self, pose: Transform, support: Self, base: Transform) -> Vec2 {
         support.half().xz()
@@ -227,19 +254,18 @@ fn pick(ray: Ray3d, bodies: &Bodies, ball: Entity, center: Vec3) -> Option<Grip>
     }
     let (d, entity, mode, pose, parent) = hit?;
     let point = ray.get_point(d);
-    if !within_reach(ray.origin.xz(), point.xz(), 0.05) {
+    if d > 3.2 || !prop_reach(ray.origin.xz(), point.xz(), 0.05) {
         return None;
     }
     if mode == Mode::Fixed {
         let (_, board, _, _) = bodies.get(entity).ok()?;
-        // The back and arm pads are part of the same movable chair.
+        // A lamp's shade and a chair's arm pads share their owner's grip.
         if let Some(owner) = parent
             && let Ok((_, seat, global, _)) = bodies.get(owner)
-            && seat.mode == Mode::Slide
-            && seat.surface
+            && (seat.mode == Mode::Carry
+                || seat.mode == Mode::Slide && seat.surface && seat.size[0] < 0.8)
             && !board.surface
             && board.kg == 0.
-            && seat.size[0] < 0.8
         {
             return Some(Grip {
                 entity: owner,
@@ -288,16 +314,26 @@ fn pick(ray: Ray3d, bodies: &Bodies, ball: Entity, center: Vec3) -> Option<Grip>
     })
 }
 
+pub(crate) fn carried_by(mut e: Entity, base: Entity, bodies: &Bodies) -> bool {
+    while let Ok((_, _, _, Some(p))) = bodies.get(e) {
+        e = p.parent();
+        if e == base {
+            return true;
+        }
+    }
+    false
+}
+
 fn free(id: Entity, b: Body, pose: Transform, bodies: &Bodies) -> bool {
     bodies.iter().all(|(other, shape, g, parent)| {
         other == id
-            || parent.is_some_and(|p| p.parent() == id)
+            || parent.is_some() && carried_by(other, id, bodies)
             || !b.overlaps(pose, *shape, g.compute_transform())
     })
 }
 
-// The cursor can be on the edge, or above the desk when the player aims
-// straight ahead. In either case keep the whole footprint on the surface.
+// Project the grip onto the nearest available surface. A partial overhang
+// is allowed here. The contact solver decides whether the load is stable.
 fn landing(
     id: Entity,
     b: Body,
@@ -312,12 +348,13 @@ fn landing(
     let mut surface = None;
     let mut nearest = f32::INFINITY;
     for (base, other, g, _) in bodies {
-        if !other.surface || base == id {
+        let other = &room.face(base, *other);
+        if !other.surface || base == id || carried_by(base, id, bodies) {
             continue;
         }
         let desk = g.compute_transform();
         let local = |point: Vec3| (desk.rotation.inverse() * (point - desk.translation)).xz();
-        let inside = |point: Vec3| local(point).abs().cmple(other.half().xz()).all();
+        let inside = |point: Vec3| other.overhang(local(point)) == Vec2::ZERO;
         let project = |height| {
             let t = (height - ray.origin.y) / ray.direction.y;
             (ray.direction.y.abs() > 0.01 && (0.0..=3.0).contains(&t)).then(|| ray.get_point(t))
@@ -330,7 +367,9 @@ fn landing(
         let point = if let Some(p) = aimed.filter(|&p| inside(p)) {
             p
         } else if let Some(p) = cursor.filter(|&p| inside(p)) {
-            p
+            aimed
+                .filter(|&q| other.overhang(local(q)).length() < b.half().xz().min_element())
+                .unwrap_or(p)
         } else if let Some(distance) = edge {
             ray.get_point(distance)
         } else if hand.y >= top
@@ -352,26 +391,51 @@ fn landing(
 
     let radius = b.extent(pose, Vec3::X).max(b.extent(pose, Vec3::Z));
     let clear = |p: Vec3| {
-        open_space(p.xz(), radius) && within_reach(ray.origin.xz(), p.xz(), radius.min(0.18))
+        prop_space(p.xz(), radius)
+            && prop_reach(ray.origin.xz(), p.xz(), radius.min(0.18))
+            && !bodies.iter().any(|(e, wall, g, _)| {
+                e != id
+                    && wall.mode == Mode::Fixed
+                    && wall.size[1] > 2.0
+                    && wall
+                        .hit(
+                            g.compute_transform(),
+                            Ray3d::new(
+                                ray.origin,
+                                Dir3::new(p - ray.origin).unwrap_or(ray.direction),
+                            ),
+                        )
+                        .is_some_and(|t| t + 0.01 < p.distance(ray.origin))
+            })
     };
     let Some((base, desk, table, center, top)) = surface else {
         pose.translation.y = room.floor(hand.xz());
         return (clear(pose.translation) && free(id, b, pose, bodies)).then_some((pose, None));
     };
 
-    let bounds = b.limits(pose, table, desk);
-    if bounds.min_element() < 0. {
-        return None;
-    }
-    let center = center.clamp(-bounds, bounds);
+    // A small base can carry a larger article. Keep the grabbed point
+    // under the cursor. A release with an offset grip may be unstable.
+    let bounds = b.limits(pose, table, desk).max(Vec2::ZERO);
+    let center = if offset.xz().length_squared() < 1e-8 && table.mode != Mode::Carry {
+        center.clamp(-bounds, bounds)
+    } else {
+        center
+    };
+    // Reserve the entire descent from the held pose. A high grip can put
+    // the lid of a laptop inside an articulated arm even if its base fits.
+    let drop_height = (hand.y - top).max(0.045);
+    let sweep = Body {
+        size: [b.size[0], b.size[1] + drop_height, b.size[2]],
+        ..b
+    };
     let obstacles = bodies
         .iter()
-        .filter(|(e, _, _, _)| *e != id && *e != base)
+        .filter(|(e, _, _, _)| *e != id && *e != base && !carried_by(*e, id, bodies))
         .map(|(_, shape, g, _)| (*shape, g.compute_transform()))
         .chain(room.desk_parts.iter().copied())
         .filter(|(shape, t)| {
             t.translation.y + shape.size[1] > top + 0.001
-                && t.translation.y < top + b.size[1] + 0.25
+                && t.translation.y < top + sweep.size[1] + 0.05
         })
         .collect::<Vec<_>>();
     let place = |p: Vec2| {
@@ -380,7 +444,7 @@ fn landing(
         candidate.translation.y = room.top(table, desk, b, candidate);
         if obstacles
             .iter()
-            .any(|&(shape, t)| b.overlaps(candidate, shape, t))
+            .any(|&(shape, t)| sweep.overlaps(candidate, shape, t))
             || !clear(candidate.translation)
         {
             return None;
@@ -508,11 +572,18 @@ fn drag(
         return;
     };
     if click {
+        hands.slide = Vec3::ZERO;
         hands.held = hit;
         hands.book_yaw = walk.yaw;
         if let Some(held) = &mut hands.held
             && !held.ball
         {
+            if bodies
+                .get(held.entity)
+                .is_ok_and(|(_, b, _, _)| b.mode == Mode::Carry)
+            {
+                unload(&mut commands, held.entity);
+            }
             commands.entity(held.entity).remove::<Motion>();
             if let Ok(book) = books.get(held.entity)
                 && book.shelved
@@ -589,12 +660,23 @@ fn drag(
     let t = (desired.translation.y + grip.offset.y - ray.origin.y) / ray.direction.y;
     let delta = ray.get_point(t) - grip.offset - desired.translation;
     let speed = (8. / mass.kg.sqrt()).min(2.5);
-    desired.translation += delta.clamp_length_max(speed * dt);
+    let aim = (delta / dt.max(0.001)).clamp_length_max(speed);
+    let accel = (500. / mass.kg).min(18.);
+    let slide = hands.slide + (aim - hands.slide).clamp_length_max(accel * dt);
+    hands.slide = slide;
+    desired.translation += slide * dt;
     let pos = desired.translation;
     let mut mass = mass;
     if walk.room.desk.is_some_and(|d| d.id == id) {
         // Keep the lift extension while dragging. Sweep the entire frame.
         mass.gap = 0.;
+        let outlet = crate::lift::cable_end(desired);
+        let worst = outlet.with_y(0.68 + 0.394);
+        if worst.distance(crate::lift::OUTLET) > 1.19
+            || desired.rotation.angle_between(Quat::IDENTITY) > 0.26
+        {
+            return;
+        }
     } else {
         desired.translation.y = walk.room.floor(pos.xz());
     }
@@ -768,7 +850,7 @@ mod tests {
                         assert!((pose.translation.y - at.y).abs() < 0.05);
                         count += 1;
                     }
-                    assert_eq!(count, 5);
+                    assert_eq!(count, 6);
                 },
             )
             .unwrap();
@@ -837,6 +919,9 @@ mod tests {
     fn check_hands() {
         use bevy::ecs::system::RunSystemOnce;
         let (mut app, handle) = crate::preview::loaded_offscreen();
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1. / 30.),
+        ));
         let win = app
             .world_mut()
             .spawn(Window {
@@ -974,14 +1059,15 @@ mod tests {
             assert!(delta.x * dx.signum() > 0.08, "{id} had delta {delta:?}");
             if id == "workbench" {
                 assert!((pose(w, "lamp").translation - lamp).distance(delta) < 0.001);
-                let monitor = pose(w, id).transform_point(Vec3::new(0.005, 1.0285, -0.234));
+                let monitor = pose(w, "monitor");
+                let room = &w.resource::<Walk>().room;
                 assert!(
-                    w.resource::<Walk>()
-                        .room
-                        .desk_parts
+                    room.targets
                         .iter()
-                        .any(|(_, t)| t.translation.distance(monitor) < 0.001)
+                        .any(|t| t.pose.translation.distance(monitor.translation) < 0.001)
                 );
+                let screen = monitor.transform_point(Vec3::new(0., 0.396, 0.));
+                assert!(room.desk.unwrap().monitor().distance(screen) < 0.001);
                 assert!(
                     w.resource::<Walk>()
                         .room
@@ -1022,6 +1108,15 @@ mod tests {
             "notebook-closed",
             "succulent",
             "books",
+            "monitor",
+            "keyboard",
+            "mouse",
+            "headset",
+            "plant-2",
+            "plant-5",
+            "lantern-1",
+            "lantern-3",
+            "table-1",
         ] {
             let w = app.world_mut();
             let at = pose(w, key).translation;
@@ -1085,7 +1180,7 @@ mod tests {
         // Keep the grabbed point under the cursor, including the pot's near rim.
         let offset = grip.offset;
         let workbench = pose(w, "workbench");
-        let target = workbench.translation + Vec3::new(0.65, 0.806, 0.34);
+        let target = workbench.translation + Vec3::new(0.98, 0.806, 0.412);
         *w.resource_mut::<Walk>() = Walk {
             position: Vec2::new(-1.36, 1.67),
             yaw: 0.35,
@@ -1254,7 +1349,10 @@ mod tests {
             let w = app.world_mut();
             let landed = pose(w, "laptop");
             assert!(landed.translation.xz().distance(preview.xz()) < 0.001);
-            assert!((landed.translation.y - 0.806).abs() < 0.001);
+            assert!(
+                (landed.translation.y - 0.806).abs() < 0.001,
+                "high={high}, held {preview:?}, laptop {landed:?}"
+            );
             assert_eq!(pose(w, "workbench"), desk);
             assert!(
                 w.resource::<Walk>()
@@ -1274,8 +1372,14 @@ mod tests {
         let before = pose(w, "laptop").translation;
         let desk_id = w.get::<ChildOf>(id).unwrap().parent();
         let delta = -0.09 * Vec3::X;
-        w.get_mut::<Transform>(desk_id).unwrap().translation += delta;
-        app.update();
+        // Nudge the table without shaking the computer off it.
+        for _ in 0..30 {
+            app.world_mut()
+                .get_mut::<Transform>(desk_id)
+                .unwrap()
+                .translation += delta / 30.;
+            app.update();
+        }
         let w = app.world_mut();
         assert!(pose(w, "laptop").translation.distance(before + delta) < 0.001);
 

@@ -23,6 +23,7 @@ mod ambience;
 mod breeze;
 mod garden;
 mod handling;
+mod home;
 mod library;
 mod lift;
 mod pacing;
@@ -114,6 +115,7 @@ fn setup(app: &mut App) {
     world::install(app);
     handling::install(app);
     library::install(app);
+    home::install(app);
     lift::panel::install(app);
     app.add_systems(
         PostUpdate,
@@ -313,9 +315,9 @@ fn present(
     (walk, controls, library): (Res<Walk>, Res<lift::Controller>, Res<library::Library>),
     mut camera: Single<(&mut Transform, &mut Camera, &mut Projection), With<Camera3d>>,
     mut hint: Single<(&mut Text, &mut Node), Without<library::Caption>>,
+    house: Option<Res<home::Home>>,
     mut hud: Single<&mut Visibility, With<Hud>>,
-    bulb: Option<Res<scene::Bulb>>,
-    forest: Option<Res<scene::ForestReady>>,
+    (bulb, forest): (Option<Res<scene::Bulb>>, Option<Res<scene::ForestReady>>),
     (live, time, hands): (
         Option<Res<world::Live>>,
         Res<Time<Real>>,
@@ -353,6 +355,8 @@ fn present(
         && time.elapsed() < profile.until
     {
         profile.message.as_str()
+    } else if let Some(label) = house.as_ref().and_then(|h| h.hint) {
+        label
     } else if let Some(label) = library.hint() {
         label
     } else if hands.holding_ball() {
@@ -377,7 +381,7 @@ fn present(
         }
     } else if walk.near_desk() {
         "PgUp / PgDn   Высота    ·    M + 1 / 2 / 3   Запомнить    ·    1 / 2 / 3   Применить"
-    } else if walk.indoors() && walk.position.x > 1.8 && walk.position.y > 3.32 {
+    } else if walk.indoors() && walk.position.x > 1.8 && walk.position.y > 6.62 {
         "Прихожая     /     Пройди через дверь, чтобы выйти в сад     ·     M   Звук     ·     Esc   Выйти"
     } else if !walk.indoors() && !walk.on_deck() {
         if garden::shelter(walk.position) {

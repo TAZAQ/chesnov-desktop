@@ -16,9 +16,13 @@ pub fn indoors(p: Vec2) -> bool {
 }
 
 fn cell(p: Vec2) -> Vec2 {
-    (p + Vec2::new(12., 23.)) * 20.
+    let z = p.y - 3.2 * ((p.y - 0.6) / 8.1).clamp(0., 1.);
+    (Vec2::new(p.x, z) + Vec2::new(12., 23.)) * 20.
 }
 fn flags(p: Vec2) -> u8 {
+    if terrace(gazebo(p)) {
+        return 1;
+    }
     let pos = cell(p).round();
     if pos.x < 0. || pos.y < 0. || pos.x >= NX as f32 || pos.y >= NZ as f32 {
         return 2;
@@ -50,6 +54,9 @@ pub fn pavilion() -> Transform {
 fn gazebo(p: Vec2) -> Vec2 {
     Mat2::from_angle(-0.56) * (p - GAZEBO)
 }
+fn terrace(q: Vec2) -> bool {
+    (0.98..5.28).contains(&q.x) && (-1.59..2.89).contains(&q.y)
+}
 pub fn shelter(p: Vec2) -> bool {
     let q = gazebo(p).abs();
     q.x < 1.32 && q.y < 1.2
@@ -59,7 +66,7 @@ fn west_stair(p: Vec2) -> bool {
     (-5.49..=-4.1).contains(&p.x) && (p.y - WEST).abs() < 0.65
 }
 fn porch(p: Vec2) -> bool {
-    (p.x - DOOR).abs() < 1.15 && (BACK..7.59).contains(&p.y)
+    (p.x - DOOR).abs() < 1.15 && (BACK..10.79).contains(&p.y)
 }
 
 // Feet move along the walking line over stair nosings instead of teleporting
@@ -72,11 +79,16 @@ pub fn level(p: Vec2) -> f32 {
         return soil(p) * ((-p.x - 4.50) / 0.99).clamp(0., 1.);
     }
     if porch(p) {
-        return soil(p) * ((p.y - 6.526) / 1.064).clamp(0., 1.);
+        return soil(p) * ((p.y - 9.726) / 1.064).clamp(0., 1.);
     }
     let q = gazebo(p);
     if q.x.abs() < 1.33 && q.y.abs() <= 1.56 {
         return soil(p).lerp(-0.132, ((1.56 - q.y) / 0.504).clamp(0., 1.));
+    }
+    // Ease onto the flagstone apron from the garden path.
+    let edge = (Vec2::new(2.15, 2.24) - (q - Vec2::new(3.13, 0.65)).abs()).min_element();
+    if edge > -0.38 {
+        return soil(p).lerp(-0.396, ((edge + 0.38) / 0.38).min(1.));
     }
     soil(p)
 }
@@ -106,7 +118,7 @@ pub fn grass_share(p: Vec2, forward: Vec2, left: bool) -> Option<u8> {
 }
 
 pub fn at_door(p: Vec2) -> bool {
-    (p.x - DOOR).abs() < 0.344 && (BACK - RADIUS..=6.01).contains(&p.y)
+    (p.x - DOOR).abs() < 0.344 && (BACK - RADIUS..=9.21).contains(&p.y)
 }
 
 pub fn outside_clear(p: Vec2) -> bool {
@@ -122,22 +134,22 @@ pub fn outside_clear(p: Vec2) -> bool {
     if at_door(p) {
         return true;
     }
-    if dx < 0.68 && (5.99..7.59).contains(&p.y) {
+    if dx < 0.68 && (9.19..10.79).contains(&p.y) {
         return true;
     }
     if p.x.abs() < 4.84 && p.y > DECK - RADIUS && p.y < BACK - 0.01 {
         return false;
     }
-    if p.x.abs() < 5.135 && (-2.32..6.07).contains(&p.y) {
+    if p.x.abs() < 5.135 && (-2.32..9.27).contains(&p.y) {
         return false;
     }
-    if p.y > BACK && p.y < 6.85 && dx < 1.833 {
+    if p.y > BACK && p.y < 10.05 && dx < 1.833 {
         return false;
     }
-    if (6.85..7.59).contains(&p.y) && dx < 1.191 {
+    if (10.05..10.79).contains(&p.y) && dx < 1.191 {
         return false;
     }
-    if (5.04..5.72).contains(&p.x) && (0.85..3.74).contains(&p.y) {
+    if (5.04..5.72).contains(&p.x) && (1.01..5.79).contains(&p.y) {
         return false;
     }
     forest_clear(p)
@@ -153,6 +165,9 @@ pub fn forest_clear(p: Vec2) -> bool {
         return false;
     }
     let q = gazebo(p);
+    if (q.x - 3.17).abs() < 1.85 && (q.y + 0.708).abs() < 0.734 {
+        return false;
+    }
     let x = q.x.abs();
     // Open front, two benches, posts, table and timber back.
     let back = x < 1.53 && (q.y + 1.045).abs() < 0.344;

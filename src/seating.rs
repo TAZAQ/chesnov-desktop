@@ -16,6 +16,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 enum Kind {
     Office,
     Lounge,
+    Sofa,
     Bench(i8),
 }
 
@@ -68,6 +69,12 @@ impl Seat {
             solids: (range.start, range.end),
         }
     }
+    pub fn sofa(id: Entity, pose: Transform, body: Body, range: std::ops::Range<usize>) -> Self {
+        Self {
+            kind: Kind::Sofa,
+            ..Self::chair(id, pose, 1., body, false, range)
+        }
+    }
     pub fn bench(id: Entity, side: i8) -> Self {
         let pose = garden::pavilion()
             * Transform::from_xyz(0.896 * side as f32, -0.132, -0.08)
@@ -108,7 +115,7 @@ impl Seat {
         for i in 0..32 {
             let a = look + ((i + 1) / 2) as f32 * TAU / 32. * if i % 2 == 0 { 1. } else { -1. };
             let dir = Vec2::new(-a.sin(), -a.cos());
-            let to = center + dir * (self.body.half().x + walk::RADIUS + 0.11);
+            let to = center + dir * (self.body.half().z + walk::RADIUS + 0.11);
             if self.can_reach(room, center, to) && room.clear(to) {
                 return Some((to, a));
             }
@@ -300,6 +307,9 @@ impl Walk {
                 Phase::Seated if r.chair.is_some_and(Seat::is_bench) => {
                     "Беседка    ·    ПКМ   Осмотреться    ·    E   Выйти к тропинке"
                 }
+                Phase::Seated if r.chair.is_some_and(|s| s.kind == Kind::Sofa) => {
+                    "Диван    ·    ПКМ   Осмотреться    ·    E   Встать"
+                }
                 Phase::Seated if r.ride.blocked => {
                     "Проезд занят    ·    WASD   Маневрировать    ·    F   К столу    ·    E   Встать"
                 }
@@ -319,6 +329,7 @@ impl Walk {
                 "E   Лечь и закрыть демо"
             }),
             Some(Action::Occupied) => Some("Сиденье занято    ·    F2   Убрать предмет"),
+            Some(Action::Sit(s)) if s.kind == Kind::Sofa => Some("E   Сесть на диван"),
             Some(Action::Sit(s)) if s.is_bench() => Some("E   Сесть на лавку"),
             Some(Action::Sit(s)) if s.kind == Kind::Office => {
                 Some("E   Сесть в рабочее кресло    ·    F2   Переставить")
@@ -368,9 +379,9 @@ impl Walk {
         let Some(desk) = self.room.desk.filter(|_| self.zoom > 0.) else {
             return normal;
         };
-        let distance = self.camera().translation.distance(desk.monitor());
-        let half = 0.5 * desk.scale * (0.449 / 0.84_f32).max(1.002 / (0.86 * aspect.max(0.1)));
-        normal.lerp((2. * half.atan2(distance)).min(normal), self.zoom)
+        let corners = desk.framing(self.camera().translation);
+        let frame = (corners.y / 0.84).max(corners.x / (0.86 * aspect.max(0.1)));
+        normal.lerp((2. * frame.atan()).min(normal), self.zoom)
     }
 }
 
@@ -380,19 +391,21 @@ fn seated(s: Seat, at: Transform, head: Vec2, dock: bool, w: &Walk) -> View {
         pos: at.translation.xz() + forward * if dock { 0.14 } else { 0.046 },
         eye: at.translation.y
             + match s.kind {
-                Kind::Bench(_) => 1.15,
-                Kind::Lounge => 1.21 * s.scale,
-                Kind::Office => 1.27 * s.scale,
+                Kind::Bench(_) => 1.063,
+                Kind::Sofa => 1.115,
+                Kind::Lounge => 0.657 + 0.525 * s.scale,
+                Kind::Office => 0.692 + 0.489 * s.scale,
             },
         heading: yaw(forward) + head.x,
         pitch: -0.12 + head.y,
         zoom: 0.,
     };
     v.eye -= garden::level(v.pos);
-    if dock && let Some(desk) = w.room.desk {
+    if dock && let Some(desk) = w.room.desk.filter(|d| d.screen.is_some()) {
         let d = desk.monitor() - Vec3::new(v.pos.x, v.eye, v.pos.y);
         let tilt = d.y.atan2(d.xz().length());
-        let separation = angle(v.heading - yaw(d.xz())).abs() + head.y.abs();
+        let separation = head.x.abs() + head.y.abs();
+        v.heading = yaw(d.xz()) + head.x;
         v.zoom = 1. - smooth((separation - 0.045) / 0.62);
         v.pitch = tilt * v.zoom + head.y;
     }
@@ -522,7 +535,7 @@ impl Rest {
                     self.ask_exit(s, w);
                     return (View::read(w), pose, false);
                 }
-                if !s.is_bench() {
+                if !s.is_bench() && s.kind != Kind::Sofa {
                     let torque = if s.kind == Kind::Lounge { 4.2 } else { 12. };
                     let rate = if s.kind == Kind::Lounge { 0.72 } else { 1.92 };
                     let accel = torque / (s.body.yaw_inertia() + 1.65);
@@ -677,7 +690,7 @@ pub fn animate(
         w.position = if w.room.clear(r.start.pos) {
             r.start.pos
         } else {
-            Vec2::new(0., 4.34)
+            Vec2::new(0., 3.24)
         };
         return;
     };
@@ -705,6 +718,7 @@ pub fn animate(
     }
     let (view, pose, done) = r.move_chair(&w, seat, if side { 0. } else { axis }, drive, dt);
     if !seat.is_bench()
+        && seat.kind != Kind::Sofa
         && let Ok(mut root) = objects.get_mut(seat.id)
     {
         root.set_if_neq(pose);

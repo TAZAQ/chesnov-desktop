@@ -57,7 +57,7 @@ impl Station {
         };
         // Roll away from the worktop first. If the player is behind the
         // chair, try either side instead, without pushing through the player.
-        for (x, z) in [(0., 0.93), (-0.99, 0.18), (0.99, 0.18)] {
+        for (x, z) in [(0., 0.93), (-0.69, 0.36), (0.99, 0.18)] {
             let to = goal + (desk.pose.rotation * Vec3::new(x, 0., z)).xz();
             let delta = to - from;
             if s.passage(w, from, to)
@@ -84,7 +84,12 @@ impl Walk {
         let Some(desk) = self.room.desk else {
             return false;
         };
-        if desk.height() <= 1.10 || !self.near_desk() || self.focus > 0. || self.inspecting {
+        if desk.screen.is_none()
+            || desk.height() <= 1.10
+            || !self.near_desk()
+            || self.focus > 0.
+            || self.inspecting
+        {
             return false;
         }
         if let Some(r) = &self.rest {
@@ -157,7 +162,7 @@ pub(super) fn animate(
         w.zoom = 0.;
         w.eye = walk::EYE;
         if !w.room.clear(w.position) {
-            w.position = Vec2::new(0., 4.34);
+            w.position = Vec2::new(0., 3.24);
         }
         return;
     }

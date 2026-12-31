@@ -1,5 +1,6 @@
 //! Layout is authoring data. The live pose belongs to the ECS entity, not
 //! its render meshes. Only the visual child inherits the scan's unit scale.
+mod fixtures;
 mod geometry;
 mod linen;
 mod packs;
@@ -106,10 +107,13 @@ impl Part {
             .with_rotation(Quat::from_rotation_y(self.yaw.to_radians()))
     }
     fn interaction_body(&self) -> Option<Body> {
-        // Only the clamp touches the desk. Keep the full arm for ball impacts.
+        // The articulated arm and shade have their own panels above the clamp.
         let b = self.body?;
         match self.model.as_str() {
-            "props/lamp" => Some(Body::fixed([0.064, 0.5, 0.064].map(|v| v * self.scale))),
+            "props/lamp" => Some(Body {
+                size: [0.064, 0.11, 0.064].map(|v| v * self.scale),
+                ..b
+            }),
             "house/hall" => None,
             "furniture/desk" => Some(Body {
                 gap: 0.732 * self.scale,
@@ -172,7 +176,7 @@ impl Part {
                 ([-0.039, 1.517, -0.06], [0.186, 0.076, 0.038], false),
                 ([-0.039, 1.517, 0.41], [0.186, 0.076, 0.038], false),
             ],
-            _ => &[],
+            _ => fixtures::panels(&self.model),
         };
         let frame = if self.model == "nature/pavilion" {
             crate::garden::pavilion()
@@ -243,15 +247,20 @@ impl Layout {
             }
             map.insert(part.id.clone(), part);
         }
-        // Support relationships are intentionally shallow. A free object can
-        // rest on a table, but furniture cannot support a cycle of parents.
+        // A mouse can rest on a mat on the worktop. Bound the depth and
+        // reject cycles before any of the hierarchy reaches Bevy.
         for part in map.values() {
-            if let Some(parent) = &part.parent
-                && !map
-                    .get(parent)
-                    .is_some_and(|p| p.parent.is_none() && p.body.is_some_and(|b| b.surface))
-            {
-                return Err(format!("invalid support for {}", part.id));
+            let mut parent = part.parent.as_ref();
+            let mut depth = 0;
+            while let Some(key) = parent {
+                let Some(base) = map.get(key).filter(|p| p.body.is_some_and(|b| b.surface)) else {
+                    return Err(format!("invalid support for {}", part.id));
+                };
+                depth += 1;
+                if depth > 16 || key == &part.id {
+                    return Err(format!("cyclic or deep support for {}", part.id));
+                }
+                parent = base.parent.as_ref();
             }
         }
         Ok(Self(map))
@@ -296,10 +305,13 @@ impl Layout {
 #[derive(Default, Clone)]
 pub struct Room {
     pub lamp: Vec3,
+    pub clamp: Option<Entity>,
     pub display: Transform,
     pub bed: Transform,
     beds: Vec<(Transform, f32)>,
     rug: Transform,
+    pub polished: Option<Entity>,
+    faces: std::collections::HashMap<Entity, (Body, Vec3)>,
     pub solids: Vec<(Body, Transform)>,
     pub ball_parts: Vec<(Body, Transform)>,
     pub targets: Vec<Target>,
@@ -349,11 +361,52 @@ impl Room {
         base.translation.y + surface.size[1]
     }
 
+    pub fn face(&self, id: Entity, b: Body) -> Body {
+        self.faces.get(&id).map_or(b, |f| f.0)
+    }
+    pub fn center_of_mass(&self, id: Entity) -> Vec3 {
+        self.faces.get(&id).map_or(Vec3::ZERO, |f| f.1)
+    }
+    // Each column carries its own mass and all the mass above it. Reduce
+    // directly into each ancestor's frame, independent of ECS query order.
+    fn payloads(&mut self, bodies: &crate::handling::Bodies) {
+        let mut moments = std::collections::HashMap::<Entity, (Vec3, f32)>::new();
+        for (id, b, global, parent) in bodies {
+            if b.mode != Mode::Carry {
+                continue;
+            }
+            let point = global.transform_point(self.center_of_mass(id));
+            let mut next = parent;
+            while let Some(parent) = next {
+                let Ok((base, other, at, ancestor)) = bodies.get(parent.parent()) else {
+                    break;
+                };
+                if other.mode != Mode::Carry {
+                    break;
+                }
+                let (moment, mass) = moments
+                    .entry(base)
+                    .or_insert_with(|| (self.center_of_mass(base) * other.kg, other.kg));
+                *moment += at.rotation().inverse() * (point - at.translation()) * b.kg;
+                *mass += b.kg;
+                next = ancestor;
+            }
+        }
+        for (id, (moment, mass)) in moments {
+            if let Ok((_, body, ..)) = bodies.get(id) {
+                self.faces.entry(id).or_insert((*body, Vec3::ZERO)).1 = (moment / mass).with_y(0.);
+            }
+        }
+    }
     fn record(&mut self, id: Entity, part: &Part, pose: Transform) {
         match part.id.as_str() {
-            "lamp" => self.lamp = pose.transform_point(Vec3::new(0., 0.692, -0.177)),
+            "lamp" => {
+                self.clamp = Some(id);
+                self.lamp = pose.transform_point(Vec3::new(0., 0.692, -0.177));
+            }
             "laptop" => self.display = pose * Transform::from_xyz(0., 0.137, -0.156),
             "bed" => self.bed = pose,
+            "cabinet" => self.polished = Some(id),
             "rug" => self.rug = pose,
             _ => {}
         }
@@ -361,20 +414,34 @@ impl Room {
         if part.model == "furniture/bed" {
             self.beds.push((pose, part.scale));
         }
+        if let Some(mut body) = part.body
+            && id != Entity::PLACEHOLDER
+        {
+            let surface = match part.model.as_str() {
+                "props/laptop" => Some(([0.382, 0.021, 0.261], -0.038)),
+                "props/beer" | "props/zero" => Some(([0.03, 0.296, 0.03], 0.)),
+                "props/vase" => {
+                    Some(([body.size[0] * 0.63, body.size[1], body.size[2] * 0.63], 0.))
+                }
+                _ => None,
+            };
+            if let Some((size, z)) = surface {
+                body.size = size;
+                self.faces.insert(id, (body, Vec3::Z * z));
+            }
+        }
         let first = self.solids.len();
         self.solids
             .extend(part.boards().map(|(b, t)| (b, pose * t)));
-        let collision = if part.model == "props/lamp" {
-            part.body
-        } else {
-            part.interaction_body()
-        };
-        if let Some(b) = collision {
+        if let Some(b) = part.interaction_body() {
             if b.mode != Mode::Carry {
                 self.solids.push((b, pose));
             } else {
-                self.targets
-                    .push(Target::prop(id, b, pose, part.model == "props/laptop"));
+                self.targets.push(if part.id == "monitor" {
+                    Target::display(id, b, pose)
+                } else {
+                    Target::prop(id, b, pose, part.model == "props/laptop")
+                });
             }
         }
         match part.model.as_str() {
@@ -391,6 +458,16 @@ impl Room {
                     ));
                 }
             }
+            "furniture/sofa" => {
+                if let Some(body) = part.body {
+                    self.seats.push(crate::seating::Seat::sofa(
+                        id,
+                        pose,
+                        body,
+                        first..self.solids.len(),
+                    ));
+                }
+            }
             "nature/pavilion" => {
                 for side in [-1, 1] {
                     self.seats.push(crate::seating::Seat::bench(id, side));
@@ -402,6 +479,7 @@ impl Room {
                     pose,
                     scale: part.scale,
                     base: part.at[1],
+                    screen: Some(Transform::from_xyz(0.005, 0.806, -0.210)),
                 };
                 self.desk = Some(desk);
                 self.desk_parts.extend(desk.frame());
@@ -432,11 +510,10 @@ impl Room {
                     panel(size, at, tilt);
                     panel([0.128, 0.044, 0.052], Vec3::new(1.09, 0.710, 0.505), 0.);
                 }
-                panel([0.52, 0.037, 0.184], Vec3::new(-0.015, 0.812, 0.215), 0.);
-                panel([0.084, 0.044, 0.134], Vec3::new(0.43, 0.812, 0.217), 0.);
-                panel([1.023, 0.481, 0.049], Vec3::new(0.005, 1.0285, -0.234), 0.);
-                panel([0.067, 0.398, 0.042], Vec3::new(0.005, 0.812, -0.299), 0.);
-                panel([0.38, 0.016, 0.25], Vec3::new(0.005, 0.806, -0.275), 0.);
+                if part.id == "workbench" {
+                    panel([0.26, 0.5, 0.488], Vec3::new(-0.739, 0.235, 0.), 0.);
+                    panel([0.495, 0.102, 0.127], Vec3::new(-0.34, 0.645, -0.43), 0.);
+                }
             }
             "house/deck" => {
                 // Slats are closer together than the diameter of the ball.
@@ -453,10 +530,12 @@ impl Room {
         static ROOM: LazyLock<Room> = LazyLock::new(|| {
             let mut room = Room::with_stand();
             for part in BAKED.0.values() {
-                let pose = match &part.parent {
-                    Some(name) => BAKED.0[name].pose() * part.pose(),
-                    None => part.pose(),
-                };
+                let mut pose = part.pose();
+                let mut base = &part.parent;
+                while let Some(id) = base {
+                    pose = BAKED.0[id].pose() * pose;
+                    base = &BAKED.0[id].parent;
+                }
                 room.record(Entity::PLACEHOLDER, part, pose);
             }
             room
@@ -465,10 +544,56 @@ impl Room {
     }
 }
 
+#[test]
+fn nested_desktop_supports_reject_loops() {
+    let mut parts = BAKED.0.clone();
+    assert_eq!(parts["keyboard"].parent.as_deref(), Some("mat"));
+    parts.get_mut("mat").unwrap().parent = Some("keyboard".to_owned());
+    assert!(matches!(Layout::new(parts.into_values()),Err(msg) if msg.contains("cyclic")));
+}
+
+#[test]
+fn heavy_load_shifts_the_rotated_stack_past_its_support() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    let body = Body {
+        mode: Mode::Carry,
+        kg: 1.,
+        surface: true,
+        ..Body::fixed([0.6, 0.15, 0.3])
+    };
+    let root = Transform::from_xyz(2., 0., 1.).with_rotation(Quat::from_rotation_y(1.1));
+    let bottom = world.spawn((body, GlobalTransform::from(root))).id();
+    let offset = root * Transform::from_xyz(0.1, 0.15, 0.);
+    let middle = world
+        .spawn((body, GlobalTransform::from(offset), ChildOf(bottom)))
+        .id();
+    let top = offset * Transform::from_xyz(0.1, 0.15, 0.);
+    world.spawn((
+        Body { kg: 8., ..body },
+        GlobalTransform::from(top),
+        ChildOf(middle),
+    ));
+    world
+        .run_system_once(move |bodies: crate::handling::Bodies| {
+            let mut room = Room::default();
+            room.payloads(&bodies);
+            let mass = room.center_of_mass(bottom);
+            assert!(mass.distance(Vec3::X * 0.17) < 0.0001);
+            let support = Body::fixed([0.3, 0.5, 0.3]);
+            assert!(support.overhang(mass.xz()).x > 0.019);
+            assert_eq!(
+                support.overhang(room.center_of_mass(middle).xz()),
+                Vec2::ZERO
+            );
+        })
+        .unwrap();
+}
 pub(crate) fn sync_room(
     changes: Query<(), (With<Object>, Changed<GlobalTransform>)>,
     mut removed: RemovedComponents<Object>,
     objects: Query<(Entity, &Object, &GlobalTransform)>,
+    bodies: crate::handling::Bodies,
     books: Query<(&crate::library::Book, &Body)>,
     layout: Res<Layout>,
     mut walk: ResMut<Walk>,
@@ -485,7 +610,11 @@ pub(crate) fn sync_room(
         return;
     }
     let mut room = Room::with_stand();
+    let mut display = None;
     for (entity, id, pose) in &objects {
+        if id.0 == "monitor" {
+            display = Some(*pose);
+        }
         if let Ok((book, body)) = books.get(entity) {
             let t = pose.compute_transform();
             if book.shelved {
@@ -497,6 +626,16 @@ pub(crate) fn sync_room(
             room.record(entity, part, pose.compute_transform());
         }
     }
+    if let Some(desk) = room.desk.as_mut() {
+        desk.screen = display
+            .map(|t| t.reparented_to(&GlobalTransform::from(desk.pose)))
+            .filter(|t| {
+                t.translation.x.abs() <= 1.19
+                    && t.translation.z.abs() < 0.54
+                    && (0.79..1.02).contains(&t.translation.y)
+            });
+    }
+    room.payloads(&bodies);
     walk.room = room;
 }
 
@@ -691,6 +830,9 @@ fn add(commands: &mut Commands, server: &AssetServer, p: &Part) -> Entity {
     if let Some(body) = p.interaction_body() {
         entity.insert(body);
     }
+    if let Some(leaf) = crate::home::Leaf::from_part(&p.id, p.pose()) {
+        entity.insert(leaf);
+    }
     if p.id == "sandals" {
         entity.insert(scene::Sandals(p.pose()));
     }
@@ -794,6 +936,9 @@ pub(crate) fn reload(
             commands.entity(entity).insert(body);
         } else if prev.body.is_some() {
             commands.entity(entity).remove::<Body>();
+        }
+        if let Some(leaf) = crate::home::Leaf::from_part(&p.id, p.pose()) {
+            commands.entity(entity).insert(leaf);
         }
         if p.id == "sandals" {
             commands.entity(entity).insert(scene::Sandals(p.pose()));

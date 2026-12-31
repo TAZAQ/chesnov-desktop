@@ -200,7 +200,7 @@ fn read_spread() {
         .translation();
     {
         let mut walk = app.world_mut().resource_mut::<crate::walk::Walk>();
-        walk.position = Vec2::new(0.82, 3.58);
+        walk.position = Vec2::new(0.82, 2.67);
         let d = point - walk.camera().translation;
         walk.yaw = (-d.x).atan2(-d.z);
         walk.pitch = d.y.atan2(d.xz().length());

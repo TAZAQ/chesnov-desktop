@@ -319,8 +319,8 @@ fn borrow_and_return() {
             ..default()
         })
         .id();
-    let from = Vec2::new(0.82, 3.58);
-    let point = Vec3::new(1.06, 0.84, 4.996);
+    let from = Vec2::new(0.82, 2.67);
+    let point = Vec3::new(1.06, 0.84, 4.095);
     aim(&mut app, from, point);
     shot(&mut app, &handle, "empty");
     let w = app.world_mut();
@@ -398,8 +398,8 @@ fn borrow_and_return() {
         app.world().get::<Body>(id).unwrap().size,
         [WIDTH, thick, HEIGHT]
     );
-    let desk = Vec3::new(-1.87, 0.806, 0.32);
-    aim(&mut app, Vec2::new(-1.87, 1.08), desk);
+    let desk = Vec3::new(-1.715, 0.806, 0.32);
+    aim(&mut app, Vec2::new(-1.715, 1.08), desk);
     for _ in 0..12 {
         app.update();
     }
@@ -430,7 +430,7 @@ fn borrow_and_return() {
         Visibility::Hidden
     );
     w.resource_mut::<Walk>().eye = 1.13;
-    aim(&mut app, Vec2::new(-1.87, 0.51), desk + Vec3::Y * 0.04);
+    aim(&mut app, Vec2::new(-1.715, 0.51), desk + Vec3::Y * 0.04);
     shot(&mut app, &handle, "front");
     mouse(&mut app, win, ButtonState::Pressed);
     let w = app.world_mut();
@@ -561,20 +561,26 @@ fn borrow_and_return() {
     assert_eq!(w.query::<&Book>().iter(w).count(), 4);
     assert!(specimen().is_file());
     // Both the return target and the row must move with the cabinet.
-    let (cabinet, mut transform) = w
+    let (cabinet, transform) = w
         .query_filtered::<(Entity, &mut Transform), With<Shelf>>()
         .single_mut(w)
         .unwrap();
-    transform.translation.z -= 0.45;
-    transform.rotate_y(0.18);
-    let moved = *transform;
+    // Move the cabinet gradually. A sudden 45 cm jump now sheds the load.
+    let mut moved = *transform;
+    moved.translation.z -= 0.18;
+    moved.rotate_y(0.08);
     let (other, _, local) = w
         .query::<(Entity, &Book, &Transform)>()
         .iter(w)
         .find(|(_, b, _)| b.slot == 0)
         .unwrap();
     let local = *local;
-    app.update();
+    for _ in 0..40 {
+        let mut pose = app.world_mut().get_mut::<Transform>(cabinet).unwrap();
+        pose.translation.z -= 0.18 / 40.;
+        pose.rotate_y(0.08 / 40.);
+        app.update();
+    }
     let w = app.world_mut();
     assert_eq!(w.get::<ChildOf>(other).unwrap().parent(), cabinet);
     let expected = moved.transform_point(local.translation);
@@ -602,5 +608,11 @@ fn borrow_and_return() {
             .distance(expected)
             < 0.001
     );
+    // A jerk with the same book on the shelf breaks the static contact.
+    w.get_mut::<Transform>(cabinet).unwrap().translation.z -= 0.1;
+    app.update();
+    let w = app.world_mut();
+    assert!(!w.get::<Book>(other).unwrap().shelved);
+    assert!(w.get::<ChildOf>(other).is_none());
     fs::remove_file(index).unwrap();
 }
