@@ -48,6 +48,42 @@ fn bevy_player_tracks_the_listener() {
 }
 
 #[test]
+fn forest_at_eighty_percent_and_birds_at_full_gain_nearby() {
+    assert!((FOREST_GAIN / 0.29 - 0.8).abs() < 1e-6);
+    let (world, right, near) = bird_field(Vec3::X * 5., 0.);
+    let (fixed, left, far) = bird_field(Vec3::X * 15., std::f32::consts::PI);
+    assert_eq!(near, 1.);
+    assert!(far < near && far > 0.9);
+    assert!(right > 0.5 && left < -0.5);
+    assert!((fixed - world).abs() < 1e-6);
+    assert_eq!(bird_field(Vec3::ZERO, 0.), (0., 0., 1.));
+}
+
+#[test]
+fn a_singing_bird_stays_in_its_tree_when_the_listener_moves() {
+    let mut m = Mixer::new(Arc::default(), 61);
+    let mut walk = Walk {
+        position: Vec2::new(0., -5.),
+        ..default()
+    };
+    m.ears.update(&walk, true);
+    m.wait = 0;
+    m.stereo();
+    let tree = m.perch;
+    assert_eq!(tree, perch(m.bird, walk.camera().translation));
+    walk.position = Vec2::new(2.65, -53.);
+    m.ears.update(&walk, true);
+    for _ in 0..240 {
+        m.stereo();
+    }
+    assert_eq!(tree, m.perch);
+    assert_ne!(tree, perch(m.bird, walk.camera().translation));
+    m.wait = 0;
+    m.stereo();
+    assert_eq!(m.perch, PERCHES[m.bird][3]);
+}
+
+#[test]
 fn four_distinct_day_calls_with_long_silences_and_owl_at_night() {
     let mut m = Mixer::new(Arc::default(), 36);
     m.ears.update(&Walk::default(), true);

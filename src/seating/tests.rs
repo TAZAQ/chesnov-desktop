@@ -14,18 +14,23 @@ fn aim(w: &mut Walk, from: Vec2, at: Vec3) {
 #[test]
 fn all_seats_reachable_and_exits_clear() {
     let mut w = Walk::default();
-    assert_eq!(w.room.seats.len(), 6);
+    assert_eq!(w.room.seats.len(), 7);
     for s in w.room.seats.clone() {
         let center = s.pose.translation;
         let from = match s.kind {
             Kind::Sofa => Vec2::new(0., 6.44),
+            Kind::Sunbed => center.xz() - Vec2::X * 1.15,
             Kind::Office => Vec2::new(-1.35, 1.74),
             Kind::Lounge if center.z < 0. => Vec2::new(3.12, 0.05),
             Kind::Lounge => Vec2::new(3.15, -0.07),
             Kind::Bench(_) => aisle(0., 0.94),
         };
         assert!(w.room.clear(from), "{from:?}");
-        aim(&mut w, from, center + Vec3::Y * 0.49);
+        aim(
+            &mut w,
+            from,
+            center + Vec3::Y * if s.kind == Kind::Sunbed { 0.36 } else { 0.49 },
+        );
         let Some(Action::Sit(got)) = w.action() else {
             panic!("no seat at {center:?}")
         };
@@ -449,6 +454,115 @@ fn track_lift(app: &mut App) {
 }
 
 #[test]
+#[ignore = "sunbed E interaction, beach props and evening light at 5120 x 2160"]
+fn check_beach() {
+    let (mut app, handle) = crate::preview::loaded_offscreen();
+    app.world_mut().spawn(Window {
+        focused: true,
+        resolution: (5120, 2160).into(),
+        ..default()
+    });
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+        1. / 30.,
+    )));
+    let sunbed = *walk(&app)
+        .room
+        .seats
+        .iter()
+        .find(|s| s.kind == Kind::Sunbed)
+        .unwrap();
+    let center = sunbed.pose.translation;
+    let from = center.xz() - Vec2::X * 1.15;
+    at(&mut app, from, center + Vec3::Y * 0.36);
+    assert_eq!(walk(&app).furniture_hint(), Some("E   Лечь на шезлонг"));
+    press(&mut app, KeyCode::KeyE);
+    frames(&mut app, 44);
+    let w = walk(&app);
+    assert!(matches!(
+        w.rest.as_ref().map(|r| &r.phase),
+        Some(Phase::Seated)
+    ));
+    assert!(w.camera().forward().z < -0.9);
+    assert!((w.camera().translation.y - center.y - 0.98).abs() < 0.02);
+    shot(&mut app, &handle, "beach-reclined");
+    hold(&mut app, KeyCode::KeyD, 10);
+    let rotation = app.world().get::<Transform>(sunbed.id).unwrap().rotation;
+    assert!((rotation * Vec3::Z).distance(sunbed.pose.rotation * Vec3::Z) < 1e-5);
+    press(&mut app, KeyCode::KeyE);
+    frames(&mut app, 40);
+    let w = walk(&app);
+    assert!(w.rest.is_none() && w.room.clear(w.position));
+    assert!(w.position.distance(from) < 0.01);
+    let world = app.world_mut();
+    let (bottle, _, cola) = world
+        .query::<(Entity, &Object, &GlobalTransform)>()
+        .iter(world)
+        .find(|(_, o, _)| o.0 == "beach-cola")
+        .unwrap();
+    let top = cola.translation();
+    let support = world.get::<ChildOf>(bottle).unwrap().parent();
+    assert_eq!(world.get::<Object>(support).unwrap().0, "beach-table");
+    let table = world.get::<GlobalTransform>(support).unwrap().translation();
+    let height = world.get::<Body>(support).unwrap().size[1];
+    assert!((top.y - table.y - height).abs() < 0.003);
+    assert!(world.get::<InheritedVisibility>(support).unwrap().get());
+    at(
+        &mut app,
+        Vec2::new(5.35, -45.65),
+        Vec3::new(8.17, -4.44, -47.34),
+    );
+    shot(&mut app, &handle, "beach-chair");
+    at(
+        &mut app,
+        Vec2::new(9.55, -46.49),
+        Vec3::new(11.44, -4.61, -49.51),
+    );
+    shot(&mut app, &handle, "beach-mattress");
+    at(&mut app, Vec2::new(8.46, -45.27), top + Vec3::Y * 0.15);
+    shot(&mut app, &handle, "beach-table");
+    let world = app.world_mut();
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyE);
+    world.run_system_once(crate::handling::drag).unwrap();
+    assert!(world.resource::<crate::handling::Hands>().busy());
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .release(KeyCode::KeyE);
+    world.run_system_once(crate::handling::drag).unwrap();
+    assert!(!world.resource::<crate::handling::Hands>().busy());
+    frames(&mut app, 24);
+    at(
+        &mut app,
+        Vec2::new(-2.66, -44.86),
+        Vec3::new(-6.72, -4.01, -49.24),
+    );
+    shot(&mut app, &handle, "beach-boats");
+    at(
+        &mut app,
+        Vec2::new(-4.37, -49.72),
+        Vec3::new(-6.11, -5.04, -50.90),
+    );
+    shot(&mut app, &handle, "beach-oars");
+    at(
+        &mut app,
+        Vec2::new(-1.95, -40.63),
+        Vec3::new(1.47, -4.52, -46.0),
+    );
+    shot(&mut app, &handle, "beach-day");
+    app.world_mut().resource_mut::<Walk>().light = walk::Light::Dusk;
+    frames(&mut app, 12);
+    shot(&mut app, &handle, "beach-dusk");
+    at(&mut app, Vec2::new(0., 2.), Vec3::new(0., 1., -5.));
+    assert!(
+        !app.world()
+            .get::<InheritedVisibility>(support)
+            .unwrap()
+            .get()
+    );
+}
+
+#[test]
 #[ignore = "drive real furniture, monitor framing, both pavilion exits and demo shutdown"]
 fn check_seating() {
     let (mut app, handle) = crate::preview::loaded_offscreen();
@@ -580,6 +694,7 @@ fn check_seating() {
         let (from, name) = match s.kind {
             Kind::Office => continue,
             Kind::Sofa => (Vec2::new(0., 6.44), "sofa"),
+            Kind::Sunbed => (center.xz() - Vec2::X * 1.15, "sunbed"),
             Kind::Lounge if center.z < 0. => (Vec2::new(3.12, 0.05), "lounge-a"),
             Kind::Lounge => (Vec2::new(3.15, -0.07), "lounge-b"),
             Kind::Bench(side) => (
@@ -595,7 +710,13 @@ fn check_seating() {
         at(
             &mut app,
             from,
-            center + Vec3::Y * if s.is_sofa() { 0.91 } else { 0.49 },
+            center
+                + Vec3::Y
+                    * match s.kind {
+                        Kind::Sofa => 0.91,
+                        Kind::Sunbed => 0.36,
+                        _ => 0.49,
+                    },
         );
         press(&mut app, KeyCode::KeyE);
         frames(&mut app, 52);

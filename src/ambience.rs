@@ -43,6 +43,11 @@ struct Listener {
 }
 
 impl Listener {
+    fn position(&self) -> Vec3 {
+        let read = |v: &AtomicU32| f32::from_bits(v.load(Relaxed));
+        Vec3::new(read(&self.x), read(&self.y), read(&self.z))
+    }
+
     fn update(&self, walk: &Walk, focused: bool) {
         let ear = walk.camera();
         self.x.store(ear.translation.x.to_bits(), Relaxed);
@@ -109,6 +114,60 @@ const CALLS: [&[u8]; 5] = [
     include_bytes!("../assets/audio/owl.pcm"),
 ];
 const OWL: usize = 4;
+const FOREST_GAIN: f32 = 0.29 * 0.8;
+
+// In CALLS order, at actual trunks in trees.glb and lake-{trail,shore}.glb.
+// Each row runs from the cottage past the clearing and switchbacks to the bay.
+const PERCHES: [[Vec3; 4]; CALLS.len()] = [
+    [
+        Vec3::new(-8.28, 3.2, 0.15),
+        Vec3::new(5.30, 3.8, -16.95),
+        Vec3::new(-5.53, 2.7, -28.81),
+        Vec3::new(-9.24, -1.3, -47.26),
+    ],
+    [
+        Vec3::new(7.06, 3.1, -4.77),
+        Vec3::new(-5.22, 3.5, -13.91),
+        Vec3::new(6.42, 2.7, -31.98),
+        Vec3::new(8.56, -0.5, -41.24),
+    ],
+    [
+        Vec3::new(-8.27, 4.1, 9.11),
+        Vec3::new(3.09, 3.9, -19.08),
+        Vec3::new(4.57, 2.1, -37.4),
+        Vec3::new(-6.43, -1.2, -43.45),
+    ],
+    [
+        Vec3::new(8.28, 5.2, 10.16),
+        Vec3::new(-8.26, 5.9, -18.56),
+        Vec3::new(-8.26, 4.1, -32.33),
+        Vec3::new(14.54, 0.7, -46.84),
+    ],
+    [
+        Vec3::new(8.05, 5.7, 2.71),
+        Vec3::new(1.28, 5.5, -14.48),
+        Vec3::new(-5.68, 3.1, -35.09),
+        Vec3::new(-10.65, 1.8, -42.29),
+    ],
+];
+
+fn perch(bird: usize, ear: Vec3) -> Vec3 {
+    PERCHES[bird]
+        .into_iter()
+        .min_by(|a, b| a.distance_squared(ear).total_cmp(&b.distance_squared(ear)))
+        .unwrap()
+}
+
+// The room routes sound through its openings and applies head rotation itself.
+// Outside, project directly onto the listener's right axis.
+fn bird_field(ray: Vec3, yaw: f32) -> (f32, f32, f32) {
+    let (sin, cos) = yaw.sin_cos();
+    let distance = ray.length();
+    let side = ray * (0.52 / distance.max(1.));
+    let gain = 1. / (1. + 0.011 * (distance - 7.).max(0.));
+    (side.x, side.dot(Vec3::new(cos, 0., -sin)), gain)
+}
+
 fn sample(buf: &[u8], i: usize) -> f32 {
     f32::from(i16::from_le_bytes([buf[2 * i], buf[2 * i + 1]])) / 32768.
 }
@@ -191,7 +250,8 @@ struct Mixer {
     remaining: usize,
     bird: usize,
     cursor: usize,
-    bearing: f32,
+    perch: Vec3,
+    gain: f32,
     pan: f32,
     night: bool,
     level: f32,
@@ -213,7 +273,8 @@ impl Mixer {
             remaining: 0,
             bird: OWL,
             cursor: CALLS[OWL].len() / 2,
-            bearing: 0.,
+            perch: Vec3::ZERO,
+            gain: 1.,
             pan: 0.,
             night: false,
             level: 0.,
@@ -246,8 +307,7 @@ impl Mixer {
             self.bird = self.order[self.remaining];
         }
         self.cursor = 0;
-        self.bearing = (self.random() - 0.5) * std::f32::consts::TAU;
-        self.world_pan = 0.52 * self.bearing.sin();
+        self.perch = perch(self.bird, self.ears.position());
         self.voice = 0.;
         let seconds = if self.night {
             48. + 48. * self.random()
@@ -279,7 +339,7 @@ impl Mixer {
         // Smooth changes on the sample clock, independently of the frame cap.
         if self.phase.is_multiple_of(120) {
             let read = |v: &AtomicU32| f32::from_bits(v.load(Relaxed));
-            let ear = Vec3::new(read(&self.ears.x), read(&self.ears.y), read(&self.ears.z));
+            let ear = self.ears.position();
             self.room.closed = self.ears.closed.each_ref().map(read);
             self.room.locate(ear, read(&self.ears.yaw));
         }
@@ -298,15 +358,16 @@ impl Mixer {
             self.voice += (target - self.voice) * 0.00063;
             if self.cursor.is_multiple_of(120) {
                 let yaw = f32::from_bits(self.ears.yaw.load(Relaxed));
-                let pan = 0.52 * (self.bearing + yaw).sin();
-                self.pan += (pan - self.pan) * 0.18;
+                let (world, pan, gain) = bird_field(self.perch - self.ears.position(), yaw);
+                let smooth = if self.cursor == 0 { 1. } else { 0.18 };
+                self.world_pan += (world - self.world_pan) * smooth;
+                self.pan += (pan - self.pan) * smooth;
+                self.gain += (gain - self.gain) * smooth;
             }
-            song = sample(clip, self.cursor) * self.voice;
+            song = sample(clip, self.cursor) * self.voice * self.gain;
             self.cursor += 1;
         }
-        // The bird is fixed in world space at the opening. The room
-        // computes ear direction once, so head turns aren't applied twice.
-        let bed = [0.29 * trees(self.phase, 0), 0.29 * trees(self.phase, 1)];
+        let bed = [0, 1].map(|ch| FOREST_GAIN * trees(self.phase, ch));
         let mix = |pan: f32| {
             [
                 bed[0] + 0.23 * song * (1. - pan),

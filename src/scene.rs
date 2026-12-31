@@ -19,6 +19,7 @@ use bevy::{
     render::render_resource::{
         Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
     },
+    render::view::ColorGrading,
     world_serialization::WorldInstanceReady,
 };
 
@@ -33,6 +34,33 @@ pub struct Skies {
     day: Handle<Image>,
     sunset: Handle<Image>,
     dusk: Handle<Image>,
+}
+
+// SkyboxPlugin provides a filtered cube sampler. The other five faces are
+// unused. Keep this small, render-only image separate from the room's HDR probes.
+fn cloud_map() -> Image {
+    let field = image::load_from_memory(include_bytes!("../assets/clouds.png"))
+        .expect("baked sky field")
+        .into_rgba8();
+    let (width, height) = field.dimensions();
+    let mut pixels = field.into_raw();
+    pixels.resize(pixels.len() * 6, 0);
+    let mut image = Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 6,
+        },
+        TextureDimension::D2,
+        pixels,
+        TextureFormat::Rgba8Unorm,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    image.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..default()
+    });
+    image
 }
 
 #[derive(Component)]
@@ -61,18 +89,39 @@ fn sunset(mut cube: Image) -> Image {
 // probe per lighting preset. Reuse its output until the source or GPU target changes.
 pub fn cache_reflections(app: &mut App) {
     use bevy::{
-        pbr::generate::{
-            GeneratorBindGroups, GeneratorPipelines, RenderEnvironmentMap, filtering_system,
-            prepare_generated_environment_map_intermediate_textures,
+        pbr::{
+            MeshPipelineKey, ViewKeyCache,
+            deferred::DeferredLightingLayout,
+            generate::{
+                GeneratorBindGroups, GeneratorPipelines, RenderEnvironmentMap, filtering_system,
+                prepare_generated_environment_map_intermediate_textures,
+            },
         },
         render::{
             Render, RenderApp, RenderSystems,
-            render_resource::{PipelineCache, TextureId},
+            render_resource::{PipelineCache, SpecializedRenderPipelines, TextureId},
         },
     };
 
     #[derive(Component)]
     struct Baked(TextureId, TextureId);
+
+    // The opening briefly draws the lake with SSR disabled. Prepare the other
+    // lighting variant even if that is the first frame with the full scene.
+    // Only the main camera uses SSAO. The mirror never needs SSR.
+    fn warm_lake(
+        views: Res<ViewKeyCache>,
+        cache: Res<PipelineCache>,
+        layout: Res<DeferredLightingLayout>,
+        mut pipelines: ResMut<SpecializedRenderPipelines<DeferredLightingLayout>>,
+    ) {
+        let ssr = MeshPipelineKey::SCREEN_SPACE_REFLECTIONS;
+        for &key in views.values() {
+            if key.contains(MeshPipelineKey::SCREEN_SPACE_AMBIENT_OCCLUSION) || key.contains(ssr) {
+                pipelines.specialize(&cache, &layout, key ^ ssr);
+            }
+        }
+    }
 
     fn reuse(mut commands: Commands, maps: Query<(Entity, &RenderEnvironmentMap, &Baked)>) {
         for (entity, map, baked) in &maps {
@@ -112,10 +161,19 @@ pub fn cache_reflections(app: &mut App) {
             }
         }
     }
+    // Both cameras use Bevy 0.20's Skybox pass. Register its shader before RenderStartup.
+    app.world()
+        .resource::<EmbeddedAssetRegistry>()
+        .insert_asset(
+            "src/clouds.wesl".into(),
+            "bevy_core_pipeline/skybox/skybox.wesl".as_ref(),
+            include_bytes!("clouds.wesl"),
+        );
     app.insert_resource(DefaultOpaqueRendererMethod::deferred());
     app.sub_app_mut(RenderApp).add_systems(
         Render,
         (
+            warm_lake.in_set(RenderSystems::Prepare),
             reuse
                 .after(RenderSystems::ExtractCommands)
                 .before(prepare_generated_environment_map_intermediate_textures),
@@ -213,7 +271,7 @@ pub fn furnish(
             ..default()
         },
         Skybox {
-            image: Some(sky.clone()),
+            image: Some(images.add(cloud_map())),
             brightness: DAY_SKY,
             ..default()
         },
@@ -290,6 +348,7 @@ pub fn attach_lights(commands: &mut Commands, owner: Entity, id: &str) {
     // All offsets are in the fixture's own frame, in metres.
     let fill = match id {
         "pendant" => Some((0., 0.435, 0., 8900., 4.3)),
+        "lantern-beach" => Some((0., 0.26, 0., 1950., 4.2)),
         "lantern-5" => Some((0., 0.061, 0., 7730., 5.46)),
         "lantern-4" => Some((0., 0.33, 0., 1450., 2.65)),
         "lantern-2" | "lantern-3" => Some((0., 0.176, 0., 264., 1.41)),
@@ -349,7 +408,7 @@ pub fn adapt_display(
     camera: Single<&Camera, With<IsDefaultUiCamera>>,
     mut ui: ResMut<UiScale>,
     mut ao: Single<&mut ScreenSpaceAmbientOcclusion>,
-    mut ssr: Single<&mut ScreenSpaceReflections>,
+    ssr: Option<Single<&mut ScreenSpaceReflections>>,
     mut fog: Single<&mut VolumetricFog>,
     mut contact: Single<&mut ContactShadows>,
 ) {
@@ -373,15 +432,20 @@ pub fn adapt_display(
     };
     if ao.quality_level != quality {
         ao.quality_level = quality;
-        ssr.linear_steps = steps;
         fog.step_count = rays;
         contact.linear_steps = shadow_steps;
+    }
+    // The window may have changed size while SSR was off at the lake.
+    if let Some(mut ssr) = ssr
+        && ssr.linear_steps != steps
+    {
+        ssr.linear_steps = steps;
     }
 }
 
 pub fn daylight(
     (walk, skies, time): (Res<Walk>, Res<Skies>, Res<Time>),
-    mut sky: Single<(&mut Skybox, &mut DistanceFog), With<IsDefaultUiCamera>>,
+    mut sky: Single<(&mut Skybox, &mut DistanceFog, &mut ColorGrading), With<IsDefaultUiCamera>>,
     mut probe: Single<&mut GeneratedEnvironmentMapLight>,
     mut reflections: Single<&mut EnvironmentMapLight>,
     mut sunlight: Single<(&mut DirectionalLight, &mut Transform)>,
@@ -426,18 +490,35 @@ pub fn daylight(
             8.,
         ),
     };
-    let (sky, fog) = &mut *sky;
-    // Drift remains continuous when wind or time of day changes. The
-    // mirrored view copies this very same orientation after daylight.
-    let speed = if walk.wind { 0.006 } else { 0.0024 };
+    let (sky, fog, grade) = &mut *sky;
+    // Use Skybox's shared transform as a wrapping clock (one turn = one tile).
+    // Only the phase reaches the cloud planes, never a rotated viewing ray.
+    let speed = if walk.wind { 0.00375 } else { 0.0015 };
     sky.rotation = (Quat::from_rotation_y(speed * time.delta_secs()) * sky.rotation).normalize();
     // Open the view onto the opposite bank gradually during the descent.
     let open = ((-walk.position.y - 27.) / 20.).clamp(0., 1.);
+    // Grade the finished HDR scene once, including the lake's reflection.
+    // Keep rose dawn and amber sunset distinct with the same warm cubemap.
+    // Fade back to the neutral cottage settings at the top of the path.
+    let (ev, temperature, tint) = match walk.light {
+        Light::Day => (0., 0., 0.),
+        Light::Dawn => (0.06, 0.023, 0.013),
+        Light::Sunset => (-0.23, 0.041, -0.020),
+        Light::Dusk => (1.25, 0.006, -0.003),
+    };
+    grade.global.exposure = ev * open;
+    grade.global.temperature = temperature * open;
+    grade.global.tint = tint * open;
+    grade.global.post_saturation = if walk.light == Light::Dusk {
+        1. - 0.14 * open
+    } else {
+        1.
+    };
     fog.falloff = FogFalloff::Linear {
         start: 6.5 + open * 13.5,
         end: 38. + open * 135.,
     };
-    if sky.image.as_ref() == Some(image)
+    if probe.environment_map == *image
         && sky.brightness == brightness
         && !lamps
             .iter()
@@ -457,7 +538,6 @@ pub fn daylight(
         Light::Sunset => Color::srgba(0.6, 0.55, 0.49, 0.26),
         Light::Dusk => Color::srgba(0.22, 0.31, 0.48, 0.44),
     };
-    sky.image = Some(image.clone());
     sky.brightness = brightness;
     probe.environment_map = image.clone();
     probe.intensity = intensity;
@@ -518,18 +598,29 @@ impl Loading {
 pub fn prepare_forest(
     event: On<WorldInstanceReady>,
     walk: Res<Walk>,
-    children: Query<&Children>,
+    (children, shore): (Query<&Children>, Query<&crate::water::Shore>),
     mut commands: Commands,
     meshes: Query<(Entity, &GltfMaterialName, &MeshMaterial3d<StandardMaterial>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut moving: ResMut<Assets<breeze::Moving>>,
 ) {
     let mut shared = std::collections::HashMap::new();
+    let lakeside = shore.contains(event.entity);
     for entity in children.iter_descendants(event.entity) {
         let Ok((_, name, mat)) = meshes.get(entity) else {
             continue;
         };
         commands.entity(entity).insert(crate::portal::Exterior);
+        // The skyline is visible through gaps in the garden canopy long before
+        // the beach. Keep just the trees independent of the shore's render gate.
+        if lakeside
+            && matches!(
+                name.0.as_str(),
+                "Dark bark" | "Scots pine" | "Distant needles" | "Needle clusters" | "Leaf sprays"
+            )
+        {
+            commands.entity(entity).insert(Visibility::Visible);
+        }
         let skip_shadow = matches!(
             name.0.as_str(),
             "Woodland earth"
@@ -561,19 +652,15 @@ pub fn prepare_forest(
         let handle = shared.entry(mat.0.id()).or_insert_with(|| {
             moving.add(breeze::Moving {
                 base: base.clone(),
-                extension: default(),
+                extension: breeze::Breeze {
+                    wind: u32::from(walk.wind),
+                },
             })
         });
-        let mut plant = commands.entity(entity);
-        plant.insert(breeze::Plant {
-            still: mat.0.clone(),
-            moving: handle.clone(),
-        });
-        if walk.wind {
-            plant
-                .remove::<MeshMaterial3d<StandardMaterial>>()
-                .insert(MeshMaterial3d(handle.clone()));
-        }
+        commands
+            .entity(entity)
+            .remove::<MeshMaterial3d<StandardMaterial>>()
+            .insert(MeshMaterial3d(handle.clone()));
     }
 }
 

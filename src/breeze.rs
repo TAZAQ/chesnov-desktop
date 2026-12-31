@@ -6,7 +6,10 @@ use bevy::{
 };
 
 #[derive(Asset, AsBindGroup, Reflect, Clone, Default, Debug)]
-pub struct Breeze {}
+pub struct Breeze {
+    #[uniform(100)]
+    pub wind: u32,
+}
 
 impl MaterialExtension for Breeze {
     fn vertex_shader() -> ShaderRef {
@@ -22,37 +25,18 @@ impl MaterialExtension for Breeze {
 
 pub type Moving = ExtendedMaterial<StandardMaterial, Breeze>;
 
-// Only a change of state swaps materials. Still air uses Bevy's stock shader,
-// so the baseline pays no vertex-animation cost.
-#[derive(Component)]
-pub struct Plant {
-    pub still: Handle<StandardMaterial>,
-    pub moving: Handle<Moving>,
-}
-
+// Keep the same vertex pipelines for both settings. Switching material
+// types on every tree can leave the forest empty while the other set compiles.
 pub fn switch(
-    mut commands: Commands,
     walk: Res<crate::Walk>,
-    plants: Query<(Entity, &Plant)>,
-    ready: Option<Res<crate::scene::ForestReady>>,
-    mut disabled: Local<bool>,
+    mut materials: ResMut<Assets<Moving>>,
+    mut previous: Local<Option<bool>>,
 ) {
-    let calm = !walk.wind;
-    if ready.is_none() || *disabled == calm {
+    if *previous == Some(walk.wind) {
         return;
     }
-    *disabled = calm;
-    for (entity, plant) in &plants {
-        if walk.wind {
-            commands
-                .entity(entity)
-                .remove::<MeshMaterial3d<StandardMaterial>>()
-                .insert(MeshMaterial3d(plant.moving.clone()));
-        } else {
-            commands
-                .entity(entity)
-                .remove::<MeshMaterial3d<Moving>>()
-                .insert(MeshMaterial3d(plant.still.clone()));
-        }
+    *previous = Some(walk.wind);
+    for (_, material) in materials.iter_mut() {
+        material.extension.wind = u32::from(walk.wind);
     }
 }

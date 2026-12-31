@@ -12,7 +12,10 @@ fn main() {
         }
         for file in fs::read_dir(dir.path()).unwrap() {
             let path = file.unwrap().path();
-            if path.extension().is_some_and(|s| s == "glb" || s == "jpg") {
+            if path
+                .extension()
+                .is_some_and(|s| s == "glb" || s == "jpg" || s == "png")
+            {
                 let key = path.strip_prefix("assets/world").unwrap();
                 let key = key.to_str().unwrap().replace('\\', "/");
                 entries.push(format!(r#"("{key}", || asset_bytes!("world/{key}"))"#));

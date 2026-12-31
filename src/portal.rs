@@ -32,10 +32,11 @@ pub fn install(app: &mut App) {
 fn warm_up(
     mut commands: Commands,
     walk: Res<crate::Walk>,
+    shore: Single<&crate::water::Shore>,
     camera: Single<(Entity, Has<NoCpuCulling>), With<IsDefaultUiCamera>>,
 ) {
     let (id, warming) = *camera;
-    let want = walk.opening.is_some_and(|t| t < 0.56);
+    let want = walk.opening.is_some_and(|t| t < 0.56) || shore.warming();
     if want && !warming {
         commands.entity(id).insert(NoCpuCulling);
     } else if !want && warming {

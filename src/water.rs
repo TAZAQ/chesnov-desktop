@@ -1,21 +1,48 @@
-//! Stream the bank on the way downhill. A low-resolution HDR view mirrors
+//! Keep the bank ready behind the garden. A low-resolution HDR view mirrors
 //! the eye in the lake. Its near plane cuts away everything below the surface.
 use crate::{lake::WATER_Y, scene, walk::Walk};
 use bevy::{
+    app::SceneSpawnerSystems,
     asset::io::embedded::EmbeddedAssetRegistry,
-    camera::{Hdr, RenderTarget, visibility::RenderLayers},
+    camera::{
+        CameraProjection, Hdr, RenderTarget,
+        primitives::Aabb,
+        visibility::{NoCpuCulling, RenderLayers},
+    },
     core_pipeline::tonemapping::Tonemapping,
     light::{NotShadowCaster, Skybox},
+    pbr::ScreenSpaceReflections,
     prelude::*,
-    render::render_resource::{AsBindGroup, TextureFormat},
+    render::render_resource::{
+        AsBindGroup, Extent3d, TextureDimension, TextureFormat, TextureUsages,
+    },
     shader::ShaderRef,
 };
 
 // Only the player's camera sees this layer. Never render water into itself.
 pub const LAYER: usize = 2;
 
+// Rounded out from the shoreline in lake-shore.glb, including the two headlands.
+const SURFACE: Aabb = Aabb {
+    center: Vec3A::new(3., WATER_Y, -104.5),
+    half_extents: Vec3A::new(64., 0., 55.5),
+};
+
 #[derive(Component)]
-pub struct Shore;
+pub(crate) struct ShoreProp;
+
+#[derive(Component)]
+pub struct Shore {
+    warm_frame: u8,
+}
+
+impl Shore {
+    // Includes two in-flight frames and time for material preparation.
+    const WARM_FRAMES: u8 = 12;
+    pub fn warming(&self) -> bool {
+        (1..=Self::WARM_FRAMES).contains(&self.warm_frame)
+    }
+}
 
 #[derive(Component)]
 struct Mirror {
@@ -30,6 +57,9 @@ struct Water {
     reflection: Handle<Image>,
     #[uniform(2)]
     brightness: f32,
+    #[texture(3)]
+    #[sampler(4)]
+    bathymetry: Handle<Image>,
 }
 
 impl Material for Water {
@@ -53,7 +83,17 @@ pub fn install(app: &mut App) {
             include_bytes!("water.wesl"),
         );
     app.add_plugins(MaterialPlugin::<Water>::default())
-        .add_systems(Update, (stream, reflect).chain().after(scene::daylight));
+        .add_systems(
+            Update,
+            show_shore
+                .after(scene::daylight)
+                .before(scene::adapt_display),
+        )
+        // WorldInstanceReady creates the mirror after Update. Sync its first frame too.
+        .add_systems(
+            SpawnScene,
+            reflect.after(SceneSpawnerSystems::WorldInstanceSpawn),
+        );
 }
 
 fn resolution(camera: &Camera) -> UVec2 {
@@ -65,32 +105,96 @@ fn resolution(camera: &Camera) -> UVec2 {
 }
 
 fn target(size: UVec2) -> Image {
-    Image::new_target_texture(size.x, size.y, TextureFormat::Rgba16Float, None)
+    // The mirror overwrites every pixel before sampling. Skip the CPU copy and upload.
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: size.x,
+            height: size.y,
+            ..default()
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba16Float,
+        default(),
+    );
+    image.texture_descriptor.usage =
+        TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
+    image
 }
 
-fn stream(
+#[test]
+fn mirror_target_needs_no_cpu_pixels() {
+    let size = UVec2::new(1920, 810);
+    let image = target(size);
+    assert_eq!(image.size(), size);
+    assert_eq!(image.texture_descriptor.format, TextureFormat::Rgba16Float);
+    assert!(image.data.is_none());
+}
+
+pub fn load(commands: &mut Commands, server: &AssetServer) {
+    // Register the shore with the rest of the woodland. Keep one instance so a
+    // first visit cannot repack mesh buffers or replace the garden's materials.
+    commands
+        .spawn((
+            Shore { warm_frame: 0 },
+            Visibility::Hidden,
+            WorldAssetRoot(
+                server
+                    .load(GltfAssetLabel::Scene(0).from_asset("embedded://nature/lake-shore.glb")),
+            ),
+        ))
+        .observe(crate::silhouette::prepare)
+        .observe(scene::prepare_forest)
+        .observe(fill)
+        .observe(scene::forest_loaded);
+}
+
+type ShoreStartup<'w> = (
+    Option<Res<'w, scene::ForestReady>>,
+    Option<Res<'w, scene::Bulb>>,
+    Option<Res<'w, crate::pacing::ShaderWarmup>>,
+);
+
+fn show_shore(
     mut commands: Commands,
     walk: Res<Walk>,
-    server: Res<AssetServer>,
-    active: Query<Entity, With<Shore>>,
+    (ready, room, startup): ShoreStartup,
+    mut shore: Single<(&mut Shore, &mut Visibility)>,
+    mut props: Query<&mut Visibility, (With<ShoreProp>, Without<Shore>)>,
+    camera: Single<(Entity, Option<&ScreenSpaceReflections>), With<IsDefaultUiCamera>>,
+    mut indoor: Local<Option<ScreenSpaceReflections>>,
 ) {
+    // Make both lighting layouts ready even if Space skips the opening.
+    // Portal culling is disabled for this short off-screen warmup.
+    let (state, visibility) = &mut *shore;
+    if startup.is_some()
+        && ready.is_some()
+        && room.is_some()
+        && state.warm_frame <= Shore::WARM_FRAMES
+    {
+        state.warm_frame += 1;
+    }
+    let warm = state.warming();
     let z = walk.position.y;
-    if let Ok(id) = active.single() {
-        if z > -10. {
-            commands.entity(id).despawn();
+    let visible = warm
+        || z <= crate::garden::TRAILHEAD + 2.
+        || (z <= -10. && **visibility != Visibility::Hidden);
+    visibility.set_if_neq(if visible {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+    if visibility.is_changed() {
+        for mut prop in &mut props {
+            prop.set_if_neq(**visibility);
         }
-    } else if z <= crate::garden::TRAILHEAD + 2. {
-        commands
-            .spawn((
-                Shore,
-                WorldAssetRoot(
-                    server.load(
-                        GltfAssetLabel::Scene(0).from_asset("embedded://nature/lake-shore.glb"),
-                    ),
-                ),
-            ))
-            .observe(scene::prepare_forest)
-            .observe(fill);
+    }
+    if visible {
+        if let Some(ssr) = camera.1 {
+            *indoor = Some(ssr.clone());
+            commands.entity(camera.0).remove::<ScreenSpaceReflections>();
+        }
+    } else if let Some(settings) = indoor.take() {
+        commands.entity(camera.0).insert(settings);
     }
 }
 
@@ -107,15 +211,29 @@ fn fill(
     let (eye, sky) = *camera;
     let size = resolution(eye);
     let reflection = images.add(target(size));
+    // The generator samples the triangles of the baked shore every 25 cm.
+    // 0 is dry, 255 is two metres or deeper. Only the GPU needs a copy.
+    let depths = images.add(Image::new(
+        Extent3d {
+            width: 512,
+            height: 444,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        include_bytes!("../assets/lake-depth.bin").to_vec(),
+        TextureFormat::R8Unorm,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    ));
     let water = materials.add(Water {
+        bathymetry: depths,
         reflection: reflection.clone(),
         brightness: sky.brightness,
     });
     commands.spawn((
         ChildOf(root),
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(140., 120.))),
+        Mesh3d(meshes.add(Plane3d::new(Vec3::Y, SURFACE.half_extents.xz()))),
         MeshMaterial3d(water.clone()),
-        Transform::from_xyz(2., WATER_Y, -104.),
+        Transform::from_translation(SURFACE.center.into()),
         RenderLayers::layer(LAYER),
         NotShadowCaster,
     ));
@@ -139,6 +257,41 @@ fn fill(
         sky.clone(),
         DistanceFog::default(),
     ));
+}
+
+fn sees_water(eye: &Transform, lens: &PerspectiveProjection) -> bool {
+    // On the pier the box straddles the eye. Reject a view wholly above the horizon.
+    let up = eye.rotation.inverse() * Vec3::Y;
+    if -up.z >= (lens.fov * 0.5).tan() * (up.y.abs() + lens.aspect_ratio * up.x.abs()) {
+        return false;
+    }
+    // Bevy updates the camera's Frustum component later, in PostUpdate.
+    lens.compute_frustum(&GlobalTransform::from(*eye))
+        .intersects_obb_identity(&SURFACE)
+}
+
+#[test]
+fn mirror_follows_turns_and_keeps_partial_views() {
+    use std::f32::consts::PI;
+    for aspect_ratio in [1., 1.6, 5120. / 2160.] {
+        let lens = PerspectiveProjection {
+            fov: 66_f32.to_radians(),
+            aspect_ratio,
+            ..default()
+        };
+        let visible = |z, yaw, pitch| {
+            let rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.);
+            let eye = Transform::from_xyz(2.65, -3.48, z).with_rotation(rotation);
+            sees_water(&eye, &lens)
+        };
+        assert!(!visible(-26., PI, 0.));
+        assert!(!visible(-26., 0., -1.4));
+        assert!(visible(-47., PI / 2., -0.2));
+        assert!(visible(-55., PI, -0.2));
+        assert!(visible(-55., 0., -1.4));
+        assert!(!visible(-55., 0., 0.8));
+        assert!(!visible(-55., PI, 1.4));
+    }
 }
 
 fn reflected_view(
@@ -178,6 +331,8 @@ fn water_plane_separates_shore_and_lakebed() {
 }
 
 type MirrorView<'a> = (
+    Entity,
+    Has<NoCpuCulling>,
     &'a mut Mirror,
     &'a mut Transform,
     &'a mut Projection,
@@ -186,41 +341,62 @@ type MirrorView<'a> = (
     &'a mut Camera,
 );
 fn reflect(
+    mut commands: Commands,
     player: Single<
         (&Camera, &Transform, &Projection, &Skybox, &DistanceFog),
         With<IsDefaultUiCamera>,
     >,
+    shore: Single<(&Visibility, &Shore)>,
     mut mirrors: Query<MirrorView, Without<IsDefaultUiCamera>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<Water>>,
 ) {
-    let Ok((mut mirror, mut view, mut lens, mut sky, mut fog, mut camera)) = mirrors.single_mut()
+    let Ok((id, unculled, mut mirror, mut view, mut lens, mut sky, mut fog, mut camera)) =
+        mirrors.single_mut()
     else {
         return;
     };
     let (main, eye, Projection::Perspective(projection), clouds, haze) = *player else {
         return;
     };
-    // Avoid a degenerate clip plane when the whole lake is behind the view.
-    camera.is_active = main.is_active && eye.forward().y < (projection.fov * 0.5).sin() + 0.02;
+    let warming = shore.1.warming();
+    if warming && !unculled {
+        commands.entity(id).insert(NoCpuCulling);
+    } else if !warming && unculled {
+        commands.entity(id).remove::<NoCpuCulling>();
+    }
+    camera.is_active = main.is_active
+        && *shore.0 != Visibility::Hidden
+        && (warming || sees_water(eye, projection));
     *sky = clouds.clone();
     *fog = haze.clone();
     if !camera.is_active {
         return;
     }
-    let (reflected, clip) = reflected_view(*eye, projection.clone());
-    *view = reflected;
+    let pose = if warming {
+        // The reflection looks back at the shore here, including near materials.
+        Transform::from_xyz(2.65, -3.48, -55.32).looking_at(Vec3::new(0., -5., -44.), Vec3::Y)
+    } else {
+        *eye
+    };
+    let (reflected, clip) = reflected_view(pose, projection.clone());
+    view.set_if_neq(reflected);
     *lens = Projection::Perspective(clip);
     let size = resolution(main);
-    if let Some(water) = materials.get(&mirror.material) {
-        if size != mirror.size
-            && let Some(mut image) = images.get_mut(&water.reflection)
-        {
-            *image = target(size);
-            mirror.size = size;
-        }
-        if clouds.brightness != water.brightness {
-            materials.get_mut(&mirror.material).unwrap().brightness = clouds.brightness;
-        }
+    let Some(mut water) = materials.get_mut(&mirror.material) else {
+        return;
+    };
+    if size == mirror.size && water.brightness == clouds.brightness {
+        return;
     }
+    if size != mirror.size {
+        let Some(mut image) = images.get_mut(&water.reflection) else {
+            return;
+        };
+        *image = target(size);
+        mirror.size = size;
+    }
+    // A resize replaces the GPU texture view behind the same image handle.
+    // Mark the material changed even at constant light so Bevy rebinds it.
+    water.brightness = clouds.brightness;
 }

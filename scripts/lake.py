@@ -63,24 +63,38 @@ def trail(x, d):
     return np.sqrt(distance), at
 
 
-def bank(x, d):
-    # Irregular shoreline, a small bay in front of the pier, two lateral headlands.
+def strand(x):
+    # A sandy spit left of the landing and a shallow pocket to its right.
     a = x-pier_x
-    edge = np.hypot(a*.93, d-100)-50.5
-    ripples = .15*np.sin(x*1.41)+.22*np.sin(x*.72+d*.4)
-    headlands = 5*np.sin(x*.26+d*.13)+3*np.sin(x*.49-d*.21)+np.cos(x*.93+d*.7)
-    return edge + ripples + headlands*smooth(11, 28, np.hypot(a, d-50))
+    return (49.84 + .009*a*a + 1.49*np.exp(-((a+5.9)/2.28)**2)
+            - .55*np.exp(-((a-4.1)/2.23)**2) + .61*np.exp(-((a-9)/2.78)**2)
+            + .12*np.sin(1.43*a-.07) + .07*np.sin(2.15*a+.91))
+
+
+def bank(x, d):
+    a = x-pier_x
+    angle = np.arctan2(a*.955, 100-d)
+    # A wooded point on the east and a longer opening to the west.
+    point = 13*np.exp(-((angle-.54)/.184)**2) + 9*np.exp(-((angle+.84)/.27)**2)
+    coves = (3.4*np.sin(4*angle) + 2.45*np.sin(7*angle+.8)
+             + 1.27*np.sin(11*angle-1.6) + .46*np.sin(.36*x-.22*d) + .25*np.cos(.16*x+.53*d))
+    edge = np.hypot(a*.955, d-100)-50 + point + coves*smooth(.35,1.14,abs(angle))
+    return mix(strand(x)-d, edge, smooth(12,21,np.hypot(a,d-50)))
 
 
 def cove(x, d):
-    return np.hypot((x-pier_x)/10.75, (d-49.7)/7.65)+.035*np.sin(1.7*x-.8*d)
+    a = x-pier_x
+    shape = np.hypot(a/10.75,(d-49.7)/7.65)
+    # Keep the sandy opening onto the final switchback.
+    return (shape + .065*np.sin(.57*a+.20*d) + .041*np.cos(.34*a-.92*d)
+            + .028*np.sin(1.7*x-.8*d))
 
 
 def terrain(x, d, path):
     r, at = path
     distance = bank(x, d)
     bay = cove(x,d)
-    sand = smooth(1.58, 1.04, bay)
+    sand = smooth(1.68, 1.14, bay)
     folds = .57*np.sin(.71*x+.31*d)+.38*np.sin(.56*d-.43*x)+.12*np.cos(x*1.6+d*1.33)
     rough = .009*np.sin(3*x-2*d)+.017*np.cos(1.3*x+2.1*d)+.004*np.sin(5.1*x+5*d)
     # Near the centreline the cross-slope is reduced for comfortable switchbacks.
@@ -90,11 +104,16 @@ def terrain(x, d, path):
     # Let the final hairpin open into the same gently sloping apron as
     # the beach. The shoulder between the two used to grow a steep ridge.
     apron = smooth(35.5, 41.8, d)*sand
-    hills = smooth(.92, 4.9, r)*(1.36+.84*folds+.21*np.sin(d*1.5)) + smooth(4, 25, r)*2.1
+    hills = smooth(.92, 4.9, r)*(1.36+.61*folds+.13*np.sin(d*.95)) + smooth(4, 25, r)*2.1
     height = road + (hills + .06*smooth(.65, 1.18, r))*(1-apron) + rough
-    beach = WATER + distance*.177 + rough*.45
-    shore = mix(WATER + np.minimum(.35*distance, 3.6)
-                + smooth(.1, 7, distance)*(1.4*folds+.45), beach, sand)
+    # Broader folds on the far shore survive the coarser triangle spacing.
+    ridge = np.sin(.132*x-.117*d)+.55*np.cos(.27*x+.17*d)
+    slope = .21 + .068*ridge + .053*np.sin(.36*x-.31*d)
+    upland = np.minimum(distance, 13)*slope + smooth(.2, 12, distance)*(1.62+.58*ridge+.49*folds)
+    beach = distance*(.16+.023*np.cos(.58*x-.25*d)) + rough*.41
+    shore = WATER + mix(upland, beach, sand)
+    # Sheltered shallows give way to a deeper, uneven bed.
+    shore += np.minimum(distance,0)*smooth(0,4,-distance)*(.20+.11*np.sin(.52*x+.33*d))
     return_to_bank = smooth(40.2, 48.6, d)
     height = mix(height, shore, return_to_bank)
     h0 = np.interp(x, *row0)
@@ -128,6 +147,21 @@ def bake_grid():
     grid.tofile(assets/"lake.bin")
 
 
+def bake_depth(xs, ds, y):
+    # Rasterise the actual ground triangles. R8 texels cover 25 cm of the water plane.
+    def axis(grid, origin, count):
+        q = np.interp(origin+(np.arange(count)+.5)*.25, grid, np.arange(len(grid)))
+        return q.astype(int), q%1
+    i,u = axis(xs,-61,512)
+    j,v = axis(ds,49,444)
+    j,v = j[:,None],v[:,None]
+    bed = ((1-np.maximum(u,v))*y[j,i] + np.minimum(u,v)*y[j+1,i+1]
+           + np.maximum(u-v,0)*y[j,i+1] + np.maximum(v-u,0)*y[j+1,i])
+    depth = np.clip((WATER-bed)*.5,0,1)
+    assert depth.max()==1 and not (depth[[0,-1]].any() or depth[:,[0,-1]].any())
+    np.rint(depth*255).astype("u1").tofile(assets/"lake-depth.bin")
+
+
 def put(key, value):
     items = f.doc.setdefault(key, [])
     items.append(value)
@@ -140,27 +174,35 @@ def view(b):
     return put("bufferViews", dict(buffer=0, byteLength=len(b), byteOffset=pos))
 
 
-# Only copy the handful of native meshes and leaf atlases we use, once per GLB.
+# Copy only the native meshes we use, sharing leaf atlases across the two GLBs.
 @lru_cache(None)
 def original(name):
     return f.read("nature/"+name)
 
 
-@lru_cache(None)
-def copy_view(name, i):
+def source_view(name, i):
     doc, data = original(name)
     v = doc["bufferViews"][i]
     start = v["byteOffset"]
-    return view(data[start:start+v["byteLength"]])
+    return data[start:start+v["byteLength"]]
+
+
+@lru_cache(None)
+def source_image(name, i):
+    doc, _ = original(name)
+    image = doc["images"][doc["textures"][i]["source"]].copy()
+    if "bufferView" in image:
+        if not re.fullmatch(r"[\w-]+\.png", image["name"]):
+            raise ValueError(image["name"])
+        filename = "lake-"+image["name"]
+        (f.ROOT/"textures"/filename).write_bytes(source_view(name, image.pop("bufferView")))
+        image["uri"] = "../textures/"+filename
+    return image
 
 
 @lru_cache(None)
 def texture(name, i):
-    doc, _ = original(name)
-    image = doc["images"][doc["textures"][i]["source"]].copy()
-    if "bufferView" in image:
-        image["bufferView"] = copy_view(name, image["bufferView"])
-    return put("textures", dict(source=put("images", image)))
+    return put("textures", dict(source=put("images", source_image(name, i))))
 
 
 @lru_cache(None)
@@ -180,7 +222,10 @@ def template(name, i):
     doc, _ = original(name)
     def copy(k):
         a = doc["accessors"][k]
-        return put("accessors", dict(a, bufferView=copy_view(name, a["bufferView"])))
+        data = source_view(name, a["bufferView"])
+        if a["componentType"] == 5125 and a["type"] == "SCALAR":
+            return indices(np.frombuffer(data, "<u4", a["count"], a.get("byteOffset", 0)))
+        return put("accessors", dict(a, bufferView=view(data)))
     prims = []
     for m in doc["meshes"][i:i+(2 if name=="trees" else 1)]:
         for p in m["primitives"]:
@@ -202,13 +247,16 @@ def place(mesh, x=0, y=0, d=0, yaw=0, sx=1, sy=1, sz=1):
     f.doc["scenes"][0]["nodes"].append(put("nodes", node))
 
 
-def mesh(name, mat, index, **attrs):
-    # Use short indices where possible. Patches at the water's edge share vertices.
+def indices(index):
     index = np.asarray(index)
-    u16 = index.max() < 65536
+    u16 = index.max() < 65535
     idx = np.asarray(index, dtype="<u2" if u16 else "<u4")
-    indices = put("accessors", dict(bufferView=view(idx.tobytes()), type="SCALAR",
-                                  componentType=5123 if u16 else 5125, count=idx.size))
+    return put("accessors", dict(bufferView=view(idx.tobytes()), type="SCALAR",
+                                componentType=5123 if u16 else 5125, count=idx.size))
+
+
+def mesh(name, mat, index, **attrs):
+    faces = indices(index)
     attributes = {}
     for key, values in attrs.items():
         a = np.asarray(values, dtype="<f4")
@@ -217,8 +265,22 @@ def mesh(name, mat, index, **attrs):
         if key == "POSITION":
             acc.update(min=a.min(0).tolist(), max=a.max(0).tolist())
         attributes[key] = put("accessors", acc)
-    prim = dict(attributes=attributes, indices=indices, material=mat)
+    prim = dict(attributes=attributes, indices=faces, material=mat)
     return put("meshes", dict(name=name, primitives=[prim]))
+
+
+def patches(name, mat, index, **attrs):
+    # Give Bevy separate bounds for the flanks, switchbacks and opposite bank.
+    # Both triangles of a tree card or ground cell start at the same corner.
+    faces = np.asarray(index).reshape(-1,3)
+    attrs = {k:np.asarray(v) for k,v in attrs.items()}
+    x,_,z = attrs["POSITION"][faces[:,0]].T
+    tile = np.searchsorted([-9,15],x) + 3*np.searchsorted([32,55,127],-z)
+    tiles = np.unique(tile)
+    for i in tiles:
+        used, order = np.unique(faces[tile==i], return_inverse=True)
+        label = f"{name} {i}" if len(tiles)>1 else name
+        place(mesh(label, mat, order, **{k:v[used] for k,v in attrs.items()}))
 
 
 def textured(name, tex):
@@ -238,6 +300,8 @@ def ground(shore):
     x, d = np.meshgrid(xs, ds)
     path = trail(x, d)
     y = terrain(x, d, path)
+    if shore:
+        bake_depth(xs,ds,y)
     dd, dx = np.gradient(y, ds, xs)
     normal = np.stack([-dx, np.ones_like(y), dd], -1).reshape(-1, 3)
     normal /= np.linalg.norm(normal, axis=1, keepdims=True)
@@ -245,7 +309,8 @@ def ground(shore):
     n = len(xs)
     v = np.arange(y.size).reshape(y.shape)[:-1, :-1].ravel()
     tri = (v[:,None]+[0,1,n+1, 0,n+1,n]).reshape(-1,3)
-    tri = tri[np.any(y.ravel()[tri] > WATER-.48, axis=1)]
+    # Water is opaque. Keep the shoreline overlap and discard fully submerged faces.
+    tri = tri[np.any(y.ravel()[tri] > WATER-.05, axis=1)]
     x, y, d, r = x.ravel(), y.ravel(), d.ravel(), path[0].ravel()
     grain = (.51*np.cos(1.7*x-.6*d)*np.cos(2.2*d+.62*x)
              +.29*np.cos(5.2*x-d*4.8)+.20*np.sin(10.3*x+12.6*d))
@@ -260,15 +325,22 @@ def ground(shore):
     road = smooth(.96,.54,r+grain*.14)*smooth(22.26,22.72,d+.06*grain)
     earth = np.array([.85,.78,.62])*(.95+.19*grain)[:,None]
     moss = mix(green, earth, road[:,None])
-    moss = mix(moss, np.array([.22,.39,.102]), smooth(2.35,.2,dist)[:,None]*.6)
-    wet = smooth(-.12,1.34,dist)
-    sand = np.array([.84,.724,.512])*(.37+.63*wet+.032*grain)[:,None]
+    # Exposed points stay green. Dark soil shows through only in sheltered pockets.
+    pocket = .52*np.sin(.39*x-.23*d) + .35*np.cos(.17*x+.32*d) + .42*grain
+    wet = smooth(1.05+.6*pocket, -.15, dist+.28*grain)
+    bank_tint = mix(np.array([.075,.18,.091]), np.array([.145,.122,.058]),
+                    smooth(-.12,.85,pocket)[:,None])
+    moss = mix(moss, bank_tint, (wet*(.48+.38*smooth(-.6,.68,pocket)))[:,None])
+    # Damp sand darkens further into the flat parts of the strand.
+    wash = dist + .26*grain + .31*np.cos(.64*x-.23*d)
+    dry = .36*smooth(-.04,.81,wash) + .64*smooth(.3,2.38,wash)
+    sand = mix(np.array([.176,.126,.071]), np.array([.84,.724,.512]), dry[:,None])
+    sand *= (1+.079*grain + .047*np.cos(.59*x+.9*d))[:,None]
     moss = mix(moss, earth*.87, smooth(1.13,.97,bay)[:,None])
     uv = np.stack([x,d-6],1)
     def section(name, tris, mat, colour, scale, lift=0):
-        used, order = np.unique(tris, return_inverse=True)
-        place(mesh(name, mat, order, POSITION=pos[used]+[0,lift,0], NORMAL=normal[used],
-                   TEXCOORD_0=uv[used]*scale, COLOR_0=colour[used].clip(0,1)))
+        patches(name, mat, tris, POSITION=pos+[0,lift,0], NORMAL=normal,
+                TEXCOORD_0=uv*scale, COLOR_0=colour.clip(0,1))
     section("Pine hollow", tri[~beach], material("ground",0), moss, .39)
     if shore:
         dry = textured("Sand", "grey_plaster_02")
@@ -293,8 +365,16 @@ def foliage(shore):
             if start <= b < end and t > 1.18:
                 yield float(a),float(b),float(y),r,s
 
-    # Surround the cove with two broken tree lines. A taller canopy behind fills
-    # gaps without needing tufts of undergrowth on the opposite shore.
+    # Sample eight points per footprint in one heightfield query for the whole stand.
+    def downhill(items):
+        if not items:
+            return []
+        x,d,r = np.array([item[:3] for item in items]).T[:,:,None]
+        angles = np.arange(8)*tau/8
+        u,v = x+r*np.sin(angles), d+r*np.cos(angles)
+        return terrain(u,v,trail(u,v)).min(axis=1)
+
+    # Keep full trees along the edge where they overlap the distant canopy.
     trees = []
     for x,d,y,r,b in points(-71,74,start,end,3.4):
         if b < .82 or b > 19 or abs(x) < 11 and d < 56:
@@ -304,45 +384,63 @@ def foliage(shore):
         size = rnd(.63,1.24) * (1 if b < 10 else 1.24)
         i = rng.choice([64,66,68,72,76,80])
         far = shore and d>49 and np.hypot(x-pier_x,d-53)>19
-        if not far or b < 5:
+        if not far or b < 3.65+1.35*sin(.24*x+.18*d):
             trees.append((x,d,y,size*.63 if far else size,i))
     # Continue the treeline behind the switchbacks. Space the trunks
     # closest to the water farther apart than the ones along the ridge.
     for x,d,y,r,b in points(-19,20,start,min(end,56),2.02):
         if r < 2.12 or b < 1.0 or abs(x)>11 and b<19 or rng.random()<.105:
             continue
-        i = rng.choice([0,2,48]) if r < 3.3 else rng.choice([12,18,20,22,44])
+        # Trunks by the beach stand well back, so use the lighter models there.
+        models = [0,2,48] if r<3.3 else [12,18,20,22,44]
+        i = rng.choice([18,20,22,44] if shore else models)
         trees.append((x,d,y,rnd(.67,1.15),i))
     for x,d,y,r,b in points(-12,13,start,min(end,55),2.42):
         if r > 2.45 and b > .5 and rng.random()<.47:
             trees.append((x,d,y,rnd(.5,1.52),60))
-    kept = []
+    kept, roots = [], []
     for x,d,y,s,i in trees:
         if d<58 and abs(x)<20:
             gap = 2.5 if d>40 else 1.54
             if any((u-x)**2+(v-d)**2 < gap**2 for u,v in kept):
                 continue
             kept.append((x,d))
-        # Sample the downhill edge of each root flare, not just its trunk.
         radius = s*({0:.65,2:.83,12:.95,48:.65,60:.25}.get(i,.55 if i<60 else .32))
-        u = x+radius*np.sin(np.arange(8)*tau/8)
-        v = d+radius*np.cos(np.arange(8)*tau/8)
-        base = min(y-.17*s, terrain(u,v,trail(u,v)).min()-.085*s)
+        roots.append((x,d,radius,y,s,i))
+    if shore:
+        # A few saplings below the mature tree line break up bare forest margins.
+        for x,d,s in [(-9.24,47.26,.83),(-9.76,46.84,.49),(-6.43,43.45,.64),
+                      (7.7,40.86,.89),(8.56,41.24,.48),(12.48,44.08,.82),(14.54,46.84,.58)]:
+            roots.append((x,d,.25*s,float(terrain(x,d,trail(x,d))),s,60))
+    for (x,d,_,y,s,i),low in zip(roots,downhill(roots)):
+        base = min(y-.17*s, low-.085*s)
         place(template("trees",i), x,base,d,rnd(0,tau),s,s*rnd(.81,1.24),s)
 
     # Offset the mossy rock faces by their footprint so the walkable strip stays clear.
+    rocks = []
     for x,d,y,r,b in points(-12,13,start,min(end,54),2.61):
         width = min(r-1.6, rnd(.36,1.46))
         if width>.29 and b>-.82 and rng.random()<.75:
             yaw,scale = rnd(0,tau),rnd(.88,1.65)
             width = min(width, min(np.hypot(a-x,b-d) for a,b,*_ in trees)-.10)
-            if width<.25:
+            if width<.25 or (not shore and r>7):
                 continue
-            # Sink each boulder into the low side of its footprint on steep slopes.
-            angles = np.arange(8)*tau/8
-            u,v = x+width*.88*np.sin(angles), d+width*.88*np.cos(angles)
-            base = min(y-width*.18,terrain(u,v,trail(u,v)).min()-.04*width)
-            place(template("rocks",1),x,base,d,yaw,width,width*scale,width)
+            if shore:
+                # The last bend opens onto a wider walkable apron.
+                width = min(width,.72*(r-1.6))
+            else:
+                # Keep the sight line open at eye height on the switchbacks.
+                width = min(width,.94)
+                scale = min(scale,1.02/width)
+            rocks.append((x,d,width*.88,y,width,yaw,scale))
+    if shore:
+        # Partially submerged boulders anchor both ends of the sandy opening.
+        for x,offset,w in [(-10.22,-.28,.97),(-9.39,.06,.46),(14.94,-.44,1.03),(14.26,-.97,.44)]:
+            d = float(strand(x))+offset
+            rocks.append((x,d,w*.7,float(terrain(x,d,trail(x,d))),w,rnd(0,tau),.91))
+    for (x,d,_,y,width,yaw,scale),low in zip(rocks,downhill(rocks)):
+        base = min(y-width*.18,low-.04*width)
+        place(template("rocks",1),x,base,d,yaw,width,width*scale,width)
     for x,d,y,r,b in points(-10,11,start,min(end,52),.92):
         if 1.40 < r < 4.12 and b > .07 and rng.random()<.80:
             s = rnd(.85,1.98)
@@ -355,8 +453,10 @@ def foliage(shore):
             y = float(terrain(x,d,trail(x,d)))
             place(template("understory",j%2),x,y-.115,d,j*.74,s,s,s)
             place(template("understory",3),x+.22,y-.06,d+.13,j*1.1,1.37,1.3,1.37)
+    # Keep the costliest shrubs near the trail and the visible forest margin.
     for x,d,y,r,b in points(-13,16,start,min(end,51),1.49):
-        if 2.14 < r < 7.3 and b > .45 and rng.random()<.58:
+        limit = 12 if shore and cove(x,d)<1.46 else 5.4
+        if 2.14 < r < limit and b > .45 and rng.random() < (.36 if shore else .58):
             s = min(r-1.36,rnd(.74,1.41))
             place(template("understory",rng.choice([0,1])),x,y-.105*s,d,rnd(0,tau),s,s,s)
 
@@ -481,6 +581,25 @@ def paving(shore):
                TEXCOORD_0=np.stack([x,d],1)*.92, COLOR_0=colour))
 
 
+def waterline():
+    # Sample both sides of the actual contour. The same pockets control
+    # the low sedges, the willow scrub behind them and the exposed rocks.
+    local = random.Random(3591)
+    x,d = np.meshgrid(np.arange(-57,61,.52),np.arange(49,159,.52))
+    x = x.ravel()+[local.random()*.52 for _ in range(x.size)]
+    d = d.ravel()+[local.random()*.52 for _ in range(d.size)]
+    b = bank(x,d)
+    keep = (b>-.54)&(b<2.58)&(np.hypot(x-pier_x,d-53)>14.)
+    for x,d,b in zip(x[keep],d[keep],b[keep]):
+        patch = sin(.39*x+.28*d)+.72*cos(.19*x-.47*d)+.42*sin(1.05*x+.74*d)
+        if patch < -.95 and abs(b)<.76 and local.random()<.39:
+            yield x,d,local.uniform(.21,.89),"rock"
+        elif b>.47 and patch>.38 and local.random()<.33:
+            yield x,d,local.uniform(.67,1.42)*(.8+.34*b),"shrub"
+        elif b<1.17 and patch > local.uniform(-1.04,.47)+.56*abs(b):
+            yield x,d,local.uniform(.32,.75)*(1+.22*patch),"rush"
+
+
 def shingle(shore):
     # Small worn stepping stones shallowly buried along a run of loose gravel.
     t = np.linspace(20.4,48,900)
@@ -493,18 +612,28 @@ def shingle(shore):
         angle = np.arctan2(x[i]-x[i-1], t[i]-t[i-1])
         radius = rnd(.015,.061) if abs(a)>.65 else rnd(.008,.025)
         stones.append((x[i]+a*cos(angle), t[i]-a*sin(angle), radius))
-    for _ in range(195):
-        x1 = rng.choice([-1,1])*rnd(1.13,7.36)+pier_x
-        stones.append((x1,49.46+rnd(-.93,.34),rnd(.021,.103)))
+    # Leave open sand between strings of pebbles along the high-water mark.
+    if shore:
+        for centre, count in [(-8.,31),(-4.2,12),(-2.2,29),(.8,17),(5.4,33),(9.7,18),(12.4,36)]:
+            for _ in range(count):
+                x1 = centre+rng.triangular(-1.16,1.16)
+                d = strand(x1)+rng.triangular(-.84,.12,-.17)
+                stones.append((x1,d,rnd(.016,.11)))
+        stones.extend((x,d,r) for x,d,r,kind in waterline() if kind=="rock")
     pts,indices,colour,normal = [],[],[],[]
     for x,d,radius in stones:
         if (d>=split) != shore:
             continue
         off,angle = len(pts),rnd(0,tau)
         stone = np.array([1.,.945,.84])*rnd(.29,.83)
+        # Larger, weathered stones at the far waterline have a dark wet
+        # skirt and an uneven crown instead of the flat tops of the gravel.
+        boulder = radius>.2
+        if boulder:
+            stone *= np.array([.22,.25,.24])
         colour.append(stone)
         normal.append([0,1,0])
-        h = min(.049,radius*.44)
+        h = radius*(rnd(.37,.84) if boulder else .44)
         pts.append([x,d,h])
         for ring in range(2):
             for i in range(6):
@@ -512,9 +641,14 @@ def shingle(shore):
                 r = radius*rnd(.85,1.08)
                 u,v = cos(a),sin(a)
                 up = .94 if ring==0 else .19
+                lift = h*.66 if not ring else -max(.047,h)
+                if boulder and not ring:
+                    r *= rnd(.54,.91)
+                    lift *= rnd(.52,1.36)
+                    up = .72
                 colour.append(stone*(1-ring*.43))
                 normal.append([u*(1-up**2)**.5,up,-v*(1-up**2)**.5])
-                pts.append([x+r*u,d+r*v*.81, h*.66 if not ring else -.047])
+                pts.append([x+r*u,d+r*v*.81,lift])
                 if not ring:
                     j,k = off+i+1,off+(i+1)%6+1
                     indices.extend([off,j,k,j,j+6,k+6,j,k+6,k])
@@ -526,13 +660,15 @@ def shingle(shore):
 
 
 def tuft(name, tall, cool=False):
-    # A bent, tapering blade needs three triangles. Keep roots dark and still.
+    # A clump shares one transform across several fans of wind-bent blades.
     pts,idx,uv,bend,normals,colours = [],[],[],[],[],[]
-    for _ in range(59 if tall else 41):
+    fans = [(-.22,.04,.74),(.19,.12,.87),(0.,-.13,1.)] if tall else [(-.10,0.,1.),(.11,.06,.75)]
+    for i in range(len(fans)*(40 if tall else 34)):
+        cx,cz,size = fans[i%len(fans)]
         a = rnd(0,tau)
         b = rnd(0,tau)
-        rad = rnd(0,.19)
-        height = rnd(.42,1.03) if tall else rnd(.10,.28)
+        rad = rnd(0,.17)
+        height = size*(rnd(.42,1.03) if tall else rnd(.10,.28))
         width = rnd(.007,.017) if tall else rnd(.003,.009)
         lean = height*rnd(.13,.74)
         sun = [[.115,.212,.031],[.18,.19,.033],[.058,.159,.024],[.27,.20,.052]]
@@ -545,9 +681,9 @@ def tuft(name, tall, cool=False):
         start = len(pts)
         for t,side in [(0,-1),(0,1),(.62,-1),(.62,1),(1,0)]:
             w = side*width*(1-.64*t)
-            x = rad*cos(b)+cos(a)*lean*t*t
-            z = rad*sin(b)+sin(a)*lean*t*t
-            pts.append([x-w*sin(a),height*t-.119*(1-t)-lean*t**4*.61,z+w*cos(a)])
+            x = cx+rad*cos(b)+cos(a)*lean*t*t
+            z = cz+rad*sin(b)+sin(a)*lean*t*t
+            pts.append([x-w*sin(a),height*t-.17*(1-t)-lean*t**4*.61,z+w*cos(a)])
             uv.append([.5+side*.5,1-t])
             bend.append([t*height*.11,t*height*.07])
             colours.append(tint*(.16+.91*t))
@@ -558,17 +694,18 @@ def tuft(name, tall, cool=False):
 
 
 def grasses(shore):
+    rng.seed(7330+shore)
     grass = tuft("Sweet grass",False)
     dark = tuft("Woodrush",False,True)
     # Along the trail, at the edge of the sand and close to the gently shelving water.
     start, end = (split, 52) if shore else (23.31, split)
-    for count, bank_side in [(275 if shore else 550,False),(370 if shore else 0,True)]:
+    for count, bank_side in [(125 if shore else 305,False),(95 if shore else 0,True)]:
         if not count:
             continue
         if bank_side:
-            a = np.array([rnd(0,tau) for _ in range(count)])
-            x = pier_x+11.26*np.cos(a)+[rnd(-.85,.85) for _ in a]
-            d = 49.7+8.07*np.sin(a)+[rnd(-.67,.67) for _ in a]
+            a = np.array([rnd(-.06,tau*.51) for _ in range(count)])
+            x = pier_x+11.83*np.cos(a)+[rnd(-.97,.97) for _ in a]
+            d = 49.7-8.38*np.sin(a)+[rnd(-.8,.8) for _ in a]
         else:
             d = np.array([rnd(start,min(44,end)) for _ in range(count)])
             x = np.interp(d,route[:,1],route[:,0])
@@ -576,29 +713,41 @@ def grasses(shore):
         path = trail(x,d)
         h = terrain(x,d,path)
         for x,d,y,r,b in zip(x,d,h,path[0],cove(x,d)):
-            if r>.81 and y>WATER-.06 and b>1.015:
-                s = rnd(.57,1.52)
+            if r>.85 and y>WATER-.06 and b>1.015:
+                s = min(rnd(.69,1.6), (r-.58)*3.2)
                 tuft_mesh = grass if sin(x*1.6+d*2)+rnd(-1.,1.)>-.24 else dark
                 place(tuft_mesh,x,y-.024,d,rnd(0,tau),s,s*rnd(.72,1.3),s)
 
 
 def reeds():
+    rng.seed(5168)
     reed = tuft("Sedges",True)
     dark = tuft("Brook sedges",True,True)
     stem = c.mat("Rush stem","6b7835",0,.89)
     head = c.mat("Reed head","673e20",0,.93)
     f.node = "Reedbed"
-    beds = [(-9.8,49.8),(-5.4,49.6),(-3.2,50.4),(-2.2,49.6),(.07,49.93),
-            (5.82,49.78),(7.,50.15),(9.42,50.75),(10.7,51.25),(13.85,50.08)]
-    x,d = np.transpose([(x+rnd(-.99,.99),d+rnd(-.91,.73)) for x,d in beds for _ in range(24)])
+    # Only the two wooded shallows beyond the sand. The outer bank curves
+    # away from strand(), so find the actual waterline under each clump.
+    beds = [(-15.35,1.07,18),(-12.72,.92,22),(-11.25,.25,5),
+            (16.88,.47,10),(17.96,.5,22),(19.03,.33,8)]
+    x = np.array([a+rnd(-r,r) for a,r,n in beds for _ in range(n)])
+    land, water = np.full_like(x,49.), np.full_like(x,58.)
+    assert (bank(x,land)>0).all() and (bank(x,water)<0).all()
+    for _ in range(10):
+        mid = (land+water)*.5
+        dry = bank(x,mid)>0
+        land = np.where(dry,mid,land)
+        water = np.where(dry,water,mid)
+    d = water+[rng.triangular(.08,1.03,.36) for _ in x]
+    assert (np.abs(x-pier_x)>13).all() and (cove(x,d)>1.1).all()
     y = terrain(x,d,trail(x,d))
     for x,d,h in zip(x,d,y):
-        if h>WATER+.28 or h<WATER-.42:
+        if h>WATER or h<WATER-.32:
             continue
-        s = rnd(.41,1.09)
+        s = rnd(.55,1.13)
         tuft_mesh = dark if rng.random()<.57 else reed
         place(tuft_mesh,x,h-.03,d,rnd(0,tau),s,s,s)
-        if rng.random()<.23 and h>WATER-.29:
+        if rng.random()<.51 and h>WATER-.29:
             top = h+s*rnd(.83,1.48)
             stem_x = x+rnd(-.17,.17)
             c.tube(stem,(x,h-.06,-d),(stem_x,top+.035,-d),.007,n=4)
@@ -606,16 +755,14 @@ def reeds():
                    (stem_x,top,-d),.017,n=7)
 
 
-def spruce_atlas():
-    # Project layered spruce branch fans to a small alpha atlas. A ridge can then
-    # carry a few thousand individually spaced trees with only two faces apiece.
-    atlas = Image.new("RGBA", (1536, 640), (26,39,33,0))
+def ridge_atlas():
+    # Conifers, birches and two kinds of sedge share a single cutout.
+    atlas = Image.new("RGBA", (2048, 640), (26,39,33,0))
     draw = ImageDraw.Draw(atlas)
-    for i in range(6):
+    for i,(shape,depth) in enumerate([(.84,.9),(.36,.63),(.57,.84),(.69,.74)]):
         x0 = i*256+128
-        draw.polygon([(x0-6,637),(x0,11),(x0+6,637)],(51,42,37))
-        shape = rnd(.51,.91)
-        depth = rnd(.75,.89)
+        draw.polygon([(x0-4,637),(x0,11),(x0+4,637)],(44,37,32))
+        draw.polygon([(x0-3,637),(x0,215),(x0+1,637)],(67,55,43))
         for j in reversed(range(70)):
             t = (j+rnd(.02,.62))/70
             y0 = (t*depth+.023)*640
@@ -637,6 +784,43 @@ def spruce_atlas():
                         px,py = mix(x,tip[0],step),mix(y,tip[1],step)
                         draw.line([(px,py),(px+side*length*.23,py-length*rnd(.11,.38))],
                                   col,width=int(length*.09)+1)
+    for i in (4,5):
+        x0 = i*256+128
+        draw.polygon([(x0-3,637),(x0,37),(x0+4,637)],(87,87,77))
+        draw.polygon([(x0-3,637),(x0,104),(x0,637)],(136,135,118))
+        bark = random.Random(945+i)
+        for _ in range(52):
+            y = int(bark.triangular(318,632,632))
+            x = x0+bark.randint(-3,2)
+            draw.line([(x,y),(x+bark.randint(0,2),y-bark.randint(1,6))],(49,45,38),width=2)
+        # Branches rise outwards, then trail down in loose groups of leaves.
+        for j in reversed(range(37)):
+            t = (j+rnd(-.5,.5))/37
+            y0 = 96+t*(392 if i==4 else 336)
+            reach = (-1)**j*(24+74*sin(t*2.7))*rnd(.17 if j%5==1 else .45,1.04)
+            rise = min(y0-36,rnd(72,137))
+            draw.line([(x0,y0),(x0+.66*reach,y0-.42*rise),(x0+reach,y0-rise)],(84,79,64),width=2)
+            for _ in range(15):
+                a = rnd(.14,1.)
+                x = x0+reach*a+rnd(-14,14)
+                y = y0-rise*a*a+rnd(-12,23)
+                light = (.94-.38*t)*rnd(.65,1.22)
+                for _ in range(32):
+                    u,v = x+rnd(-9,9),y+rnd(-14,21)
+                    shade = light*rnd(.73,1.17)
+                    colour = (int(85*shade),int(116*shade),int(67*shade))
+                    draw.ellipse((u,v,u+4,v+7),fill=colour)
+    for i in (6,7):
+        x0 = i*256+128
+        for _ in range(162):
+            side = rnd(-1,1)
+            x = x0+side*64
+            tip = 610-(1-.55*abs(side))*rnd(242,598)
+            lean = side*27+rnd(-24,24)
+            shade = rnd(.54,1.1)
+            tint = (86,112,43) if i==6 else (104,113,51)
+            col = tuple(int(t*shade) for t in tint)
+            draw.polygon([(x-6,637),(x+lean,tip),(x+6,637)],col)
     buf = BytesIO()
     atlas.save(buf, "PNG")
     image = put("images", dict(bufferView=view(buf.getvalue()),mimeType="image/png"))
@@ -648,7 +832,8 @@ def spruce_atlas():
 
 def ridge():
     rng.seed(4657)
-    mat = spruce_atlas()
+    mat = ridge_atlas()
+    rng.seed(4658)
     x,d = np.meshgrid(np.arange(-71,74,1.63), np.arange(22.9,170,1.63))
     x = x.ravel()+[rnd(0,1.63) for _ in range(x.size)]
     d = d.ravel()+[rnd(0,1.63) for _ in range(d.size)]
@@ -664,31 +849,60 @@ def ridge():
         if d<48:
             # Seen side-on from the trail rather than across the water.
             a,c = np.sign(x),0.
-        top = (13.7+2.35*sin(.095*x+.14*d)+1.55*sin(.14*x-.37*d))*(1-.28*smooth(50,102,r))
-        height = top*rnd(.74,1.21)*(.45+.56*smooth(1.15,7,b))
-        width = height*rnd(.16,.27)
-        shade = np.array([.88,.97,1.])*rnd(.74,1.26)
+        # Mature trees share a skyline with their neighbours. Birch groves follow
+        # sheltered low banks, with a cooler layer of conifers behind them.
+        grove = sin(.22*x+.12*d)+.74*sin(.32*d-.13*x)
+        birch = d>48 and b<12.5 and grove>rnd(.12,.79)
+        top = (13.3+3.45*sin(.113*x+.086*d)+2.5*sin(.082*d-.22*x))*(1-.2*smooth(50,102,r))
+        height = top*rnd(.69,1.18)*(.39+.62*smooth(1.15,9,b))
+        if birch:
+            height *= .87
+        width = height*(rnd(.18,.28) if birch else rnd(.135,.245))
+        shade = np.array([.94+.08*grove,1.,.98-.09*grove])*rnd(.72,1.19)
+        u = rng.randrange(4,6) if birch else rng.randrange(4)
+        lean = height*rnd(-.059,.059)
+        # Reserve the near edge for 3-D trees. Cull only after the rolls so
+        # thinning the margins leaves the skyline and its reflection intact.
+        if (d>=48 and r<30 and b<4.25) or (d<48 and abs(x)<19):
+            continue
         k = len(pos)
         idx.extend([k,k+1,k+2,k,k+2,k+3])
-        u = rng.randrange(6)
-        lean = height*rnd(-.037,.037)
         # Cards stay fixed in world space, facing the cove. Rows parallax and
         # reflect in the lake without a second orientation for the mirrored eye.
         for side,t in [(-1,0),(1,0),(1,1),(-1,1)]:
             dx = width*side+lean*t
-            pos.append((x+c*dx,y-.57+height*t,-d+a*dx))
+            pos.append((x+c*dx,y-.78+(height+.21)*t,-d+a*dx))
             norm.append((-.28*a,.96,.28*c))
-            uv.append(((u+.50+side*.49)/6, .997-.994*t))
-            colors.append(shade*(.73+.27*t))
+            uv.append(((u+.50+side*.49)/8, .997-.994*t))
+            colors.append(shade*(.55+.45*t))
             bend.append((0.,0.))
-    place(mesh("Spruce ridge",mat,idx,POSITION=pos,NORMAL=norm,
-               COLOR_0=colors,TEXCOORD_0=uv,TEXCOORD_1=bend))
+    # Bury the base of each fan. Cropping the birch crowns gives low
+    # rounded shrubs without another texture or draw call.
+    x,d,size,kind = zip(*(p for p in waterline() if p[3]!="rock"))
+    x,d = np.array(x),np.array(d)
+    for x,d,s,kind,y in zip(x,d,size,kind,terrain(x,d,trail(x,d))):
+        shrub = kind=="shrub"
+        u = rng.randrange(4,6) if shrub else rng.randrange(6,8)
+        angle = np.arctan2(x-pier_x,d-53)+rnd(-.61,.61)
+        width = s*rnd(.62,1.08)
+        shade = np.array([.92,1.,.79])*rnd(.66,1.23)
+        k = len(pos)
+        idx.extend([k,k+1,k+2,k,k+2,k+3])
+        for side,t in [(-1,0),(1,0),(1,1),(-1,1)]:
+            dx = width*side
+            pos.append((x+cos(angle)*dx,y+s*(1.34*t-.34),-d+sin(angle)*dx))
+            norm.append((-.28*sin(angle),.96,.28*cos(angle)))
+            uv.append(((u+.50+side*.49)/8,.004+(.72 if shrub else .992)*(1-t)))
+            colors.append(shade*(.33+.67*t))
+            bend.append((0.,0.))
+    patches("Spruce ridge",mat,idx,POSITION=pos,NORMAL=norm,
+            COLOR_0=colors,TEXCOORD_0=uv,TEXCOORD_1=bend)
 
 
 def bake(shore):
     rng.seed(4655+shore)
     c.begin()
-    for cache in [copy_view, texture, material, template]:
+    for cache in [texture, material, template]:
         cache.cache_clear()
     ground(shore)
     foliage(shore)
@@ -700,6 +914,8 @@ def bake(shore):
     grasses(shore)
     if shore:
         ridge()
+    # Bevy indexes named meshes by their glTF label.
+    assert len({m["name"] for m in f.doc["meshes"]}) == len(f.doc["meshes"])
     name = "nature/lake-"+("shore" if shore else "trail")
     f.save(name)
     print(name, len(f.blob), "bytes,", len(f.doc["nodes"]), "nodes")

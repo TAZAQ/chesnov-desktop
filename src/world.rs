@@ -11,7 +11,8 @@ use serde::Deserialize;
 use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock, time::Duration};
 
 type AssetSource = (&'static str, fn() -> &'static [u8]);
-const ASSETS: &[AssetSource] = include!(concat!(env!("OUT_DIR"), "/models.rs"));
+// Keep a single catalogue across validation, spawning and fixture loading.
+static ASSETS: &[AssetSource] = include!(concat!(env!("OUT_DIR"), "/models.rs"));
 const DEFAULT: &str = include_str!("../assets/world/layout.json");
 // High walnut shelf built into house/shell.glb.
 const WALL_SHELF: Transform = Transform::from_xyz(-4.32, 2.0085, 2.82);
@@ -217,8 +218,13 @@ pub struct Layout(BTreeMap<String, Part>);
 
 impl Layout {
     fn parse(json: &str) -> Result<Self, String> {
-        let items: Vec<Part> =
+        let mut items: Vec<Part> =
             serde_json::from_str(json.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+        // The beach follows the baked shoreline, including in older editable house layouts.
+        items.extend(
+            serde_json::from_str::<Vec<Part>>(include_str!("../assets/world/beach.json"))
+                .map_err(|e| e.to_string())?,
+        );
         Self::new(items)
     }
     fn new(items: impl IntoIterator<Item = Part>) -> Result<Self, String> {
@@ -454,6 +460,16 @@ impl Room {
                         part.scale,
                         body,
                         part.model == "furniture/office-chair",
+                        first..self.solids.len(),
+                    ));
+                }
+            }
+            "nature/sunbed" => {
+                if let Some(body) = part.body {
+                    self.seats.push(crate::seating::Seat::sunbed(
+                        id,
+                        pose,
+                        body,
                         first..self.solids.len(),
                     ));
                 }
@@ -832,6 +848,11 @@ fn add(commands: &mut Commands, server: &AssetServer, p: &Part) -> Entity {
     if let Some(body) = p.interaction_body() {
         entity.insert(body);
     }
+    // Only the fixed roots follow the shore. A bottle taken off the table
+    // must stay visible when the player walks back to the house.
+    if p.outside() && p.at[2] <= crate::garden::TRAILHEAD {
+        entity.insert(crate::water::ShoreProp);
+    }
     if let Some(leaf) = crate::home::Leaf::from_part(&p.id, p.pose()) {
         entity.insert(leaf);
     }
@@ -872,7 +893,8 @@ fn spawn(
         .values()
         .filter(|p| !p.outside() && p.geometry.is_none())
         .count();
-    commands.insert_resource(scene::Loading::new(room, forest));
+    commands.insert_resource(scene::Loading::new(room, forest + 1));
+    crate::water::load(&mut commands, &server);
     for (name, p) in &layout.0 {
         ids.insert(name, add(&mut commands, &server, p));
     }

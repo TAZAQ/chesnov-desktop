@@ -325,11 +325,14 @@ impl crate::world::Room {
     }
     pub fn clear_except(&self, p: Vec2, skip: std::ops::Range<usize>) -> bool {
         if !garden::on_floor(p, Vec2::splat(RADIUS)) {
-            return garden::outside_clear(p)
-                && (!(garden::at_door(p) || garden::porch(p))
-                    || !self.solids.iter().any(|(b, t)| b.blocks(*t, p, RADIUS)));
-        }
-        if (p.y - WINDOWS).abs() < RADIUS + 0.055 && p.x.abs() > OPENING - RADIUS {
+            if !garden::outside_clear(p) {
+                return false;
+            }
+            // The trail only has terrain collisions. Check furniture again on the sand.
+            if p.y > -41. && !garden::at_door(p) && !garden::porch(p) {
+                return true;
+            }
+        } else if (p.y - WINDOWS).abs() < RADIUS + 0.055 && p.x.abs() > OPENING - RADIUS {
             return false;
         }
         !self

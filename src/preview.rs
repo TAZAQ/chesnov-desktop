@@ -322,26 +322,6 @@ fn capture_views(app: &mut App, handle: &Handle<Image>, size: UVec2, views: Vec<
             walk.pitch = delta.y.atan2(delta.xz().length());
             walk.hud = false;
         }
-        // A preview can jump straight from the house to the end of the pier.
-        // Wait for the streamed model before counting temporal samples.
-        if z <= crate::garden::TRAILHEAD + 2. {
-            let deadline = std::time::Instant::now() + Duration::from_secs(12);
-            loop {
-                app.update();
-                let w = app.world_mut();
-                if w.query_filtered::<Entity, (With<Camera3d>, Without<IsDefaultUiCamera>)>()
-                    .iter(w)
-                    .next()
-                    .is_some()
-                {
-                    break;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "missing lake view at {x},{z}"
-                );
-            }
-        }
         for _ in 0..12 {
             app.update();
         }
@@ -361,8 +341,422 @@ fn capture_views(app: &mut App, handle: &Handle<Image>, size: UVec2, views: Vec<
     }
 }
 
-// The shore is first visible beyond the second turn. Approach at Shift speed
-// and 30 updates per simulated second, then revisit after unloading.
+#[test]
+#[ignore = "cloud drift in the sky and its reflection"]
+fn cloud_layers() {
+    let (mut app, handle) = after_opening();
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::ZERO,
+    ));
+    std::fs::create_dir_all("target/lake").unwrap();
+    *app.world_mut().resource_mut::<Walk>() = Walk {
+        position: Vec2::new(2.65, -52.7),
+        yaw: 0.17,
+        pitch: 0.14,
+        hud: false,
+        ..default()
+    };
+    let mut frames = Vec::new();
+    let pi = std::f32::consts::PI;
+    for (i, phase) in [0., 0.035, 0.37, pi - 0.00001, pi + 0.00001]
+        .into_iter()
+        .enumerate()
+    {
+        let w = app.world_mut();
+        let angle = Quat::from_rotation_y(phase);
+        w.query_filtered::<&mut bevy::light::Skybox, With<IsDefaultUiCamera>>()
+            .single_mut(w)
+            .unwrap()
+            .rotation = angle;
+        for _ in 0..18 {
+            app.update();
+        }
+        let w = app.world_mut();
+        let mirror = w
+            .query_filtered::<&bevy::light::Skybox, Without<IsDefaultUiCamera>>()
+            .single(w)
+            .unwrap();
+        assert!(mirror.rotation.abs_diff_eq(angle, 1e-6));
+        let frame = snapshot(&mut app, &handle)
+            .try_into_dynamic()
+            .unwrap()
+            .into_rgb8();
+        frame.save(format!("target/lake/sky{i}.png")).unwrap();
+        // Keep only the upper band to avoid confusing movement on the water
+        // with actual cloud drift.
+        let mut pixels = frame.into_raw();
+        pixels.truncate(pixels.len() / 4);
+        frames.push(pixels);
+    }
+    let change = |a: usize, b: usize| {
+        let n = frames[a].len();
+        let delta: u64 = frames[a][..n]
+            .iter()
+            .zip(&frames[b][..n])
+            .map(|(x, y)| u64::from(x.abs_diff(*y)))
+            .sum();
+        delta as f64 / n as f64
+    };
+    println!(
+        "Cloud drift {:.3}, phase wrap {:.3}",
+        change(0, 1),
+        change(3, 4)
+    );
+    assert!(change(0, 1) > 0.5);
+    assert!(change(3, 4) < 1.);
+}
+
+// Resizing can replace the GPU texture while the water still samples the old
+// view. Compare the same pose before and after a lighting change forces a rebind.
+#[test]
+#[ignore = "GPU reflection from the hillside and pier after resizing"]
+fn lake_tilt() {
+    let (mut app, handle) = after_opening();
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::ZERO,
+    ));
+    let dir = "target/lake-tilt";
+    std::fs::create_dir_all(dir).unwrap();
+    // Resize first in the garden, then again with the reflection camera active.
+    for size in [PILOT, SIZE] {
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .get_mut(&handle)
+            .unwrap()
+            .resize(bevy::render::render_resource::Extent3d {
+                width: size.x,
+                height: size.y,
+                ..default()
+            });
+        for _ in 0..8 {
+            app.update();
+        }
+        let series = |app: &mut App, stage: &str| {
+            let mut samples = Vec::new();
+            for (name, x, z, yaw, pitch, top, bottom) in [
+                ("level", 0.1, -29.1, 0., -0.12, 45, 57),
+                ("tilt", 0.1, -29.1, 0., -0.32, 30, 44),
+                ("pier", 2.65, -52.7, 0.17, -0.24, 48, 70),
+            ] {
+                *app.world_mut().resource_mut::<Walk>() = Walk {
+                    position: Vec2::new(x, z),
+                    yaw,
+                    pitch,
+                    hud: false,
+                    ..default()
+                };
+                for _ in 0..18 {
+                    app.update();
+                }
+                let image = snapshot(app, &handle)
+                    .try_into_dynamic()
+                    .unwrap()
+                    .into_rgb8();
+                assert_eq!(image.dimensions(), (size.x, size.y));
+                image
+                    .save(format!("{dir}/{}-{stage}-{name}.png", size.x))
+                    .unwrap();
+                // Compare a patch on the lake, away from moving tree silhouettes.
+                let mut patch = Vec::new();
+                for y in size.y * top / 100..size.y * bottom / 100 {
+                    for x in size.x * 37 / 100..size.x * 46 / 100 {
+                        patch.extend_from_slice(&image.get_pixel(x, y).0);
+                    }
+                }
+                samples.push((name, patch));
+            }
+            samples
+        };
+        let shots = series(&mut app, "resize");
+        app.world_mut().resource_mut::<Walk>().light = walk::Light::Dawn;
+        for _ in 0..15 {
+            app.update();
+        }
+        let reference = series(&mut app, "reset");
+        for ((name, a), (_, b)) in shots.iter().zip(&reference) {
+            let delta: u64 = a
+                .iter()
+                .zip(b)
+                .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+                .sum();
+            let error = delta as f64 / a.len() as f64;
+            println!("{} {name}: mean RGB difference {error:.2}/255", size.x);
+            assert!(error < 10., "stale reflection in {name} at {size}");
+        }
+    }
+}
+
+// No settling at the lake. Include the first activation, turns and return crossing.
+#[test]
+#[ignore = "first approach from the garden at native resolution"]
+fn first_descent() {
+    use std::fmt::Write;
+    let skip = std::env::var_os("CHESNOV_SKIP_OPENING").is_some();
+    let (mut app, _target) = start_game(skip);
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f64(1. / 60.),
+    ));
+    let mut csv = String::from("frame,x,z,milliseconds,pending,meshes,images,materials\n");
+    let mut times = Vec::new();
+    let mut route = vec![
+        Vec2::new(-1.3, -9.6),
+        Vec2::new(-1.36, -11.2),
+        Vec2::new(-2.60, -13.7),
+        Vec2::new(-2.52, -15.0),
+        Vec2::new(-0.76, -16.98),
+        Vec2::new(-0.48, -18.31),
+    ];
+    route.extend_from_slice(lake::ROUTE);
+    let home = route.iter().rev().skip(1).copied().collect::<Vec<_>>();
+    route.extend(home);
+    *app.world_mut().resource_mut::<Walk>() = Walk {
+        position: route[0],
+        pitch: -0.19,
+        hud: false,
+        ..default()
+    };
+    for _ in 0..24 {
+        app.update();
+    }
+    for pair in route.windows(2) {
+        let v = pair[1] - pair[0];
+        let n = (v.length() / 0.066).ceil() as usize;
+        for i in 1..=n {
+            let p = pair[0].lerp(pair[1], i as f32 / n as f32);
+            let mut eye = app.world_mut().resource_mut::<Walk>();
+            eye.position = p;
+            let turn = (-v.x).atan2(-v.y) - eye.yaw;
+            eye.yaw += turn.sin().atan2(turn.cos()).clamp(-0.065, 0.065);
+            let start = Instant::now();
+            app.update();
+            let dt = start.elapsed();
+            let w = app.world();
+            writeln!(
+                csv,
+                "{},{:.3},{:.3},{:.4},{},{},{},{}",
+                times.len(),
+                p.x,
+                p.y,
+                dt.as_secs_f64() * 1000.,
+                w.resource::<pacing::ShaderWarmup>().pending() as u8,
+                w.resource::<Assets<Mesh>>().len(),
+                w.resource::<Assets<Image>>().len(),
+                w.resource::<Assets<StandardMaterial>>().len()
+            )
+            .unwrap();
+            times.push(dt);
+        }
+    }
+    std::fs::write("target/first-descent.csv", csv).unwrap();
+    report_intervals(&mut times);
+}
+
+// Repeatable sweeps for the release build. Exclude warmup, readback and disk I/O.
+#[test]
+#[ignore = "lake comparison at native resolution"]
+fn measure_lake() {
+    use crate::walk::Light::*;
+    use std::fmt::Write;
+
+    let (mut app, handle) = after_opening();
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f64(1. / 60.),
+    ));
+    let dir = "target/lake";
+    std::fs::create_dir_all(dir).unwrap();
+    let mut csv = String::from("view,frame,milliseconds\n");
+    let mut all = Vec::new();
+    for (name, x, z, yaw, pitch, light) in [
+        ("uphill", -4.92, -26.14, 2.92, 0.02, Day),
+        ("trail", -4.92, -26.14, -1.02, -0.21, Day),
+        ("bay", -3.93, -39.89, -0.56, -0.21, Day),
+        ("along", 7.3, -47., 1.36, -0.21, Day),
+        ("beach", 2.65, -55.32, std::f32::consts::PI, -0.2, Day),
+        ("dawn", 2.65, -52.7, 0.17, -0.15, Dawn),
+        ("day", 2.65, -52.7, 0.17, -0.15, Day),
+        ("sunset", 2.65, -52.7, 0.17, -0.15, Sunset),
+        ("night", 2.65, -52.7, 0.17, -0.15, Dusk),
+    ] {
+        *app.world_mut().resource_mut::<Walk>() = Walk {
+            position: Vec2::new(x, z),
+            yaw,
+            pitch,
+            light,
+            hud: false,
+            ..default()
+        };
+        app.update();
+        // Warm the whole arc so a material first seen on a turn is also ready.
+        let sweep = |i, n| yaw + 0.24 * (std::f32::consts::TAU * i as f32 / n as f32).sin();
+        for i in 0..48 {
+            app.world_mut().resource_mut::<Walk>().yaw = sweep(i, 48);
+            app.update();
+        }
+        let mut frames = Vec::with_capacity(120);
+        let mut previous = Instant::now();
+        for i in 0..120 {
+            app.world_mut().resource_mut::<Walk>().yaw = sweep(i, 120);
+            app.update();
+            let now = Instant::now();
+            frames.push(now - previous);
+            previous = now;
+        }
+        for (i, dt) in frames.iter().enumerate() {
+            writeln!(csv, "{name},{i},{:.4}", dt.as_secs_f64() * 1000.).unwrap();
+        }
+        all.extend(&frames);
+        println!("Lake {name}");
+        report_intervals(&mut frames);
+        app.world_mut().resource_mut::<Walk>().yaw = yaw;
+        for _ in 0..10 {
+            app.update();
+        }
+        snapshot(&mut app, &handle)
+            .try_into_dynamic()
+            .unwrap()
+            .into_rgb8()
+            .save(format!("{dir}/{name}.png"))
+            .unwrap();
+    }
+    println!("Lake TOTAL");
+    report_intervals(&mut all);
+    std::fs::write(format!("{dir}/frames.csv"), csv).unwrap();
+}
+
+// Use asynchronous compilation like the interactive app. Inspect the very
+// first frame after crossing each streaming boundary, before any warmup.
+#[test]
+#[ignore = "check lighting on both sides of the lake streaming thresholds"]
+fn check_lake_light() {
+    let (mut app, handle) = after_opening();
+    let brightness = |app: &mut App| {
+        let image = snapshot(app, &handle)
+            .try_into_dynamic()
+            .unwrap()
+            .into_rgb8();
+        let sum: u64 = image
+            .pixels()
+            .map(|p| u64::from(p[0]) + 2 * u64::from(p[1]) + u64::from(p[2]))
+            .sum();
+        sum as f64 / (4. * f64::from(image.width()) * f64::from(image.height()))
+    };
+    // Inspect the *first* frames facing downhill too. Freeze wind/time and compare
+    // image detail at the same pose so a missing terrain material cannot hide
+    // behind an average brightness similar to the surrounding forest.
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::ZERO,
+    ));
+    // A subpixel step across the gate isolates the mode change from parallax
+    // of the close leaves. Test both the default setting and the calm forest.
+    let threshold = crate::garden::TRAILHEAD + 2.;
+    for wind in [true, false] {
+        app.world_mut().resource_mut::<Walk>().position.y = -9.99;
+        app.update();
+        *app.world_mut().resource_mut::<Walk>() = Walk {
+            position: Vec2::new(-0.56, threshold + 0.0001),
+            yaw: 0.94,
+            pitch: -0.21,
+            wind,
+            hud: false,
+            ..default()
+        };
+        for _ in 0..24 {
+            app.update();
+        }
+        let dir = if wind {
+            "target/lake/wind"
+        } else {
+            "target/lake"
+        };
+        std::fs::create_dir_all(dir).unwrap();
+        // Bevy coalesces overlapping screenshot requests for a target. Capture one
+        // offset per crossing, including the very first time the shore appears.
+        let mut frames = vec![snapshot(&mut app, &handle)];
+        for offset in 0..4 {
+            if offset != 0 {
+                app.world_mut().resource_mut::<Walk>().position.y = -9.99;
+                app.update();
+                app.world_mut().resource_mut::<Walk>().position.y = threshold + 0.0001;
+                for _ in 0..24 {
+                    app.update();
+                }
+            }
+            app.world_mut().resource_mut::<Walk>().position.y = threshold - 0.0001;
+            for _ in 0..offset {
+                app.update();
+            }
+            frames.push(snapshot(&mut app, &handle));
+        }
+        for _ in 0..30 {
+            app.update();
+        }
+        let steady = snapshot(&mut app, &handle)
+            .try_into_dynamic()
+            .unwrap()
+            .into_rgb8();
+        steady.save(format!("{dir}/stable.png")).unwrap();
+        // Small bright gaps behind the trunks can disappear in a single frame
+        // without changing the mean colour of the mostly dark path very much.
+        let gaps = |image: &image::RgbImage| {
+            let count = image.width() as usize * image.height() as usize / 2;
+            let bright = image
+                .pixels()
+                .take(count)
+                .filter(|p| u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2]) > 3 * 151)
+                .count();
+            100. * bright as f64 / count as f64
+        };
+        let settled_gaps = gaps(&steady);
+        for (n, image) in frames.into_iter().enumerate() {
+            let image = image.try_into_dynamic().unwrap().into_rgb8();
+            let delta: u64 = image
+                .as_raw()
+                .iter()
+                .zip(steady.as_raw())
+                .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+                .sum();
+            let error = delta as f64 / image.as_raw().len() as f64;
+            let gap_change = gaps(&image) - settled_gaps;
+            println!(
+                "Wind {wind}, transition {n} mean absolute difference: {error:.3}/255, sky change {gap_change:.3} pp"
+            );
+            assert!(gap_change.abs() < 0.35, "abrupt skyline change");
+            if n <= 1 {
+                image.save(format!("{dir}/cross{n}.png")).unwrap();
+            }
+            assert!(
+                error < 12.,
+                "unstable textures around activation, frame {n}"
+            );
+        }
+    }
+    for (name, x, from, to) in [
+        ("descend", -0.5, -18.39, -18.41),
+        ("return", -1., -10.01, -9.99),
+    ] {
+        *app.world_mut().resource_mut::<Walk>() = Walk {
+            position: Vec2::new(x, from),
+            yaw: std::f32::consts::PI,
+            hud: false,
+            wind: false,
+            ..default()
+        };
+        for _ in 0..60 {
+            app.update();
+        }
+        let before = brightness(&mut app);
+        app.world_mut().resource_mut::<Walk>().position.y = to;
+        let first = brightness(&mut app);
+        for _ in 0..45 {
+            app.update();
+        }
+        let steady = brightness(&mut app);
+        println!("{name}: before {before:.2}, first {first:.2}, settled {steady:.2}");
+        assert!(steady > 10. && (first - steady).abs() < steady * 0.1);
+    }
+}
+
+// Approach at Shift speed, walk back and verify the same mesh handles are reused.
 #[test]
 #[ignore = "GPU stream, walk and return"]
 fn lake_round_trip() {
@@ -380,7 +774,38 @@ fn lake_round_trip() {
                     .map(|m| m.0.id())
             })
     };
-    assert!(resident(&mut app).is_none());
+    let ssr_steps = |app: &mut App| {
+        let w = app.world_mut();
+        w.query_filtered::<&bevy::pbr::ScreenSpaceReflections, With<IsDefaultUiCamera>>()
+            .single(w)
+            .ok()
+            .map(|s| s.linear_steps)
+    };
+    let mesh = resident(&mut app).unwrap();
+    // Hiding the water while in the garden must not remove the skyline.
+    {
+        let w = app.world_mut();
+        let id = w.query_filtered::<Entity, With<Shore>>().single(w).unwrap();
+        let mut count = 0;
+        for e in w.query::<&Children>().query(w).iter_descendants(id) {
+            if w.get::<bevy::gltf::GltfMaterialName>(e)
+                .is_some_and(|n| n.0 == "Distant needles")
+            {
+                assert!(w.get::<InheritedVisibility>(e).unwrap().get());
+                count += 1;
+            }
+        }
+        assert!(count > 0);
+    }
+    let visible = |app: &mut App| {
+        let w = app.world_mut();
+        *w.query_filtered::<&Visibility, With<Shore>>()
+            .single(w)
+            .unwrap()
+            != Visibility::Hidden
+    };
+    assert!(!visible(&mut app));
+    assert!(ssr_steps(&mut app).is_some());
     *app.world_mut().resource_mut::<Walk>() = Walk {
         position: Vec2::new(-0.76, -16.98),
         hud: false,
@@ -402,7 +827,7 @@ fn lake_round_trip() {
                 walk.walk(Vec2::NEG_Y, 1.8 / 30.);
             }
             app.update();
-            if loaded.is_none() && resident(&mut app).is_some() {
+            if loaded.is_none() && visible(&mut app) {
                 loaded = Some(app.world().resource::<Walk>().position);
             }
         }
@@ -412,8 +837,9 @@ fn lake_round_trip() {
         );
     }
     let at = loaded.expect("shore not present before the second bend");
-    println!("Shore instantiated at {at}");
-    let mesh = resident(&mut app).unwrap();
+    assert!(at.y <= crate::garden::TRAILHEAD + 2. && at.y > crate::garden::TRAILHEAD);
+    assert_eq!(resident(&mut app), Some(mesh));
+    assert!(ssr_steps(&mut app).is_none());
     let sky_orientation = |app: &mut App| {
         let w = app.world_mut();
         let mut sky = w.query::<(&bevy::light::Skybox, Has<IsDefaultUiCamera>)>();
@@ -452,25 +878,48 @@ fn lake_round_trip() {
             .save(format!("target/preview/{name}.png"))
             .unwrap();
     }
-    app.world_mut().resource_mut::<Walk>().position = Vec2::new(-1., -12.);
-    app.update();
+    // Resize on the return walk. The cottage should restore SSR with the
+    // step count for the new viewport, not the one used before the descent.
+    let other = if preview_size() == SIZE { PILOT } else { SIZE };
+    app.world_mut()
+        .resource_mut::<Assets<Image>>()
+        .get_mut(&handle)
+        .unwrap()
+        .resize(bevy::render::render_resource::Extent3d {
+            width: other.x,
+            height: other.y,
+            ..default()
+        });
+    app.world_mut().resource_mut::<Walk>().position = Vec2::new(-1., -10.);
+    for _ in 0..4 {
+        app.update();
+    }
     assert_eq!(resident(&mut app), Some(mesh));
+    assert!(ssr_steps(&mut app).is_none());
+    app.world_mut().resource_mut::<Walk>().position.y = -9.99;
+    app.update();
+    assert_eq!(
+        ssr_steps(&mut app),
+        Some(if other == SIZE { 10 } else { 28 })
+    );
     app.world_mut().resource_mut::<Walk>().position = Vec2::new(0., -3.);
     for _ in 0..12 {
         app.update();
     }
-    assert!(resident(&mut app).is_none());
-    assert!(!app.world().resource::<Assets<Mesh>>().contains(mesh));
-    let world = app.world_mut();
-    assert_eq!(world.query::<&Camera3d>().iter(world).count(), 1);
-    app.world_mut().resource_mut::<Walk>().position = ROUTE[0];
-    for _ in 0..120 {
-        app.update();
-        if resident(&mut app).is_some() {
-            return;
-        }
-    }
-    panic!("shore did not reload");
+    assert!(!visible(&mut app));
+    assert_eq!(resident(&mut app), Some(mesh));
+    let mut walk = app.world_mut().resource_mut::<Walk>();
+    walk.position = ROUTE[0];
+    walk.yaw = std::f32::consts::PI;
+    app.update();
+    assert!(visible(&mut app));
+    assert_eq!(resident(&mut app), Some(mesh));
+    let w = app.world_mut();
+    let mirror = w
+        .query_filtered::<&Camera, (With<Camera3d>, Without<IsDefaultUiCamera>)>()
+        .single(w)
+        .unwrap();
+    assert!(!mirror.is_active, "first frame faces uphill");
 }
 
 #[test]
@@ -1773,9 +2222,11 @@ fn film_visits_both_surfaces() {
     }
 }
 
-#[test]
-#[ignore = "measure walking at native resolution"]
-fn measure_hike() {
+fn after_opening() -> (App, Handle<Image>) {
+    start_game(false)
+}
+
+fn start_game(skip: bool) -> (App, Handle<Image>) {
     // Match startup, GPU warmup and asynchronous pipeline creation in the EXE.
     let (mut app, handle) = render_target(false, false, SIZE);
     app.insert_resource(walk::begin());
@@ -1797,8 +2248,20 @@ fn measure_hike() {
     app.update();
     while app.world().resource::<Walk>().opening.is_some() {
         assert!(Instant::now() < deadline);
+        if skip {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(KeyCode::KeyW);
+        }
         app.update();
     }
+    (app, handle)
+}
+
+#[test]
+#[ignore = "measure walking at native resolution"]
+fn measure_hike() {
+    let (mut app, handle) = after_opening();
     let shots = excursion(false);
     let mut csv = String::from("section,frame,x,z,milliseconds\n");
     let mut full = vec![];
@@ -2018,13 +2481,17 @@ fn measure_wind() {
                     app.update();
                 }
                 let world = app.world_mut();
-                let total = world.query::<&breeze::Plant>().iter(world).count();
-                assert!(total > 500);
-                let current = world
+                let total = world
                     .query::<&MeshMaterial3d<breeze::Moving>>()
                     .iter(world)
                     .count();
-                assert_eq!(current, if wind { total } else { 0 });
+                assert!(total > 500);
+                assert!(
+                    world
+                        .resource::<Assets<breeze::Moving>>()
+                        .iter()
+                        .all(|(_, material)| material.extension.wind == u32::from(wind))
+                );
                 let mut intervals = [0.; N];
                 let start = Instant::now();
                 let mut prev = start;

@@ -11,9 +11,14 @@ import bevy_pbr::render::forward_io as io;
 @else
 @group(0) @binding(11) var<uniform> clock: Globals;
 
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> wind: u32;
+
 // All frequencies repeat over Bevy's one-hour clock. UV1 stores bend and
 // flutter amplitudes in metres. Roots, rocks and building geometry stay fixed.
 fn bend(p: vec3f, flex: vec2f, time: f32) -> vec4f {
+    if wind == 0u {
+        return vec4f(p, 1.0);
+    }
     let a = time * 6.283185307 / 3600.0;
     let wave = dot(p.xz, vec2f(0.54, 0.29));
     let gust = 0.76 + 0.24 * sin(341.0 * a - 0.37 * wave);

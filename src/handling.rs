@@ -698,11 +698,7 @@ pub(crate) fn drag(
     let Ok(mut transform) = transforms.get_mut(id) else {
         return;
     };
-    let chair = walk
-        .room
-        .seats
-        .iter()
-        .find(|s| s.id == id && !s.is_bench() && !s.is_sofa());
+    let chair = walk.room.seats.iter().find(|s| s.id == id && s.swivels());
     let mass = chair.map_or(*b, |s| s.body);
     let mut desired = global.compute_transform();
     let rotation = if b.mode == Mode::Carry {
