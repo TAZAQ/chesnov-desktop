@@ -313,6 +313,9 @@ fn watch_views() {
 }
 
 fn capture_views(app: &mut App, handle: &Handle<Image>, size: UVec2, views: Vec<[f32; 5]>) {
+    if std::env::var("CHESNOV_PEEK_DUSK").as_deref() == Ok("1") {
+        app.world_mut().resource_mut::<Walk>().light = walk::Light::Dusk;
+    }
     for (i, [x, z, tx, ty, tz]) in views.into_iter().enumerate() {
         {
             let mut walk = app.world_mut().resource_mut::<Walk>();
@@ -620,7 +623,7 @@ fn measure_courtyard() {
             ("pier", -2.50, -23.60, 3.09, 0.19, Sunset),
             ("court", -2.50, -17.11, 3.09, 0.23, Day),
             ("side", -6.91, -15.44, 2.71, 0.20, Sunset),
-            ("terrace", -0.30, -5.23, 0.14, -0.21, Day),
+            ("terrace", -0.30, -5.58, 0.14, -0.21, Day),
             ("bridge", 2.42, -4.11, -1.60, -0.03, Sunset),
             ("steps", -5.75, -3.95, 1.33, -0.33, Dawn),
             ("cookout", -6.40, -16.12, 1.99, 0.04, Sunset),
@@ -628,8 +631,20 @@ fn measure_courtyard() {
             ("grill", -17.32, -13.46, 2.92, -0.14, Day),
             ("embers", -17.04, -12.06, -0.83, -0.17, Sunset),
             ("bywater", -18.03, -12.95, -0.55, -0.14, Day),
-            ("landing", -10.75, -3.95, 1.05, -0.08, Day),
-            ("kitchen", -13.51, -6.93, 2.12159, -0.19, Day),
+            ("landing", -10.75, -3.95, 1.05, -0.31, Day),
+            ("kitchen", -13.94, -6.72, 2.08, -0.16, Day),
+            ("sink", -15.36, -6.55, 1.57, -0.32, Day),
+            ("gazebo-side", -10.75, -10.46, 1.44, 0.08, Day),
+            ("landing-back", -10.75, -5.38, 2.90, -0.08, Day),
+            ("kitchen-side", -10.75, -5.53, 1.59, -0.35, Day),
+            ("books", 1.77, 3.61, -2.91, -0.04, Day),
+            ("library", 2.13, 7.91, 0.27, -0.07, Day),
+            ("back", 2.46, 12.55, 0.03, 0.17, Day),
+            ("boats", -11.20, -16.57, -1.02, -0.14, Day),
+            ("beach", -9.08, -12.14, -1.41, -0.29, Dusk),
+            ("supper", -10.83, -9.60, 0.65, -0.27, Dusk),
+            ("dusk-lake", -0.3, -5.58, 0.14, -0.21, Dusk),
+            ("sand", -2.20, -10.48, -1.15, -0.41, Dusk),
             ("table", -16.46, -6.10, 3.77159, -0.19, Sunset),
             ("foyer", 6.89, -3.75, 4.31159, -0.12, Day),
             ("wash", 9.33, -3.85, 4.39159, -0.18, Day),
@@ -1035,40 +1050,24 @@ fn check_outing() {
     let size = preview_size();
     let (mut app, handle) = loaded_profile(None, size);
     for (i, (name, x, z, tx, tz, pitch)) in [
-        ("vestibule", 0.17, 2.72, 2.45, 5.25, -0.27),
-        ("shoes", 2.32, 3.49, 2.06, 4.52, -0.943),
-        ("threshold", 2.45, 6.23, 2.23, 4.85, -0.68),
-        ("arrival", 0.12, 9.23, 2.16, 5.75, 0.202),
-        ("porch", 2.46, 5.94, 1.53, 8.48, -0.36),
-        ("sidewalk", -5.91, 5.83, -5.58, -1.7, -0.09),
-        ("landing", -5.82, -2.61, -4.31, -2.735, 0.02),
-        ("stairs", -2.5, -2.76, -4.9, -2.735, -0.464),
-        ("trail", -5.78, -5.86, -3.35, -9.6, -0.18),
-        ("crossroads", -2., -9.5, 4.45, -11.6, -0.113),
-        ("tea", 3.42, -10.16, 6.7, -13.42, 0.019),
-        ("arbor", 6.196, -12.63, 0., -4.8, 0.088),
-        ("trailhead", -2.82, -20., -3.54, -21.37, -0.14),
-        ("home", 0.53, -14., -0.18, -2., 0.141),
-        ("woodpile", 6.05, 4.48, 4.97, 2.43, -0.29),
-        ("welcome", 2.14, 8.78, 2.46, 5.34, 0.122),
-        ("hall", 2.58, 2.81, 2.18, 5.06, -0.25),
-        ("entry-night", 2.52, 9.16, 2.41, 5.41, 0.102),
-        ("steps-down", -4.17, -2.78, -5.84, -2.73, -0.887),
-        ("windthrow", -5.98, 7.07, -7.43, 8.43, -0.35),
-        ("sunlit", 4.74, -10.47, 0., -3.2, 0.17),
-        ("evening-walk", 0.45, -12.05, 0., -2., 0.096),
-        ("pines", -1.56, -18.68, 0., -22., 0.24),
-        ("porch-foot", 2.5, 8.52, 2.5, 7.4, -1.12),
-        ("deck-foot", -6.43, -2.735, -5.4, -2.735, -1.09),
-        ("logs", -2.64, -19.67, -4., -21.7, -0.43),
-        ("gap-east", 6.16, 4.61, 6.00, -0.75, -0.21),
-        ("terrace-pair", 0.26, -1.56, 1.79, -2.536, -0.736),
-        ("empty-hall", 2.32, 3.49, 2.06, 4.52, -0.943),
+        ("library", 1.77, 3.61, 2.40, 7.00, -0.04),
+        ("living", 2.13, 7.91, 0.33, 1.30, -0.07),
+        ("threshold", 0.26, -1.56, 1.79, -2.536, -0.736),
+        ("terrace", -0.30, -5.58, -2.50, -20.10, -0.21),
+        ("bridge", 2.42, -4.11, 6.50, -3.86, -0.06),
+        ("steps-down", -5.75, -3.95, -10.75, -4.15, -0.47),
+        ("landing", -10.75, -3.95, -13.1, -5.50, -0.31),
+        ("kitchen", -13.94, -6.72, -16.9, -5.31, -0.16),
+        ("stairs", -10.75, -6.18, -10.75, -10.47, -0.57),
+        ("arbor", -12.18, -14.64, -14.4, -11.15, -0.06),
+        ("grill", -17.32, -13.46, -17.7, -11.6, -0.14),
+        ("boats", -11.20, -16.57, -2.50, -21.2, -0.14),
+        ("home", -2.50, -17.11, 0., -2., 0.23),
+        ("pier", -2.50, -21.33, -2.50, -30., -0.16),
+        ("evening-walk", -9.08, -12.14, -2.50, -13.10, -0.29),
+        ("entry-night", -2.50, -21.50, 0., -2., 0.20),
         ("sconces", -0.93, 1.77, -4.5, 1.77, 0.175),
         ("sconces-dusk", -0.93, 1.77, -4.5, 1.77, 0.175),
-        ("bench", 2.5, 3.62, 1.62, 4.78, -0.241),
-        ("door-leaf", 2.21, 3.39, 3.07, 4.77, -0.164),
-        ("doorway", 2.47, 3.19, 2.47, 5.59, -0.212),
     ]
     .into_iter()
     .enumerate()
@@ -1079,11 +1078,10 @@ fn check_outing() {
             yaw: dir.x.atan2(dir.y),
             pitch,
             hud: false,
-            sandals: match name {
-                "terrace-pair" | "empty-hall" => walk::Sandals::Terrace,
-                "vestibule" | "shoes" | "hall" | "bench" | "door-leaf" | "doorway" | "sconces"
-                | "sconces-dusk" => walk::Sandals::Hall,
-                _ => walk::Sandals::Worn,
+            sandals: if crate::garden::indoors(Vec2::new(x, z)) {
+                walk::Sandals::Terrace
+            } else {
+                walk::Sandals::Worn
             },
             light: if matches!(name, "evening-walk" | "entry-night" | "sconces-dusk") {
                 walk::Light::Dusk
@@ -1110,13 +1108,15 @@ fn check_outing() {
             *visible != Visibility::Hidden,
             w.resource::<Walk>().sandals != walk::Sandals::Worn
         );
-        assert_eq!(
-            transform.translation.z < 0.,
-            w.resource::<Walk>().sandals == walk::Sandals::Terrace
-        );
+        assert!(transform.translation.z < 0.);
         if i == 0 {
             use bevy::camera::visibility::RenderLayers;
-            let mut query = w.query::<(&RenderLayers, &Mesh3d, &ChildOf)>();
+            // Only standard-material children include depth substitutes.
+            // The reflective lake has its own material and camera-only layer.
+            let mut query = w.query_filtered::<
+                (&RenderLayers, &Mesh3d, &ChildOf),
+                With<MeshMaterial3d<StandardMaterial>>,
+            >();
             let meshes = w.resource::<Assets<Mesh>>();
             let triangles =
                 |mesh: &Mesh3d| meshes.get(&mesh.0).unwrap().indices().unwrap().len() / 3;
@@ -2183,16 +2183,16 @@ fn excursion(tour: bool) -> Vec<Walk> {
             0..240 => {
                 let a = ease(0.6, 4.24);
                 (
-                    v(2.42, 6.74 + 5.47 * a),
-                    3.00 + 0.141 * ease(0.26, 1.66) - 0.994 * ease(2.94, 4.29),
+                    v(0., 0.94 - 5.47 * a),
+                    0.141 - 0.141 * ease(0.26, 1.66) + 0.994 * ease(2.94, 4.29),
                     -0.986 + 0.791 * ease(0.40, 2.13) - 0.151 * ease(2.69, 3.84),
                 )
             }
-            // Frame the extended landing before cutting to the side path.
+            // Frame the kitchen landing before cutting to the beach.
             240..378 if tour => {
                 let a = ease(3.9, 6.6);
                 (
-                    v(2.07 + 0.54 * a, 11.73 + 0.57 * a),
+                    v(-10.75, -3.70 - 2.15 * a),
                     -0.07 + 0.12 * a,
                     -1.005 + 0.997 * a,
                 )
@@ -2200,7 +2200,7 @@ fn excursion(tour: bool) -> Vec<Walk> {
             378..558 if tour => {
                 let a = (t - 6.3) / 3.;
                 (
-                    v(6.16 + 0.02 * a, 10.12 - 4.55 * a),
+                    v(-7.20 + 0.02 * a, -10.12 - 4.55 * a),
                     0.157 - 0.13 * ease(6.7, 9.3),
                     -0.249 + 0.15 * a,
                 )
@@ -2233,7 +2233,7 @@ fn excursion(tour: bool) -> Vec<Walk> {
             1176.. if tour => {
                 let a = ease(19.98, 22.17);
                 (
-                    v(2.4, 6.74 + 2.45 * a),
+                    v(2.4, 5.47 + 2.45 * a),
                     3.287 - 0.149 * a,
                     -0.975 + 0.702 * ease(20.24, 21.82),
                 )
@@ -2241,7 +2241,7 @@ fn excursion(tour: bool) -> Vec<Walk> {
             240..378 => {
                 let a = ease(3.92, 6.51);
                 (
-                    v(2.46 - 2.65 * a, 12.181 + 0.40 * a),
+                    v(-16.97 + 2.65 * a, -14.181 - 0.40 * a),
                     -0.03 - 0.58 * a,
                     -0.433 + 0.648 * a,
                 )
@@ -2249,7 +2249,7 @@ fn excursion(tour: bool) -> Vec<Walk> {
             378..558 => {
                 let a = (t - 6.3) / 3.;
                 (
-                    v(-5.90, 8.80 - 3.27 * a),
+                    v(-6.50, -10.05 - 3.27 * a),
                     -0.04 - 0.20 * ease(7.7, 9.3),
                     -0.12 - 0.113 * ease(7.7, 9.3),
                 )
@@ -2312,14 +2312,14 @@ fn excursion(tour: bool) -> Vec<Walk> {
 #[test]
 fn film_keeps_the_same_pair_across_cuts() {
     let shots = excursion(true);
-    assert_eq!(shots[0].sandals, walk::Sandals::Hall);
+    assert_eq!(shots[0].sandals, walk::Sandals::Terrace);
     for frame in [210, 423, 812, 955, 1020] {
         assert_eq!(shots[frame].sandals, walk::Sandals::Worn);
     }
     for frame in [1140, 1200, 1319] {
         assert_eq!(shots[frame].sandals, walk::Sandals::Terrace);
     }
-    assert!(shots[1319].position.y > walk::BACK);
+    assert!(shots[1319].indoors());
     assert!(shots[550].footfall.grass > 225);
 }
 
@@ -2381,12 +2381,12 @@ fn measure_hike() {
     let mut csv = String::from("section,frame,x,z,milliseconds\n");
     let mut full = vec![];
     for (name, start, end) in [
-        ("porch", 0, 240),
-        ("arrival", 240, 378),
-        ("side", 378, 558),
-        ("junction", 558, 816),
-        ("shelter", 816, 996),
-        ("lawn", 996, 1176),
+        ("terrace", 0, 240),
+        ("apron", 240, 378),
+        ("beach", 378, 558),
+        ("stairs", 558, 816),
+        ("shore", 816, 996),
+        ("pier", 996, 1176),
         ("night", 1176, 1320),
     ] {
         *app.world_mut().resource_mut::<Walk>() = shots[start].clone();

@@ -42,12 +42,18 @@ def sand(x,z):
     rear = mix(rear,10.75,smooth(6.,7.75,u))
     # End the sand before the projecting landing. Its steep bank carries ferns.
     rear -= .066*np.maximum(-u-3.1,0)**2 + .9*np.maximum(u-8.8,0)**2
-    rear -= 1.90*smooth(8.42,9.75,u)
+    rear -= 1.80*smooth(4.5,7.59,u) + .36*smooth(8.42,9.75,u)
     side = 10.95 + .36*np.sin(.89*v) + .29*np.cos(1.33*v) - .017*(v-2)**2
     side += .78*smooth(0.,7.,u)
     main = 1.-smooth(-.53,.53,np.maximum(v-rear,abs(u)-side))
     # A tongue of sand connects the cookout to the foot of the stairs.
     return np.maximum(main,cookout_path(x,z))
+
+def cover(x,z,original):
+    # Both shores describe the same dry sand. Blending their *masks* at
+    # the old upper beach edge left a ribbon of transparent soil across it.
+    return np.maximum(original*(1.-smooth(-14.,-10.4,z)),
+                      sand(x,z)*smooth(-18.35,-16.87,z))
 
 def height(x,z):
     x,z = np.broadcast_arrays(np.asarray(x,float), np.asarray(z,float))
@@ -57,41 +63,47 @@ def height(x,z):
     wet = -5.4+a*(.16+.023*np.cos(.58*(x-DX)-.25*(DZ-z)))
     h = mix(wet,-5.4+.126*v,smooth(3.6,9.5,v))
     h += .013*np.sin(2.8*x+1.84*z)+.011*np.sin(.77*x-2.27*z)
-    # Grass bank under the exposed posts, soft at both ends.
-    t = np.clip((z+8.05)/6.36,0.,1.)
-    rise = .26*t+.74*t*t*(3.-2.*t)
-    forest = -.52+.052*np.sin(x*.81+z*.84)+.036*np.sin(1.37*z-1.6*x)
+    # One continuous bank behind the sand. The timber trestles follow
+    # the ground, so no steep raised pads are needed under the bridges.
+    t = np.clip((z+8.20)/6.92,0.,1.)
+    rise = .18*t+.82*t*t*(3.-2.*t)
+    forest = -.54+.052*np.sin(x*.81+z*.84)+.036*np.sin(1.37*z-1.6*x)
     h = mix(h,forest,rise)
-    h += (.19*np.sin(.91*x-.54*z)+.085*np.sin(x*2.7+z*2.1)+.22*np.cos(x*.45+z))*np.sin(t*np.pi)**2
-    h += smooth(9.4,16.,abs(x+2.5))*smooth(1.,11.,v)*(.87+.61*np.sin(.57*x-.47*z)+.35*np.cos(1.21*z))
-    # Cut the cookhouse into the bank at the half landing.
-    h = mix(h,-2.58,patch(x,z,-17.92,-13.,-8.06,-2.94,1.93))
-    # Shelter the treads from the hillside. Finish the sand flush with the bottom riser.
-    h = mix(h, -2.40 + .61818*(x+10.),patch(x,z,-11.59,-6.7,-4.72,-3.14,1.15))
-    h = mix(h, -2.04 + .61818*(z+4.7) - .32,patch(x,z,-11.54,-9.93,-7.95,-4.7,1.16))
-    h = mix(h,-2.41,patch(x,z,-11.62,-10.,-4.72,-3.14,.86))
-    # Continue the diagonal of the flight underneath the return landing.
-    # At the outer edge it meets the stone apron, at the other the sand.
-    bank = mix(-4.33, -2.58, smooth(-11.58,-13.,x))
-    bank = mix(bank,-2.42,smooth(-7.88,-4.76,z))
-    h = mix(h,bank,patch(x,z,-13.07,-11.53,-7.79,-4.81,1.80)*smooth(-11.38,-11.60,x))
-    h = mix(h,-4.08,patch(x,z,-11.52,-9.97,-8.16,-7.97,.45))
-    # Rear foundations stand on soil. Let the forward edges project on posts.
-    for x0,x1,z0,z1 in [(-4.82,4.82,-2.08,4.5),(6.24,11.92,-3.85,-.28)]:
-        h = mix(h,-.54,patch(x,z,x0,x1,z0,z1,1.58))
-    h = mix(h,-.58,patch(x,z,-6.71,-4.35,-4.89,-2.14,1.25))
-    h = mix(h,-.59,patch(x,z,4.34,6.6,-4.79,-2.9,1.05))
+    h += (.13*np.sin(.91*x-.54*z)+.039*np.sin(x*2.7+z*2.1)+.14*np.cos(x*.45+z))*np.sin(t*np.pi)**2
+    h += smooth(11.,17.,abs(x+2.5))*smooth(1.,11.,v)*(.73+.41*np.sin(.57*x-.47*z)+.23*np.cos(1.21*z))
+    # Broad hollow behind the kitchen. Start the fall below its front
+    # wall, carrying the sill on piles instead of a rectangular soil plug.
+    hollow = patch(x,z,-17.85,-10.,-7.65,-2.83,5.25)
+    shelf = mix(-4.58,-2.585,smooth(-10.20,-6.12,z))
+    shelf += .095*np.sin(x*.83-z*.47)*smooth(-2.87,.70,z)
+    h = mix(h,shelf,hollow)
+    # A gentle diagonal bank under the upper run. Cap the ground short
+    # of the treads to leave room for their framing and the full landing.
+    slope = -2.58+.59*np.clip(x+10.0,0.,3.3)
+    h = mix(h,slope,patch(x,z,-10.0,-6.68,-4.75,-3.14,2.38))
+    h = mix(h,-2.58,patch(x,z,-13.1,-9.98,-6.35,-3.11,1.65))
+    run = np.clip((-6.35-z)/3.3,0.,1.)
+    stairs = -2.58-1.50*run-.20*np.sin(run*np.pi)
+    h = mix(h,stairs,patch(x,z,-11.55,-9.96,-9.65,-6.35,1.78))
+    # Ease the toe of the bank to meet the sand beside the lower flight.
+    foot = -4.08+.100*(z+9.65)
+    h = mix(h,foot,patch(x,z,-9.79,-7.12,-9.99,-9.31,1.78))
+    # The upper sand is nearly flat at the last riser.
+    h = mix(h,-4.08,patch(x,z,-11.5,-10.,-9.76,-9.61,1.32))
+    h = mix(h,-.54,patch(x,z,-4.72,4.72,-1.98,4.5,2.00))
+    h = mix(h,-.56,patch(x,z,6.45,11.86,-2.45,-.28,2.53))
     a,b = rim()[:2]
     return mix(h,np.interp(x,a,b),smooth(3.65,SEAM,z))
 
 def grade(x,d,old):
     # Data north of the shallows is shared with the original lake.
     x,z = x+DX,DZ-d
-    alpha = smooth(-14.,-11.,z)*np.maximum(1.-smooth(20.,27.,abs(x+2.5)),smooth(1.,SEAM,z))
+    alpha = smooth(-17.,-13.,z)*np.maximum(1.-smooth(20.,27.,abs(x+2.5)),smooth(1.,SEAM,z))
     h = mix(old,height(x,z),alpha)
     # Keep the paving above soil. Meet it flush on the beach side, then
     # fall back to the original waterline before the paddleboard and skiffs.
     apron = patch(x,z,-19.50,-12.92,-15.41,-10.89,2.24)
     apron *= smooth(-16.09,-15.41,z)
     bed = -4.59+.07*np.maximum(smooth(-13.35,-13.,x),smooth(-15.08,-15.40,z))
-    return mix(h,bed,apron)
+    step = patch(x,z,-15.71,-12.97,-11.,-9.55,1.26)
+    return mix(h,bed,np.maximum(apron,step))

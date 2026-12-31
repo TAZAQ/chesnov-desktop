@@ -513,10 +513,10 @@ mod tests {
     }
 
     #[test]
-    fn basketball_rests_on_either_hall_board() {
+    fn basketball_clears_the_former_screen_and_lands_on_the_sideboard() {
         let mut room = Room::initial();
-        for top in [0.47, 1.975] {
-            let mut t = Transform::from_xyz(1.59, top + 0.39, 7.72);
+        for (x, z, top) in [(1.59, 7.72, 0.), (4.22, 4.24, 0.824)] {
+            let mut t = Transform::from_xyz(x, top + 0.39, z);
             let mut b = Ball::default();
             for _ in 0..192 {
                 b.step(&mut t, 1. / 64., &mut room);

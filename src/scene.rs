@@ -371,7 +371,6 @@ pub fn furnish(
     }
     // Keep wall lights local. The trim already glows in the material.
     for (x, y, z, lumens, range) in [
-        (2.46, 2.16, 10.26, 1820., 3.12),
         (-3.96, 1.44, 5.67, 3380., 4.51),
         (4.02, 1.39, 6.30, 1680., 2.24),
         (-14.94, -0.07, -4.21, 3350., 3.80),
@@ -383,9 +382,9 @@ pub fn furnish(
         (5.52, 1.10, -4.705, 780., 2.54),
         (-6.65, 1.10, -4.778, 810., 2.54),
         (-6.65, 1.10, -2.21, 690., 2.43),
-        (-10.05, -0.94, -4.65, 940., 2.64),
+        (-10.05, -0.94, -6.30, 940., 2.64),
         (-11.55, -0.94, -7.65, 740., 2.46),
-        (-10.05, -2.98, -8.0, 870., 2.54),
+        (-10.05, -2.98, -9.65, 870., 2.54),
         (-12.64, -0.25, -4.74, 850., 2.37),
         (-12.64, -0.25, -6.26, 850., 2.37),
         (6.140, 1.79, -2.96, 1050., 2.57),
@@ -790,23 +789,14 @@ pub fn forest_loaded(
 }
 
 #[derive(Component)]
-pub struct Sandals(pub Transform);
+pub struct Sandals;
 
-pub fn show_sandals(
-    walk: Res<Walk>,
-    mut pairs: Query<(&Sandals, &mut Visibility, &mut Transform)>,
-) {
-    for (home, mut visible, mut pose) in &mut pairs {
+pub fn show_sandals(walk: Res<Walk>, mut pairs: Query<&mut Visibility, With<Sandals>>) {
+    for mut visible in &mut pairs {
         visible.set_if_neq(if walk.sandals == SandalLocation::Worn {
             Visibility::Hidden
         } else {
             Visibility::Inherited
-        });
-        pose.set_if_neq(if walk.sandals == SandalLocation::Terrace {
-            Transform::from_xyz(1.79, 0.001, -2.536)
-                .with_rotation(Quat::from_rotation_y(std::f32::consts::PI - 0.11))
-        } else {
-            home.0
         });
     }
 }

@@ -10,10 +10,12 @@ import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings as scene,
 // Wave packets cross at different angles. Integrate out the shortest waves
 // first as the screen footprint on the water grows towards the horizon.
 fn slope(p: vec2f, t: f32, width: f32) -> vec2f {
-    let wind = 0.64 + 0.18 * sin(dot(p,vec2f(0.52,0.63)) + t*0.49)
-                    + 0.17 * sin(dot(p,vec2f(0.97,-0.36)) - t*0.36);
+    let gust = sin(vec2f(dot(p,vec2f(0.52,0.63)),dot(p,vec2f(0.97,-0.36))) + vec2f(0.49,-0.36)*t);
+    let wind = 0.64 + dot(vec2f(0.18,0.17),gust);
+    // Bend the long crests with the gusts so their crossings don't form a grid.
+    let swell = p + vec2f(0.43,0.36) * gust;
     let cross = p + vec2f(0.057,0.049) * sin(p.yx * vec2f(2.4,1.9) + t*0.61);
-    let roll = sin(vec4f(2.7,-3.1,1.4,6.1)*p.x + vec4f(1.3,4.7,7.2,-2.7)*p.y
+    let roll = sin(vec4f(2.7,-3.1,1.4,6.1)*swell.x + vec4f(1.3,4.7,7.2,-2.7)*swell.y
                    + vec4f(1.25,-1.95,2.25,2.08)*t);
     let waves = sin(vec4f(11.9,8.7,15.2,-9.6)*cross.x + vec4f(3.1,-13.7,8.4,20.2)*cross.y
                     + vec4f(3.35,3.8,4.25,-4.96)*t);
@@ -23,7 +25,8 @@ fn slope(p: vec2f, t: f32, width: f32) -> vec2f {
     n += 0.75 * vec2f(waves.x+waves.z+0.6*waves.y, waves.y+waves.w+0.42*waves.x)
                * (1.0-smoothstep(0.029,0.14,width));
     n += 0.55 * vec2f(chop.x+chop.z, chop.y+chop.w) * (1.0-smoothstep(0.012,0.053,width));
-    return wind * n;
+    // The metre-scale swell also becomes subpixel. Fade it without a cutoff line.
+    return n * (wind / (1.0 + 25.0 * width * width));
 }
 
 fn seed(cell: vec2f) -> vec2f {

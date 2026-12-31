@@ -1,10 +1,9 @@
 //! Door motion stays on the same entities as the collider and the mesh.
 //! A blocked panel can always be reversed by a second key press.
 use crate::{
-    garden,
     handling::{Action, Hands, ball},
     library::Library,
-    walk::{BACK, RADIUS, WINDOWS, Walk},
+    walk::{RADIUS, WINDOWS, Walk},
     world::{Body, Object},
 };
 use bevy::prelude::*;
@@ -28,14 +27,14 @@ impl Travel {
 }
 #[derive(Resource, Default)]
 pub(crate) struct Home {
-    doors: [Travel; 8],
+    doors: [Travel; 6],
     pub hint: Option<&'static str>,
 }
 
 impl Home {
-    pub fn closed(&self) -> [f32; 4] {
+    pub fn closed(&self) -> [f32; 3] {
         // Only exterior doors attenuate the sound of the garden.
-        [0, 1, 4, 5].map(|i| self.doors[i].t)
+        [0, 2, 3].map(|i| self.doors[i].t)
     }
 }
 #[derive(Component)]
@@ -46,29 +45,24 @@ pub(crate) struct Leaf {
 impl Leaf {
     pub fn from_part(name: &str, open: Transform) -> Option<Self> {
         let which = match name {
-            "door" => 0,
-            "slider-left" | "slider-right" => 1,
-            "bedroom-door" => 2,
-            "library-door" => 3,
-            "cookhouse-door" => 4,
-            "banya-door" => 5,
-            "shower-door" => 6,
-            "steam-door" => 7,
+            "slider-left" | "slider-right" => 0,
+            "bedroom-door" => 1,
+            "cookhouse-door" => 2,
+            "banya-door" => 3,
+            "shower-door" => 4,
+            "steam-door" => 5,
             _ => return None,
         };
         Some(Self { open, which })
     }
     fn pose(&self, t: f32) -> Transform {
         let t = t * t * (3. - 2. * t);
-        // Local pin centres. The projecting barrels let the two interior
-        // doors fold right back along the wall while seating in the rebate.
+        // A projecting hinge lets the kitchen leaf fold along the window.
         let (offset, radius, degrees): (f32, f32, f32) = match self.which {
-            0 => (-0.058, 0.625, 90.),
-            2 => (-0.043, 0.558, 163.),
-            3 => (-0.043, 0.459, 163.),
-            4 => (0., 0.585, -90.),
-            5 => (0., 0.585, 90.),
-            6 | 7 => (0., 0.47, -90.),
+            1 => (-0.043, 0.558, 163.),
+            2 => (0.093, 0.585, -166.),
+            3 => (0., 0.585, 90.),
+            4 | 5 => (0., 0.47, -90.),
             _ => return self.open * Transform::from_xyz(crate::walk::OPENING * t, 0., 0.),
         };
         let hinge = self.open.transform_point(Vec3::new(offset, 0., radius));
@@ -93,19 +87,17 @@ pub(crate) fn install(app: &mut App) {
 }
 pub(crate) fn near(w: &Walk) -> Option<usize> {
     if (w.position.y - WINDOWS).abs() < 1.77 && w.position.x.abs() < 2.45 {
-        return Some(1);
+        return Some(0);
     }
     // Several doors share a hall. In the overlap, favour the
     // opening the player is facing. Keep the door in reach during a swing.
     let look = w.camera().forward().xz().normalize_or_zero();
     [
-        (0, Vec2::new(garden::DOOR, BACK), 1.86),
-        (2, Vec2::new(-1.992, 5.135), 1.92),
-        (3, Vec2::new(3.31, 6.99), 1.8),
-        (4, Vec2::new(-13.07, -5.50), 1.78),
-        (5, Vec2::new(6.57, -3.72), 1.64),
-        (6, Vec2::new(9.57, -3.87), 1.53),
-        (7, Vec2::new(8.40, -2.52), 1.43),
+        (1, Vec2::new(-1.992, 5.135), 1.92),
+        (2, Vec2::new(-13.07, -5.50), 1.78),
+        (3, Vec2::new(6.57, -3.72), 1.64),
+        (4, Vec2::new(9.57, -3.87), 1.53),
+        (5, Vec2::new(8.40, -2.52), 1.43),
     ]
     .into_iter()
     .filter_map(|(id, center, reach)| {
@@ -397,10 +389,8 @@ fn doors_meet_and_hinge_stays_still() {
     #[rustfmt::skip]
     let openings = [
         // leaf, local pin, closed centre, spans X, clear half-width, depth, lintel
-        ("door",          [-0.058,0.,0.625], [  2.46,  8.968], true,  0.650,  8.8925..=9.082, 2.3605),
         ("bedroom-door",  [-0.043,0.,0.558], [ -1.992, 5.077], true,  0.564,   5.050..=5.220, 2.364),
-        ("library-door",  [-0.043,0.,0.459], [  3.252, 6.99 ], false, 0.466,   3.225..=3.395, 2.364),
-        ("cookhouse-door",[0.,0.,0.585],     [-13.07, -5.50 ], false, 0.62,  -13.14..=-13.00, 0.22),
+        ("cookhouse-door",[0.093,0.,0.585],     [-13.07, -5.50 ], false, 0.62,  -13.14..=-13.00, 0.22),
         ("banya-door",    [0.,0.,0.585],     [  6.57, -3.72 ], false, 0.62,    6.50..=6.64,   2.26),
         ("shower-door",   [0.,0.,0.47],      [  9.57, -3.87 ], false, 0.51,    9.51..=9.63,   2.12),
         ("steam-door",    [0.,0.,0.47],      [  8.40, -2.52 ], true,  0.51,   -2.58..=-2.46,  2.12),
@@ -444,7 +434,7 @@ fn doors_meet_and_hinge_stays_still() {
 mod tests {
     use super::*;
     use crate::handling::Motion;
-    use crate::walk::Light;
+    use crate::{garden, walk::Light};
     use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
     fn frames(app: &mut App, n: usize) {
         for _ in 0..n {
@@ -525,10 +515,8 @@ mod tests {
     fn door_fit() {
         let (mut app, image) = door_scene();
         for (i, (name, x, z, dx, dz, base)) in [
-            ("entry", 2.46, 8.968, 0., -1.82, 0.),
             ("terrace", 0., -1.876, 0., 1.62, 0.),
             ("bedroom", -1.992, 5.077, 0., -1.73, 0.),
-            ("library", 3.252, 6.99, -1.37, -0.83, 0.),
             ("kitchen", -13.07, -5.50, -1.53, 0., -2.04),
             ("banya", 6.57, -3.72, -1.51, 0., 0.),
             ("shower", 9.57, -3.87, -1.26, 0., 0.),
@@ -598,25 +586,25 @@ mod tests {
         let (mut app, image) = door_scene();
         for (i, threshold, inside, outside) in [
             (
-                4,
+                2,
                 Vec2::new(-13.07, -5.50),
                 Vec2::NEG_X * 1.53,
                 Vec2::X * 0.86,
             ),
             (
-                5,
+                3,
                 Vec2::new(6.57, -3.72),
                 Vec2::X * 1.09,
                 Vec2::NEG_X * 1.51,
             ),
             (
-                6,
+                4,
                 Vec2::new(9.57, -3.87),
                 Vec2::X * 0.81,
                 Vec2::NEG_X * 1.26,
             ),
             (
-                7,
+                5,
                 Vec2::new(8.40, -2.52),
                 Vec2::Y * 0.64,
                 Vec2::NEG_Y * 1.29,
@@ -702,17 +690,11 @@ mod tests {
         ));
         frames(&mut app, 6);
         for (i, (p, away, name)) in [
-            (Vec2::new(garden::DOOR, BACK), Vec2::new(0., -1.736), "door"),
             (Vec2::new(0., WINDOWS), Vec2::new(0., 1.43), "panes"),
             (
                 Vec2::new(-1.992, 5.135),
                 Vec2::new(0., -1.58),
                 "bedroom-door",
-            ),
-            (
-                Vec2::new(3.31, 6.99),
-                Vec2::new(-1.37, -0.83),
-                "library-door",
             ),
         ]
         .into_iter()

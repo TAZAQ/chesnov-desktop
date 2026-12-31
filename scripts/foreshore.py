@@ -53,6 +53,8 @@ def terrain():
     f.doc["scenes"][0]["nodes"]=list(range(len(kept)))
     L.ground(True,True)
     L.ridge(True)
+    # The pier is built with batched timbers. Place these nodes with the bank.
+    f.flush_meshes()
     for node in f.doc["nodes"]:
         x,y,z=node.get("translation",[0,0,0])
         node["translation"]=[x+DX,y,z+DZ]
@@ -64,10 +66,10 @@ def grid():
     x,z = np.meshgrid(np.arange(361)*.1-20, 5.4-np.arange(275)*.1)
     h = height(x,z)
     a,d=x-DX,DZ-z
-    sand = L.mix(L.smooth(1.046,.826,L.cove(a,d)),site.sand(x,z),L.smooth(-14.,-11.,z))
-    sand = np.maximum(sand,site.cookout_path(x,z))
+    sand = site.cover(x,z,L.smooth(1.046,.826,L.cove(a,d)))
     open_sand = (sand>.24) & (h>L.WATER+.055) & (z< -7.8)
-    open_sand |= (abs(x+10.75)<.74) & (abs(z+8.22)<.32)
+    open_sand &= ~((abs(x+10.75)<.99) & (z> -9.60))
+    open_sand |= (abs(x+10.75)<.69) & (abs(z+9.84)<.35)
     open_sand |= (x>=-13.05)&(x<=-10.60)&(z>=-15.35)&(z<=-11.18)
     # Keep one shared row at the lip. The runtime rounds to the nearest grid sample.
     open_sand &= ~((x < -13.05)&(z >= -15.35)&(z <= -10.95))
@@ -104,19 +106,27 @@ def layout():
         delta=np.array([-14.19,-4.124,-12.50])-origin['at']
         for k in ('forest-pavilion','barbecue','rack','lantern-5',*[f'table-{i}' for i in range(5)]):
             shift(items[k],delta,ang)
-    # Swing into the kitchen so a person on the narrow landing can open it.
-    items['cookhouse-door']['at']=[-13.655,-2.029,-6.085]
-    items['cookhouse-door']['yaw']=90
-    items['door']['at']=[3.027,.021,9.651]
-    items['door']['body']['size']=[.126,2.32,1.28]
+    # Keep the grill and log store on the original paving. Move the
+    # pavilion, its pendant and the contents of the table as one.
+    delta = -11.15 - items['lantern-5']['at'][2]
+    for k in ('forest-pavilion','lantern-5',*[f'table-{i}' for i in range(5)]):
+        shift(items[k],(0,0,delta))
+    # Offset the hinge into the room so the door folds back against the window.
+    leaf=items['cookhouse-door']
+    a=radians(14)
+    leaf['yaw']=14
+    leaf['at']=[-13.163-.093*cos(a)-.585*sin(a),-2.029,-6.085+.093*sin(a)-.585*cos(a)]
+    for k in ('door','hall','entrance','clothes','library-door','forest-paths','forest-trail'):
+        items.pop(k,None)
+    items['sandals']['at']=[1.79,.001,-2.536]
+    items['sandals']['yaw']=round(180-degrees(.11),5)
     items['slider-left']['at'][0]=-2.220
     items['slider-right']['at'][0]=2.220
     # Rotate the open leaf around its actual pin, just proud of the casing.
-    for name,x,z,r in [('bedroom-door',-2.55,5.034,.558),('library-door',3.209,7.449,.459)]:
-        a=radians(items[name]['yaw'])
-        items[name]['at']=[x+.043*cos(a)-r*sin(a),.018,z-.043*sin(a)-r*cos(a)]
-        items[name]['body']['size'][0]=.053
-    items.pop('forest-trail',None)
+    leaf=items['bedroom-door']
+    a=radians(leaf['yaw'])
+    leaf['at']=[-2.55+.043*cos(a)-.558*sin(a),.018,5.034-.043*sin(a)-.558*cos(a)]
+    leaf['body']['size'][0]=.053
     items['plant-5']['at']=[-5.82,0,-2.52]
     items['lantern-4']['at']=[-5.27,0,-4.50]
     write("layout",items,True)
@@ -125,7 +135,7 @@ def layout():
         for p in beach.values():
             if 'parent' not in p:
                 shift(p,(DX,0,DZ))
-    beach['beacon-post']['at']=[-9.2,round(float(height(-9.2,-8.35)),4),-8.35]
+    beach['beacon-post']['at']=[-9.2,round(float(height(-9.2,-9.88)),4),-9.88]
     beach['paddleboard']['at']=[-14.12,round(float(height(-14.12,-16.83)),4),-16.83]
     write('beach',beach,False)
 

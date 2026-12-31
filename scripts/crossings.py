@@ -196,6 +196,8 @@ def crossings():
     supports(np.linspace(-4.29,4.29,6),[-5.74,-4.06,-2.36],-.16,.78,.245)
     supports([6.76,7.88,9.15,10.43,11.54],[-4.81,-2.70,-.65],-.807,.57,.225)
 
+    supports([-17.52,-16.08,-14.68,-13.28],[-7.75,-6.12],MID-.66,.46,.206)
+
     platform(4.5,6.50,-4.75,-2.95,0)
     supports([4.75,6.25],[-4.59,-3.11],-.214,.57)
     # Keep the south newel and cap just clear of the fully opened sauna handle.
@@ -217,31 +219,32 @@ def crossings():
     for y in (.144,.931):
         block(iron,(-4.48,y,-2.172),(.073,.076,.122))
 
-    # The lower landing wraps around the second run, open to the kitchen at x=-13.
-    platform(-13,-10,-4.7,-3.2,MID)
-    platform(-13,-11.5,-7.7,-4.7,MID)
-    supports([-12.83,-11.67,-10.17],[-4.53,-3.37],MID-.214,.45)
-    supports([-12.83,-11.67],[-7.53,-6.14,-4.87],MID-.214,.48)
+    # A full-width landing opposite the kitchen. The lower run starts
+    # beyond the entire doorway, leaving a clear line across both flights.
+    platform(-13,-10,-6.35,-3.2,MID)
+    platform(-13,-11.5,-7.7,-6.35,MID)
+    supports([-12.83,-11.67,-10.17],[-6.18,-4.76,-3.37],MID-.214,.45)
+    supports([-12.83,-11.67],[-7.53,-6.52],MID-.214,.48)
     flight(-6.7,-3.95,0,True)
-    flight(-10.75,-4.7,MID,False)
+    flight(-10.75,-6.35,MID,False)
     for x,z in [(-12.95,-3.25),(-11.55,-3.25),(-10.05,-3.25),(-10.05,-4.65),
-                (-12.95,-7.65),(-11.55,-7.65),(-11.55,-6.15),(-11.55,-4.65)]:
-        post(x,z,MID,(x,z) in [(-10.05,-4.65),(-11.55,-7.65)])
+                (-12.95,-7.65),(-11.55,-7.65),(-11.55,-6.30),(-10.05,-6.30)]:
+        post(x,z,MID,(x,z) in [(-10.05,-6.30),(-11.55,-7.65)])
     rail((-12.95,MID,-3.25),(-11.55,MID,-3.25))
     rail((-11.55,MID,-3.25),(-10.05,MID,-3.25))
     rail((-12.95,MID,-7.65),(-11.55,MID,-7.65))
-    rail((-11.55,MID,-7.65),(-11.55,MID,-6.15))
-    rail((-11.55,MID,-6.15),(-11.55,MID,-4.65))
+    rail((-11.55,MID,-7.65),(-11.55,MID,-6.30))
+    rail((-10.05,MID,-4.65),(-10.05,MID,-6.30))
 
     for z in (-4.65,-3.25):
         post(-8.35,z,MID/2)
         rail((-6.65,0,-4.778 if z < -4 else z),(-8.35,MID/2,z))
         rail((-8.35,MID/2,z),(-10.05,MID,z))
     for x in (-11.45,-10.05):
-        post(x,-6.35,MID*1.5)
-        post(x,-8.,LOW,x > -11)
-        rail((-11.55 if x < -11 else x,MID,-4.65),(x,MID*1.5,-6.35))
-        rail((x,MID*1.5,-6.35),(x,LOW,-8.))
+        post(x,-8.00,MID*1.5)
+        post(x,-9.65,LOW,x > -11)
+        rail((-11.55 if x < -11 else x,MID,-6.30),(x,MID*1.5,-8.00))
+        rail((x,MID*1.5,-8.00),(x,LOW,-9.65))
     c.finish("house/crossings")
 
 

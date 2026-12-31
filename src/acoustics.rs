@@ -6,7 +6,7 @@ use crate::walk::{BACK, HALF_WIDTH, OPENING, WINDOWS};
 use bevy::prelude::*;
 
 const HISTORY: usize = 2048;
-const PATHS: usize = 16;
+const PATHS: usize = 14;
 const SAMPLES_PER_M: f32 = RATE as f32 / 343.;
 
 #[derive(Default, Clone, Copy)]
@@ -36,15 +36,7 @@ fn matrix(ear: Vec3, yaw: f32) -> [Tap; PATHS] {
             3 => (Vec3::new(2. * HALF_WIDTH - x, y, z), 0.22, 0.28),
             4 => (Vec3::new(x, -y, z), 0.11, 0.185),
             5 => (Vec3::new(x, 7. - y, z), 0.17, 0.31),
-            6 => (Vec3::new(x, y, 2. * BACK - z), 0.19, 0.225),
-            _ => {
-                let exposure = ((ear.x - 0.64) / 1.5).clamp(0., 1.);
-                (
-                    Vec3::new(crate::garden::DOOR + side * 0.32, y, BACK + 0.29),
-                    0.38 * exposure,
-                    0.64,
-                )
-            }
+            _ => (Vec3::new(x, y, 2. * BACK - z), 0.19, 0.225),
         };
         let ray = source - ear;
         let d = ray.length().max(0.10);
@@ -68,7 +60,7 @@ pub(super) struct Room {
     filters: [Vec2; PATHS],
     direct: f32,
     open: f32,
-    pub closed: [f32; 4],
+    pub closed: [f32; 3],
     shelter: f32,
     shelter_target: f32,
     initialized: bool,
@@ -84,7 +76,7 @@ impl Default for Room {
             filters: default(),
             direct: 0.,
             open: 0.,
-            closed: [0.; 4],
+            closed: [0.; 3],
             shelter: 0.,
             shelter_target: 0.,
             initialized: false,
@@ -108,29 +100,25 @@ impl Room {
         let side = (ear.x.abs() - OPENING).max(0.);
         self.open = ((WINDOWS + 0.42 - ear.z - side * 0.68) / 1.07).clamp(0., 1.);
         self.open = self.open.max(((WINDOWS - ear.z) / 0.65).clamp(0., 1.));
-        let rear = (ear.x - crate::garden::DOOR).abs();
-        self.open = self
-            .open
-            .max(((ear.z - BACK + 0.53 - rear * 0.5) / 1.04).clamp(0., 1.));
         if ear.x < -HALF_WIDTH || ear.x > crate::garden::east_wall(ear.z) || ear.z > BACK + 0.51 {
             self.open = 1.;
         }
         // The small cabins have no openings into the main house. Fade the
         // outdoor stereo bed with distance from their own open doorway.
         self.shelter_target = if crate::garden::cookhouse(ear.xz()) {
-            0.72 - 0.60 * (1. - self.closed[2]) / (1. + ear.xz().distance(Vec2::new(-13.07, -5.50)))
+            0.72 - 0.60 * (1. - self.closed[1]) / (1. + ear.xz().distance(Vec2::new(-13.07, -5.50)))
         } else if crate::garden::banya(ear.xz()) {
-            0.81 - 0.69 * (1. - self.closed[3]) / (1. + ear.xz().distance(Vec2::new(6.57, -3.72)))
+            0.81 - 0.69 * (1. - self.closed[2]) / (1. + ear.xz().distance(Vec2::new(6.57, -3.72)))
         } else {
             0.
         };
         if crate::garden::indoors(ear.xz()) {
-            self.open *= 1. - self.closed[usize::from(ear.z < (BACK + WINDOWS) * 0.5)];
+            self.open *= 1. - self.closed[0];
             for (i, tap) in self.target.iter_mut().enumerate() {
                 if i / 2 == 1 {
                     continue;
                 } // the fixed side panes are always closed
-                let t = self.closed[usize::from(i / 2 != 7)];
+                let t = self.closed[0];
                 tap.gain *= 1. - 0.78 * t;
                 tap.alpha *= 1. - 0.73 * t;
             }
@@ -181,8 +169,8 @@ mod tests {
     #[test]
     fn each_annex_has_its_own_exterior_door() {
         for (i, p) in [
-            (2, Vec3::new(-13.37, -0.48, -5.50)),
-            (3, Vec3::new(6.86, 1.56, -3.72)),
+            (1, Vec3::new(-13.37, -0.48, -5.50)),
+            (2, Vec3::new(6.86, 1.56, -3.72)),
         ] {
             let level = |door| {
                 let mut room = Room::default();
@@ -190,7 +178,7 @@ mod tests {
                 room.locate(p, 0.);
                 room.process([1.; 2], [1.; 2])[0]
             };
-            assert!(level(i) < level(5 - i) * 0.5);
+            assert!(level(i) < level(3 - i) * 0.5);
         }
     }
     fn response(pos: Vec3, yaw: f32) -> Vec<[f32; 2]> {
@@ -222,21 +210,18 @@ mod tests {
     }
 }
 #[test]
-fn closing_each_door_muffles_its_own_opening() {
-    for (door, ear, direct, other) in [
-        (0, Vec3::new(crate::garden::DOOR, 1.55, BACK - 0.18), 14, 0),
-        (1, Vec3::new(0., 1.55, WINDOWS + 0.18), 0, 14),
-    ] {
-        let mut room = Room::default();
-        room.locate(ear, 0.);
-        let open = room.target;
-        assert!(room.open > 0.);
-        room.closed[door] = 1.;
-        room.locate(ear, 0.);
-        assert_eq!(room.open, 0.);
-        assert!(room.target[direct].gain.length() < open[direct].gain.length() * 0.23);
-        assert!(room.target[direct].alpha < open[direct].alpha);
-        assert_eq!(room.target[other].gain, open[other].gain);
-        assert_eq!(room.target[2].gain, open[2].gain);
-    }
+fn only_the_terrace_opens_into_the_main_room() {
+    let mut room = Room::default();
+    room.locate(Vec3::new(2.46, 1.55, BACK - 0.18), 0.);
+    assert_eq!(room.open, 0.);
+    let ear = Vec3::new(0., 1.55, WINDOWS + 0.18);
+    room.locate(ear, 0.);
+    let open = room.target;
+    assert!(room.open > 0.);
+    room.closed[0] = 1.;
+    room.locate(ear, 0.);
+    assert_eq!(room.open, 0.);
+    assert!(room.target[0].gain.length() < open[0].gain.length() * 0.23);
+    assert!(room.target[0].alpha < open[0].alpha);
+    assert_eq!(room.target[2].gain, open[2].gain);
 }

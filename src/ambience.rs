@@ -37,7 +37,7 @@ struct Listener {
     y: AtomicU32,
     z: AtomicU32,
     yaw: AtomicU32,
-    closed: [AtomicU32; 4],
+    closed: [AtomicU32; 3],
     steam: AtomicU32,
     night: AtomicBool,
     footfall: AtomicU32,

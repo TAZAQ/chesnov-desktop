@@ -669,12 +669,17 @@ def kitchen():
     sage=mat("Sage fronts","779389",0,.55)
     quartz=mat("Honed limestone","e9e5d8",0,.36)
     dark=mat("Induction","11161d",.37,.19)
-    def front(x,y,w,h,z):
+    def front(x,y,w,h,z,knob=None):
         box(sage,(x,y,z),(w,h,.036))
         # Narrow raised stiles and rails with a reveal around the field.
         for side in (-1,1):
             box(sage,(x+side*(w/2-.022),y,z+.021),(.039,h-.004,.013),radius=.0026)
             box(sage,(x,y+side*(h/2-.022),z+.021),(w-.084,.039,.013),radius=.0026)
+        if knob is not None:
+            tube(trim(),(knob,y,z+.0275),(knob,y,z+.032),.014,.011)
+            tube(trim(),(knob,y,z+.032),(knob,y,z+.048),.007)
+            soft(trim(),(knob,y,z+.057),(.038,.038,.028),.9,n=8,rings=4)
+            return
         length=min(w*.39,.27)
         y+=h*.5-.067
         tube(trim(),(x-length*.5,y,z+.056),(x+length*.5,y,z+.056),.0075)
@@ -687,41 +692,73 @@ def kitchen():
         box(steel(),(-1.715,y,.288),(.678,h,.113),radius=.019)
         line(black(),.013,(-1.456,y-.28*h,.337),(-1.456,y-.28*h,.384),
              (-1.456,y+.28*h,.384),(-1.456,y+.28*h,.337))
-    for a,b in [(-1.3345,.48),(1.1,2.0425)]:
-        box(wood(),((a+b)*.5,.477,-.048),(b-a,.802,.592))
-    box(wood(),(.79,.358,-.048),(.62,.564,.592))
-    box(black(),(.354,.057,-.08),(3.33,.107,.52))
+    # Leave 2 mm at the return wall (x=2.310) and clear the skirting below 83 mm.
+    left,right=-1.352,2.308
+    sink,washer=1.269,1.979
+    lo,hi=sink-.31,sink+.31
+    assert .4765+.757/2 < sink-.41 and sink+.41 < washer-.295
+    assert washer+.30 < right < 2.310
+    for a,b,top,face in [(-1.3345,-.671,.86,.22),(-.671,lo,.86,.256),
+                         (lo,hi,.70,.256),(hi,washer-.30,.86,.256)]:
+        box(wood(),((a+b)/2,(top+.084)/2,(face-.344)/2),(b-a,top-.084,face+.344))
+    box(wood(),(sink,.78,.246),(.62,.16,.020))
+    box(black(),(.4895,.042,-.08),(3.601,.084,.52))
     # Cut the counter through to the cabinet. Keep the four inner edges below the lip.
-    for x,z,w,d in [(-.436,-.023,1.832,.697),(1.58,-.023,.96,.697),
-                    (.79,-.28925,.62,.1645),(.79,.28025,.62,.0905)]:
+    for x,z,w,d in [((left+lo)/2,-.023,lo-left,.697),((hi+right)/2,-.023,right-hi,.697),
+                    (sink,-.28925,.62,.1645),(sink,.28025,.62,.0905)]:
         box(quartz,(x,.89,z),(w,.06,d),radius=.0017)
-    for i in range(5):
-        x=-1.011+.68*i
-        if not i:
-            box(dark,(x,.503,.261),(.652,.655,.082))
-            box(steel(),(x,.759,.307),(.651,.137,.013))
-            print_at(6,x,.756,.316,.242,.077)
-            for s in [-1,1]:tube(black(),(x+s*.231,.76,.313),(x+s*.231,.76,.342),.036)
-            for dx in (-.231,.231):
-                tube(steel(),(x+dx,.76,.341),(x+dx,.76,.344),.032)
-                for j in range(13):
-                    a=(j-6)*.37
-                    box(black(),(x+dx+.05*sin(a),.76+.05*cos(a),.314),(.0015,.008,.0018),roll=-a)
-                box(black(),(x+dx,.781,.345),(.002,.016,.002))
-            box(steel(),(x,.637,.334),(.55,.029,.052))
-            box(mat("Oven door","30343b",.48,.117),(x,.407,.308),(.517,.318,.017))
-            for y in (.32,.358):box(black(),(x,y,.318),(.492,.01,.007))
-        else:
-            for j in range(3):front(x,.224+j*.256,.672,.251,.274)
-        if i in (0,1,4):
-            a=-1.071+.547*i if i<2 else x
-            w=.545 if i<2 else .674
-            box(wood(),(a,1.983,-.187),(w,.63,.325))
-            front(a,1.983,w-.009,.619,-.011)
+    x=-1.011
+    box(dark,(x,.503,.261),(.652,.655,.082))
+    box(steel(),(x,.759,.307),(.651,.137,.013))
+    print_at(6,x,.756,.316,.242,.077)
+    for s in [-1,1]:tube(black(),(x+s*.231,.76,.313),(x+s*.231,.76,.342),.036)
+    for dx in (-.231,.231):
+        tube(steel(),(x+dx,.76,.341),(x+dx,.76,.344),.032)
+        for j in range(13):
+            a=(j-6)*.37
+            box(black(),(x+dx+.05*sin(a),.76+.05*cos(a),.314),(.0015,.008,.0018),roll=-a)
+        box(black(),(x+dx,.781,.345),(.002,.016,.002))
+    box(steel(),(x,.637,.334),(.55,.029,.052))
+    box(mat("Oven door","30343b",.48,.117),(x,.407,.308),(.517,.318,.017))
+    for y in (.32,.358):box(black(),(x,y,.318),(.492,.01,.007))
+    for x in (-.2885,.4765):
+        for j in range(3):front(x,.223+j*.255,.757,.249,.274)
+    for s in (-1,1):
+        front(sink+s*.205,.478,.402,.759,.274,sink+s*.026)
+    # 600 mm dishwasher, satin door below the glass control strip.
+    satin=mat("Satin stainless steel","c5cbcd",.66,.52)
+    f.doc['materials'][satin]['normalTexture']=detail.texture("interior-satin-normal")
+    led=mat("Wash cycle","a4eee4",emit=[.12,.52,.45])
+    x=washer
+    box(black(),(x,.471,-.045),(.596,.774,.598))
+    box(satin,(x,.423,.276),(.59,.626,.044),radius=.006)
+    box(satin,(x,.799,.276),(.59,.116,.044))
+    box(dark,(x,.800,.3),(.544,.064,.004))
+    for s in (-1,1):
+        tube(steel(),(x+s*.236,.8,.302),(x+s*.236,.8,.308),.018)
+        box(steel(),(x+s*.185,.69,.314),(.032,.026,.032))
+    box(steel(),(x,.69,.343),(.446,.026,.026),radius=.009)
+    for i in range(4):
+        dx=x-.167+i*.052
+        box(steel(),(dx,.794,.304),(.034,.009,.004))
+        label(led if i==1 else satin,dx,.812,.303,.007,.004)
+    # Seven-segment timer, 1:30.
+    for dx in (.093,.127,.136,.152):
+        for y in (.793,.807):label(led,x+dx,y,.303,.003,.011)
+    for dx in (.119,.144):
+        for y in (.786,.814):label(led,x+dx,y,.303,.013,.003)
+    label(led,x+.119,.8,.303,.013,.003)
+    for y in (.794,.806):label(led,x+.102,y,.303,.003,.003)
+    box(sage,(2.2935,.472,-.026),(.029,.776,.636))
+    box(sage,(2.2935,1.983,-.163),(.029,.63,.338))
+    for a,w in [(-1.071,.545),(-.524,.545),(washer,.6)]:
+        box(wood(),(a,1.983,-.1805),(w,.63,.303))
+        front(a,1.983,w-.009,.619,-.011)
+    pitch=(right-left)/13
     for j in range(6):
-        for i in range(-1,12):
-            a=-1.374+(i+.5*(j%2))*.288
-            lo,hi=max(a,-1.374),min(a+.288,2.082)
+        for i in range(-1,13):
+            a=left+(i+.5*(j%2))*pitch
+            lo,hi=max(a,left),min(a+pitch,right)
             if hi-lo>.01:
                 box(quartz,((lo+hi)/2,.9875+j*.135,-.342),(hi-lo-.003,.132,.019),radius=.0028)
     # 30 cm domino panel. Keep the two rings front-to-back, touch keys near the cook.
@@ -734,23 +771,27 @@ def kitchen():
             quad(steel(),rim(i,r),rim(i,r-.002),rim(i+1,r-.002),rim(i+1,r))
     for i in range(6):
         box(steel(),(x-.0875+i*.035,.941,.201),(.012,.002,.008))
-    detail.basin(mat("Basin","9ba5a9",.81,.32),steel(),black(),.79,.014,.665,.491,.929,.196)
-    tube(steel(),(.77,.919,-.284),(.77,.935,-.284),.038)
-    tube(steel(),(.77,.93,-.284),(.77,1.062,-.284),.028)
-    line(steel(),.012,(.77,1.03,-.284),(.825,1.03,-.284),(.825,1.086,-.27))
-    arc=[(.77,1.144+.124*sin(a),-.16-.124*cos(a)) for a in np.linspace(0,pi,31)]
-    line(steel(),.014,(.77,1.04,-.284),*arc)
-    tube(steel(),arc[-1],(.77,1.106,-.036),.021)
-    tube(black(),(.77,1.107,-.036),(.77,1.102,-.036),.017)
-    box(wood(),(.669,1.541,-.217),(.935,.043,.284))
+    detail.basin(mat("Basin","9ba5a9",.81,.32),steel(),black(),sink,.014,.665,.491,.929,.196)
+    tube(steel(),(sink,.92,-.284),(sink,.935,-.284),.038)
+    tube(steel(),(sink,.935,-.284),(sink,1.062,-.284),.028)
+    line(steel(),.012,(sink,1.03,-.284),(sink+.055,1.03,-.284),(sink+.055,1.086,-.27))
+    # Sweep an unbroken tube around the bend, without caps between segments.
+    arc=np.array([(0,sin(a),-cos(a)) for a in np.linspace(0,pi,31)])[:,None,:]
+    t=np.linspace(0,tau,25)[:,None]
+    normals=np.cos(t)*X+np.sin(t)*arc
+    detail.grid(steel(),(sink,1.144,-.16)+.124*arc+.014*normals,normal=normals)
+    tube(steel(),(sink,1.062,-.284),(sink,1.144,-.284),.014)
+    tube(steel(),(sink,1.144,-.036),(sink,1.106,-.036),.021)
+    tube(black(),(sink,1.106,-.036),(sink,1.102,-.036),.017)
+    box(wood(),(.669,1.541,-.19),(.935,.043,.284))
     for i in range(7):
         x=.273+i*.049
         line(steel(),.004,(x,1.558,-.26),(x,1.643,-.269),(x,1.643,-.102),(x,1.559,-.101),n=5)
         if i in (1,3,5):
             for dx,r,end in [(.012,.065,.078),(.016,.078,.115),(.028,.115,.118)]:
                 tube(white(),(x+dx,1.68,-.18),(x+dx+(.012 if dx==.016 else .004),1.68,-.18),r,end)
+    def cup(y,r):return y,r*2,r*2,r*.999
     for x in (.788,.989):
-        def cup(y,r):return y,r*2,r*2,r*.999
         detail.profile(white(),x,-.17,[cup(1.562,.036),cup(1.567,.041),cup(1.684,.051),
                         cup(1.687,.049),cup(1.684,.046),cup(1.57,.036),cup(1.569,.0001)])
         line(white(),.01,(x+.035,1.581,-.17),(x+.085,1.598,-.17),(x+.082,1.654,-.17),(x+.036,1.661,-.17))
@@ -759,30 +800,33 @@ def kitchen():
     box(steel(),(-1.132,1.127,.18),(.277,.016,.026))
     box(black(),(-1.132,1.047,.212),(.041,.135,.063))
     print_at(6,-1.132,1.2,.18,.124,.043)
-    tube(black(),(1.38,.919,.048),(1.38,.949,.048),.111,n=16)
-    tube(white(),(1.38,.947,.048),(1.38,1.154,.048),.105,.075,16)
-    tube(black(),(1.38,1.152,.048),(1.38,1.165,.048),.078,n=16)
-    tube(steel(),(1.311,1.065,.048),(1.238,1.156,.048),.046,.029)
-    line(black(),.016,(1.449,1.135,.048),(1.523,1.117,.048),(1.522,.984,.048),(1.456,.973,.048))
+    x=1.825
+    tube(black(),(x,.92,.048),(x,.949,.048),.111,n=16)
+    tube(white(),(x,.949,.048),(x,1.154,.048),.105,.075,16)
+    tube(black(),(x,1.154,.048),(x,1.167,.048),.078,n=16)
+    tube(steel(),(x-.069,1.065,.048),(x-.142,1.156,.048),.046,.029)
+    tube(black(),(x-.142,1.156,.048),(x-.143,1.15725,.048),.025,n=16)
+    line(black(),.016,(x+.069,1.135,.048),(x+.143,1.117,.048),(x+.142,.984,.048),(x+.076,.973,.048))
     for i in range(3):
-        x=1.332+i*.178
-        box([sage,oak(),white()][i],(x,1.013,-.225),(.159,.185,.111))
-        print_at(i+1,x,1.025,-.168,.155,.066)
+        x=1.712+i*.163
+        box([sage,oak(),white()][i],(x,1.0125,-.225),(.147,.185,.111))
+        print_at(i+1,x,1.025,-.168,.143,.066)
     red=mat("Red tin","bc2022")
-    tube(red,(1.882,.92,-.19),(1.882,1.099,-.19),.073,n=18)
-    tube(trim(),(1.882,1.099,-.19),(1.882,1.115,-.19),.075,n=18)
-    print_at(0,1.882,1.022,-.115,.126,.05)
-    tube(sage,(1.824,.92,.097),(1.824,1.067,.097),.064,.074,14)
+    tube(red,(2.214,.92,-.19),(2.214,1.099,-.19),.073,n=18)
+    tube(trim(),(2.214,1.099,-.19),(2.214,1.115,-.19),.075,n=18)
+    print_at(0,2.214,1.022,-.115,.126,.05)
+    detail.profile(sage,2.151,.097,[cup(.92,.064),cup(1.065,.074),cup(1.067,.072),
+                   cup(1.065,.068),cup(.93,.059),cup(.929,.0001)])
     for i in range(5):
-        x=1.824+(i-2)*.036
+        x=2.151+(i-2)*.036
         h=1.155+[.065,.023,.095,.064,.0][i]
-        tube(steel() if i not in (2,3) else wood(),(1.824,1.011,.092),(x,h,.1),.008)
+        tube(steel() if i not in (2,3) else wood(),(2.151,1.011,.092),(x,h,.1),.008)
         if i in [2,3]:box(steel(),(x,h+.044,.1),(.027,.121 if i==2 else .09,.005),roll=-.089)
         elif i==1:
             for k in [-1,0,1]:box(steel(),(x+k*.008,h+.026,.1),(.004,.058,.005))
         else:soft(steel(),(x,h+.015,.097),(.032,.049,.015),1,n=7,rings=4)
     grout=mat("Limestone joints","827e72",0,.89)
-    box(grout,(.354,1.326,-.36),(3.456,.818,.027))
+    box(grout,((left+right)/2,1.325,-.3645),(right-left,.81,.026))
     finish("house/kitchen")
 
 def work(write_atlas=True):

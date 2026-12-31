@@ -121,7 +121,6 @@ impl Part {
                 size: [0.064, 0.11, 0.064].map(|v| v * self.scale),
                 ..b
             }),
-            "house/hall" => None,
             "furniture/desk" => Some(Body {
                 gap: 0.732 * self.scale,
                 ..b
@@ -172,17 +171,6 @@ impl Part {
                 ([0., -0.13, -1.04], [2.43, 2.14, 0.06], false),
             ],
             "furniture/bed" => &[([0., 0.33, 1.041], [1.507, 0.848, 0.118], false)],
-            "house/hall" => &[
-                ([-0.205, 0., -0.074], [0.07, 3.33, 1.405], false),
-                ([0.05, 0.402, -0.05], [0.441, 0.068, 1.256], true),
-                ([0.045, 1.924, -0.05], [0.4, 0.051, 1.341], true),
-                ([0.05, 0., -0.61], [0.385, 0.402, 0.06], false),
-                ([0.05, 0., 0.51], [0.385, 0.402, 0.06], false),
-                ([-0.149, 1.497, -0.05], [0.042, 0.084, 1.532], false),
-                ([-0.039, 1.517, -0.53], [0.186, 0.076, 0.038], false),
-                ([-0.039, 1.517, -0.06], [0.186, 0.076, 0.038], false),
-                ([-0.039, 1.517, 0.41], [0.186, 0.076, 0.038], false),
-            ],
             _ => fixtures::panels(&self.model),
         };
         let frame = if self.model == "nature/pavilion" {
@@ -871,7 +859,7 @@ fn add(commands: &mut Commands, server: &AssetServer, p: &Part) -> Entity {
         entity.insert(leaf);
     }
     if p.id == "sandals" {
-        entity.insert(scene::Sandals(p.pose()));
+        entity.insert(scene::Sandals);
     }
     if p.id == "cabinet" {
         entity.insert(crate::library::Shelf);
@@ -979,7 +967,7 @@ pub(crate) fn reload(
             commands.entity(entity).insert(leaf);
         }
         if p.id == "sandals" {
-            commands.entity(entity).insert(scene::Sandals(p.pose()));
+            commands.entity(entity).insert(scene::Sandals);
         }
         if p.model != prev.model || p.scale != prev.scale || p.geometry != prev.geometry {
             let mut pieces = p.boards();

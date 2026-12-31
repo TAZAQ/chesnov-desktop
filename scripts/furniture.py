@@ -32,7 +32,7 @@ def accessor(rows, fmt, kind):
     return index
 
 
-def save(name):
+def flush_meshes():
     for (node, mat), (v, n, idx) in batches.items():
         # All fabric layers must share one origin for Bevy's distance fade.
         center = (0,.82,-.15) if node == "Upholstery" else None
@@ -50,6 +50,10 @@ def save(name):
         doc["meshes"].append(dict(name=label,primitives=[prim]))
     batches.clear()
     texcoords.clear()
+
+
+def save(name):
+    flush_meshes()
     doc["buffers"] = [dict(byteLength=len(blob))]
     j = pad(json.dumps(doc,separators=(',',':')).encode(), b' ')
     data = struct.pack("<4sIII4s",b"glTF",2,28+len(j)+len(blob),len(j),b"JSON")

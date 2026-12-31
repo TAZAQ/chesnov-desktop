@@ -191,10 +191,6 @@ fn input(
         *walk = Walk {
             room: walk.room.clone(),
             muted: walk.muted,
-            sandals: match walk.sandals {
-                walk::Sandals::Worn => walk::Sandals::Hall,
-                parked => parked,
-            },
             ..default()
         };
         return;

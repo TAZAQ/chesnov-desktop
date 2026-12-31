@@ -434,8 +434,10 @@ def masonry():
     # Finished flags, countertop, side piers and flue all retain the collision
     # envelope used by garden::level and world::fixtures.
     plank('J897b70',(2.05,-.525,.65),(6.49,.217,4.52),.007)
-    for j in range(10):
-        for i in range(-4,8):
+    # Three extra rows only behind the pavilion, with its own narrow footing.
+    plank('J897b70',(.16,-.525,-2.285),(2.71,.217,1.35),.007)
+    for j in range(-3,10):
+        for i in range(-4,1 if j<0 else 8):
             k = int(rng.integers(0,4))
             tint = str(k)+['e5dcc9','d1c9be','cabfb0','ddd7ca'][k]
             plank(tint,(1.24+.54*i,-.435,.45*j-1.375),(.533,.078,.442),rand(.005,.011))

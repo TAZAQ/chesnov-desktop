@@ -55,14 +55,43 @@ pub fn level(p: Vec2) -> f32 {
 // From the last riser across the sand to the end of the pier.
 #[cfg(test)]
 pub const ROUTE: &[Vec2] = &[
-    Vec2::new(-10.75, -8.04),
-    Vec2::new(-10.75, -9.30),
+    Vec2::new(-10.75, -9.69),
+    Vec2::new(-10.75, -10.35),
     Vec2::new(-7.3, -10.65),
     Vec2::new(-4.2, -12.1),
     Vec2::new(-2.50, -14.9),
     Vec2::new(-2.50, -17.5),
     Vec2::new(-2.50, -23.95),
 ];
+
+#[test]
+fn rendered_pier_matches_the_walkable_deck() {
+    let shore = gltf::Gltf::open("assets/world/nature/lake-shore.glb").unwrap();
+    let mut lo = Vec3::splat(f32::INFINITY);
+    let mut hi = -lo;
+    for node in shore.nodes() {
+        let Some(mesh) = node.mesh() else { continue };
+        for part in mesh.primitives() {
+            if part
+                .material()
+                .name()
+                .is_some_and(|s| s.starts_with("Silvered oak "))
+            {
+                let at = Mat4::from_cols_array_2d(&node.transform().matrix());
+                let bounds = part.bounding_box();
+                lo = lo.min(at.transform_point3(bounds.min.into()));
+                hi = hi.max(at.transform_point3(bounds.max.into()));
+            }
+        }
+    }
+    for corner in [lo, hi] {
+        assert!(
+            pier_offset(corner.xz()).abs().max_element() < 0.04,
+            "{corner}"
+        );
+    }
+    assert!((level((lo + hi).xz() * 0.5) - hi.y).abs() < 0.01);
+}
 
 #[test]
 fn beach_opens_across_the_last_turn() {

@@ -508,11 +508,11 @@ def ground(shore, courtyard=False):
     bay = cove(x,d)+grain*.087
     cover = smooth(1.046,.826,bay) if shore else np.zeros_like(x)
     if courtyard:
-        cover = mix(cover,site.sand(x+site.DX,site.DZ-d+.16*grain),smooth(-14.,-11.,site.DZ-d))
-        cover = np.maximum(cover,site.cookout_path(x+site.DX,site.DZ-d+.16*grain))
+        cover = site.cover(x+site.DX,site.DZ-d+.16*grain,cover)
         bay = 1.4 - .75*cover
         r = np.full_like(r,8.)
-    beach = cover[tri].min(axis=1) >= 1.
+    beach = (cover[tri].max(axis=1) > 0. if courtyard
+             else cover[tri].min(axis=1) >= 1.)
     # Match the hue of stock forest soil. The floor pales where walkers wore away the moss.
     patches_of_moss = smooth(-.61,.68,np.sin(.89*x+.39*d)+.67*np.sin(d*1.14-.47*x)+grain)
     green = mix(np.array([.18,.164,.081]),np.array([.122,.284,.091]),patches_of_moss[:,None])
@@ -569,6 +569,13 @@ def ground(shore, courtyard=False):
     section("Pine hollow", tri[~beach], material("ground",0), moss, .39)
     if shore:
         dry = sand_material()
+        if courtyard:
+            # One opaque surface keeps lighting and shadows continuous at dusk.
+            # Match the linear albedo of the forest texture at the shared edge.
+            margin = moss * np.array([.525, .453, .360])
+            sand = mix(margin, sand, cover[:,None])
+            section("Damp sand", tri[beach], dry, sand, .69)
+            return
         section("Damp sand", tri[beach], dry, sand, .69)
         # Interpolate coverage across the irregular shore instead of
         # switching the whole triangle from soil to sand at its centre.
@@ -776,7 +783,7 @@ def heath(courtyard=False):
         import shore_grade as site
         wx,wz = x+site.DX,site.DZ-d
         keep &= (d>45.6) & ~((wx>-23.) & (wx< -11.) & (wz> -18.))
-        keep &= site.cookout_path(wx,wz)<.01
+        keep &= site.cover(wx,wz,smooth(1.046,.826,cove(x,d)))<.01
     for x,d,y in zip(x[keep],d[keep],y[keep]):
         dry=d>65 or .31*sin(.82*x)+sin(1.33*d)>.5
         h=sample(.16,.42) if not dry else sample(.1,.26)

@@ -1,7 +1,8 @@
-"""After library.py, fit the doors and clear the old stair and skirt for the lakeside trestles."""
+"""After library.py, open the reading nook and make the terrace the only entrance."""
 import numpy as np
 import cottage as c
 from cottage import f
+from exterior_detail import fixing
 
 
 def cut(i, mask):
@@ -24,17 +25,53 @@ def cut(i, mask):
             attr.update(min=rows.min(0).tolist(), max=rows.max(0).tolist())
 
 
-def entrance():
-    # Both flights share one timber mesh. Their screws share another.
-    for i in (0, 7):
-        cut(i, c.vertices(i)[:, 0] < 0)
-        assert c.vertices(i)[:, 2].min() > 0
-
-
 def shell():
-    # The house and porch plinths stay. All six short piers are superseded.
-    cut(12, c.vertices(12)[:, 2] < -2.15)
-    assert np.isclose(c.vertices(12)[:, 2].min(), -2.11)
+    # Keep only the house plinth, dropping the porch and any old terrace piers.
+    z = c.vertices(12)[:,2]
+    cut(12, (z < -2.15) | (z > 8.82))
+    assert len(c.vertices(12)) == 48
+    # Extend the TV wall as one run of brick, keeping its texel density.
+    cut(11, c.vertices(11)[:,2] > 8.6)
+    f.doc['nodes'][11]['name'] = f.doc['meshes'][11]['name'] = 'Clerestory masonry'
+    wall = c.vertices(2)[:24,0]
+    assert np.allclose([wall.min(),wall.max()], [-4.5,1.74])
+    wall[wall > 0] = 5.4
+    u = c.data(c.prim(2)['attributes']['TEXCOORD_0'])[:24,0]
+    u[u > 1] *= 9.9/6.24
+    c.bounds(2)
+    # Return the east skirting around the projecting bay.
+    end = c.vertices(3).reshape(-1,384,3)[4,:,2]
+    end[end > 5.89] += .1
+    if not f.doc['asset']['extras'].get('rebated'):
+        track()
+
+
+def roof():
+    # Run the cut boards and battens all the way to the sill. Only the
+    # long faces use vertical UVs, the end-grain caps keep their charts.
+    boards = c.vertices(0).reshape(-1,48,3)[368:383]
+    assert np.allclose(boards[:,:,1].min(1),2.48) and boards[:,:,2].min() > 8.9
+    uv = c.data(c.prim(0)['attributes']['TEXCOORD_0']).reshape(-1,48,2)[368:383]
+    uv[:,:32,1] -= (boards[:,:32,1] < 2.49) * (2.64*.4819)
+    y = boards[:,:,1]
+    y[y < 2.49] = -.16
+    for batten in boards[2::3]:
+        for h in (.238,1.28,2.329):
+            fixing(c.prim(5)['material'], (batten[:,0].mean(),h,batten[:,2].max()),f.Z,.0055)
+    # Join the zinc sill and continue the cast foundation under it.
+    sill = c.vertices(1).reshape(-1,48,3)[64:66,:,0]
+    sill[0,sill[0] > 0] = sill[1].max()
+    cut(1, np.arange(len(c.vertices(1)))//48 == 65)
+    cast, seal = (c.prim(i)['material'] for i in (2,3))
+    for x in (2.07125,2.95375):
+        c.box(cast,(x,-.696,8.911),(.8775,1.044,.114),radius=.006)
+        for a in (x-.31925,x+.31925):
+            c.tube(seal,(a,-.332,8.965),(a,-.332,8.97),.017)
+            c.tube(cast,(a,-.332,8.968),(a,-.332,8.9706),.013,.011)
+    x,_,z = c.vertices(4).T
+    flashing = (z > 8.8) & (x > 1.63) & (x < 1.64)
+    assert flashing.any()
+    x[flashing] += 1.748
 
 
 def deck():
@@ -67,32 +104,42 @@ def deck():
                     & (tri[:,:,2].max(1) > -4.69999) & (tri[:,:,2].min(1) < -2.16301)).any()
 
 
-def door():
-    # This imported door stores vertices in the original porch coordinates.
-    # Rehang its three barrels on the outward face and keep the latch side.
-    brass = c.vertices(1)
-    brass[brass[:, 2] > 5.2, 0] -= .116
-    for i in (0, 1):
-        v = c.vertices(i)
-        v[:, 2] = 4.79+(v[:, 2]-4.79)*(1.28/1.293)
-        c.bounds(i)
-
-
-def entry_rebate():
-    m = c.prim(1)['material']
-    c.box(m,(3.137,1.18,9.035-3.20),(.054,2.36,.091),radius=.002)
-    c.box(m,(2.46,2.355,9.021-3.20),(1.30,.014,.12),radius=.002)
-    c.box(m,(2.46,2.341,8.88-3.20),(1.22,.044,.025),radius=.002)
-
-
-def room_rebates():
+def rooms():
+    # The TV battens and shelf are now visible in profile from the armchair.
+    timber = c.vertices(0).reshape(-1,216,3)
+    for back in (timber[35:39,:,2],timber[39,:,2]):
+        back[back > back.max()-.01] += 8.70-back.max()
+    # cottage.interior batches the cornices, skirting and jambs in walnut.
+    # The second set of jambs belongs to the old library partition.
+    cut(0, np.isin(np.arange(len(c.vertices(0)))//216, [13,14,26,27,28,32,33,34]))
+    cut(1, np.isin(np.arange(len(c.vertices(1)))//24, [12,13,15,16,18]))
+    plaster = c.prim(1)['material']
+    # Confine the lower ceiling to the actual bay and close its upper return.
+    f.node = 'Reading bay'
+    c.box(plaster,(4.95,3.09,7.35),(.9,.14,2.7))
+    c.box(plaster,(4.6,3.4,7.38),(.2,.48,3.))
+    # Seat the window head below the sloped roof and scribe both end caps to it.
+    for i in (1,2):
+        x,y,_ = c.vertices(i).T
+        y[(x > 5.39) & (y > 3.6)] -= .41
+    x,y,_ = c.vertices(2)[-432:].T
+    top = y > 3.17
+    y[top] += .053-(x[top]-5.31)*.103
     m = c.prim(0)['material']
-    for x in (-2.547,-1.437):
-        c.box(m,(x,1.182,5.118),(.019,2.364,.022),radius=.002)
-    c.box(m,(-1.992,2.355,5.118),(1.091,.019,.022),radius=.002)
-    for z in (6.533,7.447):
-        c.box(m,(3.293,1.182,z),(.022,2.364,.019),radius=.002)
-    c.box(m,(3.293,2.355,6.99),(.022,.019,.895),radius=.002)
+    c.box(m,(4.9175,.07,6.013),(.965,.14,.026))
+    c.box(m,(5.387,.07,7.35),(.026,.14,2.65))
+    c.box(m,(2.061,.07,8.687),(6.678,.14,.026))
+    if f.doc['asset']['extras'].get('rebated'):
+        cut(15, c.vertices(15)[:,0] > 0)
+        assert c.vertices(15)[:,0].max() < 0
+    else:
+        f.node = 'Door joinery'
+        for x in (-2.547,-1.437):
+            c.box(m,(x,1.182,5.118),(.019,2.364,.022),radius=.002)
+        c.box(m,(-1.992,2.355,5.118),(1.091,.019,.022),radius=.002)
+    for i in (0,1):
+        x,y,_ = c.vertices(i).T
+        assert not ((x > 3.2) & (x < 4.2) & (y > .15) & (y < 3.1)).any()
 
 
 def track():
@@ -102,24 +149,13 @@ def track():
         c.box(m,(s*3.025,1.273,-1.904),(.056,2.546,.159),radius=.002)
 
 
-def fit_doors():
-    for name,build in [('door',door), ('entrance',entry_rebate),
-                       ('rooms',room_rebates), ('shell',track)]:
-        path = 'house/'+name
-        extras = c.raw(path)['asset'].setdefault('extras',{})
-        if not extras.get('rebated'):
-            f.node = 'Door joinery'
-            build()
-            extras['rebated'] = True
-            f.save(path)
-
-
 if __name__ == '__main__':
-    for build in (entrance, shell, deck):
+    for build in (shell, roof, rooms, deck):
         path = 'house/'+build.__name__
-        extras = c.raw(path)['asset']['extras']
-        if not extras.get('raised_deck'):
+        extras = c.raw(path)['asset'].setdefault('extras',{})
+        marker = 'raised_deck' if build is deck else 'open_plan'
+        if not extras.get(marker):
+            f.node = 'Joinery'
             build()
-            extras['raised_deck'] = True
+            extras[marker] = True
             f.save(path)
-    fit_doors()

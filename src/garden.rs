@@ -1,4 +1,4 @@
-//! Metres in the GLB coordinate system (x east, z toward the porch).
+//! Metres in the GLB coordinate system (x east, z toward the rear wall).
 //! garden.bin is baked alongside the nature modules. Each 50 mm sample holds signed
 //! elevation in mm and two bits for paving and solid woodland, respectively.
 use crate::walk::{BACK, DECK, HALF_WIDTH, RADIUS, WINDOWS};
@@ -7,15 +7,14 @@ use bevy::prelude::*;
 const NX: usize = 481;
 const NZ: usize = 701;
 const GRID: &[u8; 3 * NX * NZ] = include_bytes!("../assets/garden.bin");
-pub const DOOR: f32 = 2.46;
 #[cfg(test)]
 pub const WEST: f32 = -2.735;
 pub const BAY_EAST: f32 = 5.4;
-const GAZEBO: Vec2 = Vec2::new(-14.19, -12.50);
+const GRILL_ORIGIN: Vec2 = Vec2::new(-14.19, -12.50);
+const GAZEBO: Vec2 = Vec2::new(-14.19, -11.15);
 const MID_LEVEL: f32 = -2.04;
 const APRON_LEVEL: f32 = -4.52;
-const LANDING: f32 = 10.79;
-const STAIR_END: f32 = 11.93;
+const LOWER_RUN: f32 = -6.35;
 
 pub fn east_wall(z: f32) -> f32 {
     if z >= 6. { BAY_EAST } else { HALF_WIDTH }
@@ -59,19 +58,16 @@ pub fn annex_level(p: Vec2) -> Option<f32> {
         let tile = p.x > 9.63 && p.y <= -2.16;
         return Some(if tile { 0.019 } else { 0. });
     }
-    if (-4.70..=-3.20).contains(&p.y) {
-        if (-10.0..=-6.70).contains(&p.x) {
-            return Some(MID_LEVEL * ((-6.70 - p.x) / 3.30));
-        }
-        if (-13.0..=-10.0).contains(&p.x) {
-            return Some(MID_LEVEL);
-        }
+    if (-4.70..=-3.20).contains(&p.y) && (-10.0..=-6.70).contains(&p.x) {
+        return Some(MID_LEVEL * ((-6.70 - p.x) / 3.30));
     }
-    if (-13.0..=-11.50).contains(&p.x) && (-7.70..=-4.70).contains(&p.y) {
+    if (-13.0..=-10.0).contains(&p.x) && (LOWER_RUN..=-3.20).contains(&p.y)
+        || (-13.0..=-11.50).contains(&p.x) && (-7.70..=LOWER_RUN).contains(&p.y)
+    {
         return Some(MID_LEVEL);
     }
-    if (-11.50..=-10.0).contains(&p.x) && (-8.0..=-4.70).contains(&p.y) {
-        return Some(MID_LEVEL * (1. + (-4.70 - p.y) / 3.30));
+    if (-11.50..=-10.0).contains(&p.x) && (LOWER_RUN - 3.30..=LOWER_RUN).contains(&p.y) {
+        return Some(MID_LEVEL * (1. + (LOWER_RUN - p.y) / 3.30));
     }
     None
 }
@@ -87,7 +83,7 @@ fn cell(mut p: Vec2) -> Vec2 {
 }
 pub const TRAILHEAD: f32 = -7.80;
 fn flags(p: Vec2) -> u8 {
-    if terrace(gazebo(p)) {
+    if paved(p) {
         return 1;
     }
     if p.y <= TRAILHEAD {
@@ -101,12 +97,12 @@ fn flags(p: Vec2) -> u8 {
     if pos.x < 0. || pos.y < 0. || pos.x >= NX as f32 || pos.y >= NZ as f32 {
         return 2;
     }
-    GRID[3 * (NX * pos.y as usize + pos.x as usize) + 2]
+    // The rear paving was removed. Keep just the woodland boundary.
+    GRID[3 * (NX * pos.y as usize + pos.x as usize) + 2] & 2
 }
 
 pub fn soft_ground(p: Vec2) -> bool {
-    !(on_floor(p, Vec2::ZERO) || porch(p) || shelter(p) || annex_level(p).is_some())
-        && flags(p) & 1 == 0
+    !(on_floor(p, Vec2::ZERO) || shelter(p) || annex_level(p).is_some()) && flags(p) & 1 == 0
 }
 
 fn soil(p: Vec2) -> f32 {
@@ -126,20 +122,17 @@ pub fn pavilion() -> Transform {
 fn gazebo(p: Vec2) -> Vec2 {
     GAZEBO - p
 }
-fn terrace(q: Vec2) -> bool {
-    apron_edge(q) >= 0.
-}
-fn apron_edge(q: Vec2) -> f32 {
-    (Vec2::new(3.24, 2.25) - (q - Vec2::new(2.05, 0.65)).abs()).min_element()
+fn paved(p: Vec2) -> bool {
+    let q = GRILL_ORIGIN - p;
+    (q - Vec2::new(2.05, 0.65))
+        .abs()
+        .cmple(Vec2::new(3.24, 2.25))
+        .all()
+        || (-15.70..=-13.0).contains(&p.x) && (-10.90..=-9.55).contains(&p.y)
 }
 pub fn shelter(p: Vec2) -> bool {
     let q = gazebo(p).abs();
     q.x < 1.32 && q.y < 1.2
-}
-
-pub fn porch(p: Vec2) -> bool {
-    (p.x - DOOR).abs() < if p.y < LANDING { 1.564 } else { 0.972 }
-        && (BACK..STAIR_END).contains(&p.y)
 }
 
 // Feet move along the walking line over stair nosings instead of teleporting
@@ -151,14 +144,11 @@ pub fn level(p: Vec2) -> f32 {
     if let Some(y) = annex_level(p) {
         return y;
     }
-    if porch(p) {
-        return soil(p) * ((p.y - LANDING) / (STAIR_END - LANDING)).clamp(0., 1.);
-    }
     let q = gazebo(p);
     if q.x.abs() < 1.19 && q.y.abs() <= 1.56 {
         return APRON_LEVEL.lerp(APRON_LEVEL + 0.264, ((1.56 - q.y) / 0.504).clamp(0., 1.));
     }
-    if terrace(q) {
+    if paved(p) {
         return APRON_LEVEL;
     }
     if p.y < 5.4 {
@@ -175,7 +165,6 @@ pub fn grass_share(p: Vec2, forward: Vec2, left: bool) -> Option<u8> {
     let foot = p + side * if left { -0.085 } else { 0.085 };
     if on_floor(foot, Vec2::ZERO)
         || annex_level(foot).is_some()
-        || porch(foot)
         || shelter(foot)
         || crate::lake::pier(foot)
     {
@@ -192,27 +181,12 @@ pub fn grass_share(p: Vec2, forward: Vec2, left: bool) -> Option<u8> {
     Some(grass)
 }
 
-pub fn at_door(p: Vec2) -> bool {
-    (p.x - DOOR).abs() < 0.344 && (BACK - RADIUS..=9.21).contains(&p.y)
-}
-
 pub fn outside_clear(p: Vec2) -> bool {
-    // Stair side cheeks, porch posts, open leaf and a shoe bench define
-    // single continuous routes. No step from the ground through a railing.
-    let dx = (p.x - DOOR).abs();
     if annex_level(p).is_some() {
         return true;
     }
     if p.y <= TRAILHEAD {
         return forest_clear(p);
-    }
-    if at_door(p) {
-        return true;
-    }
-    if dx < 0.68 && (9.19..STAIR_END).contains(&p.y)
-        || dx < 1.09 && (9.32..LANDING - RADIUS).contains(&p.y)
-    {
-        return true;
     }
     if (HALF_WIDTH..BAY_EAST + 0.59).contains(&p.x) && (5.5..9.33).contains(&p.y) {
         return false;
@@ -221,12 +195,6 @@ pub fn outside_clear(p: Vec2) -> bool {
         return false;
     }
     if p.x.abs() < 5.135 && (-2.32..9.27).contains(&p.y) {
-        return false;
-    }
-    if p.y > BACK && p.y < LANDING + 0.31 && dx < 1.833 {
-        return false;
-    }
-    if (LANDING..STAIR_END).contains(&p.y) && dx < 1.191 {
         return false;
     }
     forest_clear(p)
@@ -242,15 +210,16 @@ pub fn object_clear(p: Vec2) -> bool {
 }
 
 pub fn forest_clear(p: Vec2) -> bool {
-    let q = gazebo(p);
-    if !terrace(q) {
+    if !paved(p) {
         return (p.y >= 5.40 || p.y <= TRAILHEAD) && flags(p) & 2 == 0;
     }
+    let q = GRILL_ORIGIN - p;
     if (q.x - 3.17).abs() < 1.85 && (q.y + 0.708).abs() < 0.734
         || (q.x - 4.82).abs() < 0.61 && (q.y - 1.27).abs() < 1.48
     {
         return false;
     }
+    let q = gazebo(p);
     let x = q.x.abs();
     // Open front, two benches, posts, table and timber back.
     let back = x < 1.53 && (q.y + 1.045).abs() < 0.344;

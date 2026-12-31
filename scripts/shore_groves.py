@@ -1,8 +1,8 @@
 """Replant the lake house after foreshore.py. Keep the rear woodland intact.
 
 The first bake caches the original garden_groves.py inputs in ../shore-sources.
-On a fresh checkout, use the six GLBs from assets/world/nature at 09ea002
-(paths, windthrow, trees, rocks, understory and flowers) for this cache.
+On a fresh checkout, use the five GLBs from assets/world/nature at 09ea002
+(windthrow, trees, rocks, understory and flowers) for this cache.
 """
 from math import tau
 import shutil
@@ -32,7 +32,7 @@ def source(stem):
 
 
 def compact(stem):
-    # Discard the old buffers for meadow tiles and paving below the new beach.
+    # Discard the old buffers for meadow tiles below the new beach.
     # Keep the source template numbering used by lake.py and the leaf atlases.
     d = f.doc
     nodes = [node for node in d["nodes"] if "mesh" in node]
@@ -67,25 +67,6 @@ def compact(stem):
             image["bufferView"] = lake.view(blob[i:i+v["byteLength"]])
     for label,material,idx,attrs in models:
         lake.mesh(label,material,idx,**attrs)
-
-
-def rear_path():
-    for node in f.doc["nodes"]:
-        i = node["mesh"]
-        xyz = c.vertices(i)
-        z = xyz[:,2]
-        if i in (0,1):
-            # Each original slab has six bevel rings and a separate centre.
-            stride = (360,168)[i]
-            centres = z[-(len(z)//(stride+1)):] < 5.48
-            c.remove(i,np.r_[np.repeat(centres,stride),centres])
-        elif i==3:
-            c.remove(i,z<BACK)
-            xyz[:,1] -= .041*(1-smooth(5.28,5.62,z))
-        elif i==4:
-            c.remove(i,np.repeat(z.reshape(-1,18).min(1)<5.4,18))
-        else:
-            node.pop("mesh")
 
 
 def windthrow():
@@ -126,9 +107,9 @@ def clearance(x,z):
     result = np.inf
     for a,b,u,v in [(-4.5,4.5,-6,9),(6.5,11.8,-5,-.4),(4.4,6.6,-4.75,-2.95),
                     (-6.7,-4.5,-4.85,-2.16),(-13,-6.7,-4.7,-3.2),
-                    (-17.80,-11.5,-7.95,-3.05),(-11.5,-10,-8,-4.7),
+                    (-17.80,-11.5,-7.95,-3.05),(-11.5,-10,-9.65,-4.7),
                     (-19.48,-9.95,-15.4,-10.90),(-15.6,-9.95,-18.3,-15.4),
-                    (-13.0,-9.95,-10.90,-10.28)]:
+                    (-15.9,-9.95,-10.90,-9.48)]:
         dx = np.maximum(a-x,x-b)
         dz = np.maximum(u-z,z-v)
         result = np.minimum(result,np.maximum(dx,dz))
@@ -187,6 +168,18 @@ def trees(rng):
     x,z,_,s = np.transpose(stand)
     damp = sample_ring(x,z,.41*s,sand).max(1)
     low = sample_ring(x,z,.33*s,height).min(1)
+    # The templates also serve distant trees, whose crowns skip shadows.
+    # Reuse their buffers with the near needle material for the courtyard.
+    crowns = {}
+    def local_mesh(i):
+        if c.prim(i)["material"]!=1:
+            return i
+        if i not in crowns:
+            mesh = f.doc["meshes"][i]
+            crowns[i] = lake.put("meshes",dict(mesh,name="Near "+mesh["name"],
+                primitives=[dict(c.prim(i),material=3)]))
+        return crowns[i]
+
     for (a,b,i,scale),wet,y in zip(stand,damp,low):
         if wet>.11:
             continue
@@ -205,7 +198,7 @@ def trees(rng):
             u,h,v = np.vstack([world(node,k) for k in models]).T
             if not (((clearance(u,v)<.26)&((h<4.8)|(u< -11)))|(sand(u,v)>.18)).any():
                 for model in models:
-                    lake.place(model,a,y-.065,-b,yaw,width,high,width)
+                    lake.place(local_mesh(model),a,y-.065,-b,yaw,width,high,width)
                 break
             width *= .84
 
@@ -223,7 +216,6 @@ def scatter(rng):
     forest = (x< -13)|(x>11.8)
     keep = (wet<.025)&((margin>.16)|cliff)&(z<BACK)
     keep &= (z> -13.7)|((x> -22.85)&(x< -19.6))
-    keep &= ~((abs(x+5.95)<.72)&(z>4.92))
     return np.array([a[keep] for a in (x,z,soil,margin,cliff,shade,forest)])
 
 
@@ -257,31 +249,26 @@ def understory(rng,site):
     x,z,y,margin,cliff,shade,forest = site
     # Narrow fronds on the lip give way to larger ferns and wild shrubs
     # lower down. Leave the line of sight from the deck to the water open.
-    density = np.where(cliff,.68,np.where(forest,.19,.28))
+    density = np.where(cliff,.59,np.where(forest,.19,.28))
     keep = rng.random(len(x))<density*(.80+.35*shade)
     model = rng.choice([2,3,4,5,6,7,8,9,10],len(x),p=[.12,.21,.23,.06,.06,.04,.08,.08,.12])
     woody = (rng.random(len(x))<.21)&(shade>.24)&((margin>1.23)|((cliff>0)&(y< -1.98)))
     model[woody] = rng.integers(0,2,woody.sum())
     width = rng.uniform(.73,1.62,len(x))
     width[woody] *= .64
-    width[~woody & (cliff>0)] *= .84
+    width[~woody & (cliff>0)] *= .80
     radius = np.array([1.21,1.26,.62,.40,.39,.11,.16,.13,.14,.14,.15])[model]*width
     keep &= (margin>radius+.15)|((cliff>0)&(y+radius<-.51)&(x-radius> -9.90))
     keep &= sample_ring(x,z,radius,sand).max(1)<.12
     for a,b,h,s,i in zip(x[keep],z[keep],y[keep],width[keep],model[keep]):
         lake.place(int(i),a,h-.036*s,-b,rng.uniform(0,tau),s,s*rng.uniform(.74,1.13),s)
 
-    # A staggered belt of taller shrubs below the kitchen covers the cut.
-    # The smaller front rank leaves a gap for the stove and the log rack.
-    for row in (0,1):
-        x = np.linspace(-18.37,-12.71,12)+rng.uniform(-.17,.17,12)
-        z = -8.82-.78*row+.11*np.sin(x*3.1)+rng.uniform(-.06,.06,12)
-        for a,b,h in zip(x,z,height(x,z)):
-            s = min(rng.uniform(.54,.91),.73*clearance(a,b))
-            if s<.31 or sand(a,b)>.02:
-                continue
-            tall = (1.22 if row else 1.48)+.22*np.sin(2.42*a)
-            lake.place(int(rng.integers(2)),a,h-.11,-b,rng.uniform(0,tau),s,tall,s)
+    # Low ferns between the cookhouse and the new pavilion footing.
+    for a in np.linspace(-18.37,-12.68,15):
+        b = -8.67+rng.uniform(-.24,.24)
+        s = min(rng.uniform(.49,.94),.81*clearance(a,b))
+        if s>.28 and sand(a,b)<.02:
+            lake.place(int(rng.integers(2,5)),a,height(a,b)-.04,-b,rng.uniform(0,tau),s,s,s)
 
 
 def meadow(rng,site):
@@ -310,29 +297,6 @@ def meadow(rng,site):
         bad = ((clearance(a,b)<.155)&~under)|(sand(a,b)>.1)
         ix = ix.reshape(-1,18)[~bad.reshape(-1,8).any(1)]
         lake.place(lake.mesh("Bankside grasses "+str(int(band)),4,ix,**attrs))
-
-    # Low, uneven moss cushions cling to damp ledges. Sample the whole
-    # underside so the rim disappears into the soil even on a steep face.
-    keep = (cliff>0)&(shade<.54)&(x> -9.72)&(rng.random(len(x))<.55)
-    a,b = x[keep].repeat(6),z[keep].repeat(6)
-    a += rng.normal(0,.14,len(a))
-    b += rng.normal(0,.105,len(b))
-    ok = (sand(a,b)<.01)&(a> -9.7)&((a> -6.03)|(b< -5.10))
-    a,b = a[ok,None,None],b[ok,None,None]
-    r = rng.uniform(.046,.22,a.shape)
-    theta = np.linspace(0,tau,10)[None,None,:]+rng.uniform(0,tau,a.shape)
-    t = np.array([.01,.57,.86,1])[None,:,None]
-    rad = r*t*(1+.104*np.cos(5*theta+3*a))
-    u,v = a+rad*np.cos(theta),b+rad*np.sin(theta)*.67
-    floor = height(u,v)
-    h = floor + (.042+.21*r)*(1-t**2.5)-.026*t
-    p = np.stack([u,h,v],axis=-1)
-    normal = garden.unit(np.cross(np.gradient(p,axis=2),np.gradient(p,axis=1)))
-    colour = rng.choice([[.105,.157,.022],[.119,.133,.037],[.068,.097,.012],[.064,.141,.029]],len(a))
-    tint = colour[:,None,None,:]*(1.05-.67*t[...,None])*rng.uniform(.69,1.21,(*h.shape,1))
-    lake.place(lake.mesh("Bank moss",4,garden.grid(h.shape).reshape(-1,3)[:,::-1],
-                         POSITION=p.reshape(-1,3),NORMAL=normal.reshape(-1,3),COLOR_0=tint.reshape(-1,3),
-                         TEXCOORD_1=np.zeros((h.size,2)),TEXCOORD_0=np.zeros((h.size,2))))
 
 
 def flowers(rng):
@@ -385,11 +349,9 @@ def flowers(rng):
 def bake():
     rng = np.random.default_rng(76392)
     site = scatter(rng)
-    for name in ("paths","windthrow","trees","rocks","understory","flowers"):
+    for name in ("windthrow","trees","rocks","understory","flowers"):
         d = source(name)
-        if name=="paths":
-            rear_path()
-        elif name=="windthrow":
+        if name=="windthrow":
             windthrow()
         else:
             rear_only(name)
@@ -404,7 +366,7 @@ def bake():
                 flowers(rng)
         compact(name)
         assert d["nodes"] and len({n["name"] for n in d["nodes"]})==len(d["nodes"])
-        if name in ("paths","windthrow"):
+        if name=="windthrow":
             assert all(c.vertices(n["mesh"])[:,2].min()>=BACK for n in d["nodes"])
         triangles = sum(d["accessors"][p["indices"]]["count"]//3 for n in d["nodes"]
                         for p in d["meshes"][n["mesh"]]["primitives"])
