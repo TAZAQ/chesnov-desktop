@@ -28,13 +28,14 @@ impl Travel {
 }
 #[derive(Resource, Default)]
 pub(crate) struct Home {
-    doors: [Travel; 2],
+    doors: [Travel; 4],
     pub hint: Option<&'static str>,
 }
 
 impl Home {
     pub fn closed(&self) -> [f32; 2] {
-        self.doors.map(|door| door.t)
+        // Only exterior doors attenuate the sound of the garden.
+        [self.doors[0].t, self.doors[1].t]
     }
 }
 #[derive(Component)]
@@ -47,20 +48,24 @@ impl Leaf {
         let which = match name {
             "door" => 0,
             "slider-left" | "slider-right" => 1,
+            "bedroom-door" => 2,
+            "bath-door" => 3,
             _ => return None,
         };
         Some(Self { open, which })
     }
     fn pose(&self, t: f32) -> Transform {
         let t = t * t * (3. - 2. * t);
-        if self.which == 0 {
-            let hinge = self.open.transform_point(Vec3::Z * 0.646);
-            let spin = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2 * t);
-            Transform::from_translation(hinge + spin * (self.open.translation - hinge))
-                .with_rotation(spin * self.open.rotation)
-        } else {
-            self.open * Transform::from_xyz(1.545 * t, 0., 0.)
-        }
+        let (radius, degrees): (f32, f32) = match self.which {
+            0 => (0.646, 90.),
+            2 => (0.558, 163.),
+            3 => (0.459, 163.),
+            _ => return self.open * Transform::from_xyz(1.545 * t, 0., 0.),
+        };
+        let hinge = self.open.transform_point(Vec3::Z * radius);
+        let spin = Quat::from_rotation_y(-degrees.to_radians() * t);
+        Transform::from_translation(hinge + spin * (self.open.translation - hinge))
+            .with_rotation(spin * self.open.rotation)
     }
 }
 
@@ -78,13 +83,25 @@ pub(crate) fn install(app: &mut App) {
         .add_systems(PostUpdate, cable.before(TransformSystems::Propagate));
 }
 pub(crate) fn near(w: &Walk) -> Option<usize> {
-    if w.position.distance(Vec2::new(garden::DOOR, BACK)) < 1.86 {
-        Some(0)
-    } else if (w.position.y - WINDOWS).abs() < 1.77 && w.position.x.abs() < 2.45 {
-        Some(1)
-    } else {
-        None
+    if (w.position.y - WINDOWS).abs() < 1.77 && w.position.x.abs() < 2.45 {
+        return Some(1);
     }
+    // The bathroom and entry share a hall. In the overlap, favour the
+    // opening the player is facing. Keep the door in reach during a swing.
+    let look = w.camera().forward().xz().normalize_or_zero();
+    [
+        (0, Vec2::new(garden::DOOR, BACK), 1.86),
+        (2, Vec2::new(-1.992, 5.135), 1.92),
+        (3, Vec2::new(3.31, 6.99), 1.8),
+    ]
+    .into_iter()
+    .filter_map(|(id, center, reach)| {
+        let v = center - w.position;
+        let dist = v.length();
+        (dist < reach).then_some((id, dist * (1. - 0.83 * look.dot(v.normalize_or_zero()))))
+    })
+    .min_by(|a, b| a.1.total_cmp(&b.1))
+    .map(|(id, _)| id)
 }
 
 fn doors(
@@ -109,7 +126,22 @@ fn doors(
     {
         return;
     }
-    let current = near(&walk).filter(|_| hands.focus == Some(Action::Door));
+    let current = near(&walk)
+        .filter(|_| hands.focus == Some(Action::Door))
+        .map(|fallback| {
+            // An open leaf can be closer to the next doorway than to its own.
+            let eye = walk.camera();
+            let ray = Ray3d::new(eye.translation, eye.forward());
+            leaves
+                .iter()
+                .filter_map(|(leaf, body, pose)| {
+                    body.hit(*pose, ray)
+                        .filter(|d| *d <= 2.35)
+                        .map(|d| (leaf.which, d))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(fallback, |(id, _)| id)
+        });
     if let Some(i) = current
         && !hands.busy()
     {
@@ -118,7 +150,7 @@ fn doors(
         }
         home.hint = Some(home.doors[i].label());
     }
-    for i in 0..2 {
+    for i in 0..home.doors.len() {
         let travel = home.doors[i];
         let next = travel.step(time.delta_secs().min(0.066));
         if next == travel.t {
@@ -349,7 +381,13 @@ fn doors_meet_and_hinge_stays_still() {
         );
     }
     assert!((centers[0].distance(centers[1]) - 1.54).abs() < 0.001);
-    let leaf = Leaf::from_part("door", Transform::from_xyz(3.096, 0., 7.99)).unwrap();
+    let leaf = Leaf::from_part(
+        "door",
+        Transform::from_xyz(3.096, 0., 9.621)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::PI)),
+    )
+    .unwrap();
+    assert!(leaf.open.translation.z > BACK + 0.9);
     let hinge = Vec3::Z * 0.646;
     for i in 0..=50 {
         let pose = leaf.pose(i as f32 / 50.);
@@ -444,15 +482,27 @@ mod tests {
             std::time::Duration::from_secs_f64(1. / 25.),
         ));
         frames(&mut app, 6);
-        for (i, p) in [Vec2::new(garden::DOOR, BACK), Vec2::new(0., WINDOWS)]
-            .into_iter()
-            .enumerate()
+        for (i, (p, away, name)) in [
+            (Vec2::new(garden::DOOR, BACK), Vec2::new(0., -1.736), "door"),
+            (Vec2::new(0., WINDOWS), Vec2::new(0., 1.43), "panes"),
+            (
+                Vec2::new(-1.992, 5.135),
+                Vec2::new(0., -1.58),
+                "bedroom-door",
+            ),
+            (Vec2::new(3.31, 6.99), Vec2::new(-1.37, -0.83), "bath-door"),
+        ]
+        .into_iter()
+        .enumerate()
         {
-            let near = p + Vec2::Y * if i == 0 { -1.736 } else { 1.43 };
+            let near = p + away;
             app.world_mut().resource_mut::<Walk>().position = p;
             toggle(&mut app);
             assert!(app.world().resource::<Home>().doors[i].t < 1.);
-            assert!(app.world().resource::<Walk>().room.clear(p));
+            assert!(
+                app.world().resource::<Walk>().room.clear(p),
+                "blocked at {name}"
+            );
             app.world_mut().resource_mut::<Walk>().position = near;
             frames(&mut app, 22);
             assert_eq!(app.world().resource::<Home>().doors[i].t, 1., "door {i}");
@@ -460,13 +510,16 @@ mod tests {
             shot(
                 &mut app,
                 &handle,
-                if i == 0 { "door" } else { "panes" },
+                name,
                 Vec3::new(near.x, 1.55, near.y),
                 Vec3::new(p.x, 1.18, p.y),
                 Light::Day,
             );
             toggle(&mut app);
-            assert!(app.world().resource::<Walk>().room.clear(p));
+            assert!(
+                app.world().resource::<Walk>().room.clear(p),
+                "blocked at {name}"
+            );
             assert_eq!(app.world().resource::<Home>().doors[i].t, 0.);
         }
         shot(
@@ -481,8 +534,8 @@ mod tests {
             &mut app,
             &handle,
             "bath",
-            Vec3::new(2.432, 1.419, 4.87),
-            Vec3::new(4.449, 1.058, 4.618),
+            Vec3::new(2.625, 1.419, 6.99),
+            Vec3::new(5.11, 1.14, 7.22),
             Light::Day,
         );
         shot(
@@ -544,8 +597,8 @@ mod tests {
             &mut app,
             &handle,
             "kitchen",
-            Vec3::new(-1.92, 1.53, 3.135),
-            Vec3::new(-4.2, 1.29, 2.96),
+            Vec3::new(1.63, 1.53, 3.28),
+            Vec3::new(4.2, 1.15, 3.78),
             Light::Day,
         );
         shot(

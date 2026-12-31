@@ -324,9 +324,9 @@ impl crate::world::Room {
         self.clear_except(p, 0..0)
     }
     pub fn clear_except(&self, p: Vec2, skip: std::ops::Range<usize>) -> bool {
-        if p.x.abs() > HALF_WIDTH - RADIUS || p.y < DECK + RADIUS || p.y > BACK - RADIUS {
+        if !garden::on_floor(p, Vec2::splat(RADIUS)) {
             return garden::outside_clear(p)
-                && (!garden::at_door(p)
+                && (!(garden::at_door(p) || garden::porch(p))
                     || !self.solids.iter().any(|(b, t)| b.blocks(*t, p, RADIUS)));
         }
         if (p.y - WINDOWS).abs() < RADIUS + 0.055 && p.x.abs() > OPENING - RADIUS {
@@ -387,7 +387,8 @@ mod tests {
         };
         visitor.walk(Vec2::NEG_Y, 2.5);
         assert!(visitor.position.y >= 0.55 + RADIUS);
-        visitor.position = Vec2::new(2.0, -0.5);
+        visitor.position = Vec2::new(2.0, -1.27);
+        assert!(visitor.room.clear(visitor.position));
         visitor.walk(Vec2::NEG_Y, 2.5);
         assert!(!visitor.on_deck());
         visitor.walk(Vec2::NEG_X, 0.5);
@@ -398,7 +399,7 @@ mod tests {
     #[test]
     fn read_laptop_and_return_to_original_pose() {
         let mut visitor = Walk {
-            position: Vec2::new(2.99, 2.02),
+            position: Vec2::new(2.99, 0.68),
             yaw: LAPTOP_YAW,
             pitch: -0.55,
             ..default()
@@ -409,7 +410,7 @@ mod tests {
         for _ in 0..30 {
             visitor.focus_step(1. / 60.);
         }
-        assert!((visitor.camera().translation - Vec3::new(1.982, 0.627, 1.487)).length() < 0.3);
+        assert!((visitor.camera().translation - Vec3::new(1.982, 0.627, 0.147)).length() < 0.3);
         assert!(!visitor.lit);
         visitor.interact();
         for _ in 0..30 {
@@ -496,22 +497,65 @@ fn go_to(walk: &mut Walk, x: f32, z: f32) {
 fn kitchen_shower_and_grill_have_clear_approaches() {
     let mut walk = Walk::default();
     let route = [
-        (-2.85, 3.10),
-        (1.98, 3.10),
-        (1.98, 4.87),
-        (3.10, 4.87),
-        (3.10, 4.07),
+        (2.10, 3.10),
+        (3.10, 3.78),
+        (2.51, 5.37),
+        (2.51, 6.99),
+        (3.98, 6.99),
+        (4.39, 7.43),
+        (4.52, 7.96),
+        (4.05, 7.42),
+        (4.01, 6.42),
+        (4.76, 6.416),
     ];
     for &(x, z) in route.iter().chain(route.iter().rev()) {
         go_to(&mut walk, x, z);
     }
     let pavilion = crate::garden::pavilion();
     walk.position = Vec2::new(4.92, -11.08);
-    let route = [(0., 2.05), (1.89, 2.05), (3.15, 1.22), (3.15, 0.43)];
+    let route = [
+        (0., 2.05),
+        (1.89, 2.05),
+        (3.15, 1.22),
+        (3.15, 0.43),
+        (3.97, 0.48),
+        (3.97, 2.49),
+    ];
     for &(x, z) in route.iter().chain(route.iter().rev()) {
         let p = pavilion.transform_point(Vec3::new(x, 0., z));
         go_to(&mut walk, p.x, p.z);
     }
+}
+
+#[test]
+fn expanded_bay_and_front_landing_have_solid_edges() {
+    assert!(clear(Vec2::new(5.03, 7.28)));
+    assert!(!clear(Vec2::new(5.31, 7.28)));
+    assert!(!clear(Vec2::new(5.03, 5.93)));
+    assert!(clear(Vec2::new(2.46, 10.37)));
+    assert_eq!(garden::level(Vec2::new(2.46, 10.37)), 0.);
+    assert!(!clear(Vec2::new(3.91, 10.37)));
+    let logs = garden::pavilion().transform_point(Vec3::new(4.82, 0., 1.27));
+    assert!(!clear(logs.xz()));
+}
+
+#[test]
+fn downhill_to_pier_and_back() {
+    use crate::lake::{ROUTE, WATER_Y};
+    let mut walk = Walk {
+        position: Vec2::new(-0.48, -18.31),
+        ..default()
+    };
+    let start = walk.position;
+    for p in ROUTE {
+        go_to(&mut walk, p.x, p.y);
+    }
+    assert!((garden::level(walk.position) - WATER_Y - 0.30).abs() < 0.001);
+    assert!(garden::grass_share(walk.position, Vec2::NEG_Y, true).is_none());
+    for p in ROUTE.iter().rev() {
+        go_to(&mut walk, p.x, p.y);
+    }
+    go_to(&mut walk, start.x, start.y);
 }
 
 #[test]
@@ -523,8 +567,8 @@ fn garden_loop_both_ways() {
         (1.98, 6.56),
         (DOOR, 6.56),
         (DOOR, 9.320),
-        (DOOR, 10.970),
-        (1.72, 11.140),
+        (DOOR, 12.28),
+        (1.72, 12.36),
         (-3.4, 10.610),
         (-5.65, 9.000),
         (-5.97, 2.914),
@@ -607,8 +651,8 @@ fn sandals_travel_with_the_wearer_only() {
     through(
         &[
             (DOOR, 8.980),
-            (DOOR, 11.080),
-            (1.72, 11.140),
+            (DOOR, 12.28),
+            (1.72, 12.36),
             (-3.4, 10.610),
             (-5.65, 9.000),
             (-5.97, 2.914),
@@ -627,9 +671,9 @@ fn sandals_travel_with_the_wearer_only() {
             (1.98, 3.12),
             (1.98, 6.56),
             (DOOR, 6.56),
-            (DOOR, 11.080),
-            (1.01, 11.170),
-            (DOOR, 11.080),
+            (DOOR, 12.28),
+            (1.01, 12.32),
+            (DOOR, 12.28),
         ],
         Terrace,
     );
@@ -651,7 +695,7 @@ fn sandals_travel_with_the_wearer_only() {
 }
 
 #[test]
-fn pass_the_woodpile_both_ways() {
+fn pass_the_bathroom_bay_both_ways() {
     use garden::DOOR;
     let route = [
         (0., 3.12),
@@ -659,9 +703,10 @@ fn pass_the_woodpile_both_ways() {
         (1.98, 6.56),
         (DOOR, 6.56),
         (2.46, 9.320),
-        (2.46, 10.970),
-        (3.18, 11.130),
-        (4.99, 9.830),
+        (2.46, 12.28),
+        (3.18, 12.31),
+        (4.58, 11.50),
+        (5.55, 10.10),
         (6.16, 6.634),
         (6.16, 1.757),
         (5.89, -0.76),
@@ -730,11 +775,11 @@ fn foot_contacts_follow_ground_not_time() {
     );
     p.walk(Vec2::ZERO, 10.);
     assert_eq!(p.footfall.number, 2);
-    p.position = Vec2::new(-3.36, -20.4);
+    p.position = Vec2::new(2.65, -55.32);
     p.walk(Vec2::NEG_Y, 7.);
     assert!(
-        (-21.2..-20.4).contains(&p.position.y),
-        "log at {}",
+        (-55.48..-55.32).contains(&p.position.y),
+        "edge of pier at {}",
         p.position.y
     );
     let before = p.footfall;

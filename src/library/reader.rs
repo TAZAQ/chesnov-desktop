@@ -551,7 +551,7 @@ fn install_paper(app: &mut App) {
 #[derive(bevy::ecs::system::SystemParam)]
 struct Display<'w, 's> {
     window: Single<'w, 's, &'static Window>,
-    camera: Single<'w, 's, &'static Camera, With<Camera3d>>,
+    camera: Single<'w, 's, &'static Camera, With<IsDefaultUiCamera>>,
     scale: Res<'w, UiScale>,
     font: Res<'w, Face>,
     tabs: Query<'w, 's, (&'static super::binding::Tab, &'static mut Visibility)>,

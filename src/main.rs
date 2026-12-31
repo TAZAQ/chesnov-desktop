@@ -24,6 +24,7 @@ mod breeze;
 mod garden;
 mod handling;
 mod home;
+mod lake;
 mod library;
 mod lift;
 mod pacing;
@@ -34,6 +35,7 @@ mod scene;
 mod seating;
 mod silhouette;
 mod walk;
+mod water;
 mod world;
 
 use bevy::{
@@ -113,6 +115,7 @@ fn setup(app: &mut App) {
     scene::cache_reflections(app);
     portal::install(app);
     world::install(app);
+    water::install(app);
     handling::install(app);
     library::install(app);
     home::install(app);
@@ -307,7 +310,7 @@ fn setup_view(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
 
 fn present(
     (walk, controls, library): (Res<Walk>, Res<lift::Controller>, Res<library::Library>),
-    mut camera: Single<(&mut Transform, &mut Camera, &mut Projection), With<Camera3d>>,
+    mut camera: Single<(&mut Transform, &mut Camera, &mut Projection), With<IsDefaultUiCamera>>,
     mut hint: Single<(&mut Text, &mut Node), Without<library::Caption>>,
     house: Option<Res<home::Home>>,
     mut hud: Single<&mut Visibility, With<Hud>>,

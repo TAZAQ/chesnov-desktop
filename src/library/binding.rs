@@ -107,7 +107,7 @@ pub(super) fn orient(
     books: Query<(Entity, &Book, &Children, &GlobalTransform)>,
     mut bindings: Query<(&mut Transform, &mut Cover, &mut Visibility)>,
     library: Res<super::Library>,
-    camera: Single<(&GlobalTransform, &Projection), With<Camera3d>>,
+    camera: Single<(&GlobalTransform, &Projection), With<IsDefaultUiCamera>>,
     time: Res<Time>,
 ) {
     let flat = Quat::from_mat3(&Mat3::from_cols(Vec3::Y, Vec3::NEG_Z, Vec3::NEG_X));

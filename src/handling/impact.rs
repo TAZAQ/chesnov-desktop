@@ -765,7 +765,7 @@ mod tests {
         let release = |app: &mut App, item: Entity, at: Vec3| {
             let w = app.world_mut();
             let (camera, t) = w
-                .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+                .query_filtered::<(&Camera, &GlobalTransform), With<IsDefaultUiCamera>>()
                 .single(w)
                 .unwrap();
             let cursor = camera.world_to_viewport(t, at).unwrap();

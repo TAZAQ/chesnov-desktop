@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn bounces_and_settles_on_table() {
         // A clear patch at the near corner, away from the laptop and phone.
-        let mut t = Transform::from_xyz(1.80, 1.7, 1.08);
+        let mut t = Transform::from_xyz(1.80, 1.7, -0.26);
         let mut ball = Ball::default();
         let mut room = Room::initial();
         let mut bounced = false;

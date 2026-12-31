@@ -168,6 +168,7 @@ pub fn furnish(
     commands.spawn((
         Camera3d::default(),
         IsDefaultUiCamera,
+        bevy::camera::visibility::RenderLayers::default().with(crate::water::LAYER),
         Hdr,
         Msaa::Off,
         Projection::Perspective(PerspectiveProjection {
@@ -262,10 +263,10 @@ pub fn furnish(
 
     // Keep wall lights local. The trim already glows in the material.
     for (x, y, z, lumens, range) in [
-        (2.46, 2.16, 9.68, 1820., 3.12),
+        (2.46, 2.16, 10.26, 1820., 3.12),
         (-3.96, 1.44, 5.67, 3380., 4.51),
-        (3.77, 2.52, 4.81, 2650., 2.05),
-        (-3.67, 2.67, 3.04, 2130., 2.91),
+        (4.31, 2.52, 7.26, 2650., 2.24),
+        (3.42, 2.67, 3.78, 2130., 2.91),
         (0., 2.54, 6.53, 1560., 3.71),
         (2.22, 2.54, 7.63, 1240., 2.64),
     ] {
@@ -345,7 +346,7 @@ pub fn attach_lights(commands: &mut Commands, owner: Entity, id: &str) {
 }
 
 pub fn adapt_display(
-    camera: Single<&Camera, With<Camera3d>>,
+    camera: Single<&Camera, With<IsDefaultUiCamera>>,
     mut ui: ResMut<UiScale>,
     mut ao: Single<&mut ScreenSpaceAmbientOcclusion>,
     mut ssr: Single<&mut ScreenSpaceReflections>,
@@ -379,8 +380,8 @@ pub fn adapt_display(
 }
 
 pub fn daylight(
-    (walk, skies): (Res<Walk>, Res<Skies>),
-    mut sky: Single<(&mut Skybox, &mut DistanceFog)>,
+    (walk, skies, time): (Res<Walk>, Res<Skies>, Res<Time>),
+    mut sky: Single<(&mut Skybox, &mut DistanceFog), With<IsDefaultUiCamera>>,
     mut probe: Single<&mut GeneratedEnvironmentMapLight>,
     mut reflections: Single<&mut EnvironmentMapLight>,
     mut sunlight: Single<(&mut DirectionalLight, &mut Transform)>,
@@ -426,6 +427,16 @@ pub fn daylight(
         ),
     };
     let (sky, fog) = &mut *sky;
+    // Drift remains continuous when wind or time of day changes. The
+    // mirrored view copies this very same orientation after daylight.
+    let speed = if walk.wind { 0.006 } else { 0.0024 };
+    sky.rotation = (Quat::from_rotation_y(speed * time.delta_secs()) * sky.rotation).normalize();
+    // Open the view onto the opposite bank gradually during the descent.
+    let open = ((-walk.position.y - 27.) / 20.).clamp(0., 1.);
+    fog.falloff = FogFalloff::Linear {
+        start: 6.5 + open * 13.5,
+        end: 38. + open * 135.,
+    };
     if sky.image.as_ref() == Some(image)
         && sky.brightness == brightness
         && !lamps
@@ -504,9 +515,9 @@ impl Loading {
 }
 
 // Young trees dapple the path. Skip high crowns and small plants in shadow maps.
-pub fn forest_loaded(
+pub fn prepare_forest(
     event: On<WorldInstanceReady>,
-    mut loading: ResMut<Loading>,
+    walk: Res<Walk>,
     children: Query<&Children>,
     mut commands: Commands,
     meshes: Query<(Entity, &GltfMaterialName, &MeshMaterial3d<StandardMaterial>)>,
@@ -553,17 +564,25 @@ pub fn forest_loaded(
                 extension: default(),
             })
         });
-        commands
-            .entity(entity)
-            .remove::<MeshMaterial3d<StandardMaterial>>()
-            .insert((
-                MeshMaterial3d(handle.clone()),
-                breeze::Plant {
-                    still: mat.0.clone(),
-                    moving: handle.clone(),
-                },
-            ));
+        let mut plant = commands.entity(entity);
+        plant.insert(breeze::Plant {
+            still: mat.0.clone(),
+            moving: handle.clone(),
+        });
+        if walk.wind {
+            plant
+                .remove::<MeshMaterial3d<StandardMaterial>>()
+                .insert(MeshMaterial3d(handle.clone()));
+        }
     }
+}
+
+// Only the modules present at startup gate the opening sequence.
+pub fn forest_loaded(
+    _: On<WorldInstanceReady>,
+    mut loading: ResMut<Loading>,
+    mut commands: Commands,
+) {
     loading.forest -= 1;
     if loading.forest == 0 {
         commands.insert_resource(ForestReady);

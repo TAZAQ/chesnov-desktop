@@ -20,8 +20,8 @@ fn all_seats_reachable_and_exits_clear() {
         let from = match s.kind {
             Kind::Sofa => Vec2::new(0., 6.44),
             Kind::Office => Vec2::new(-1.35, 1.74),
-            Kind::Lounge if center.z < 1. => Vec2::new(3.12, 1.41),
-            Kind::Lounge => Vec2::new(3.15, 1.13),
+            Kind::Lounge if center.z < 0. => Vec2::new(3.12, 0.05),
+            Kind::Lounge => Vec2::new(3.15, -0.07),
             Kind::Bench(_) => aisle(0., 0.94),
         };
         assert!(w.room.clear(from), "{from:?}");
@@ -396,7 +396,7 @@ fn check_screen(app: &mut App) {
     let desk = walk(app).room.desk.unwrap();
     let w = app.world_mut();
     let (cam, t) = w
-        .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+        .query_filtered::<(&Camera, &GlobalTransform), With<IsDefaultUiCamera>>()
         .single(w)
         .unwrap();
     for x in [-0.39861, 0.39861] {
@@ -580,8 +580,8 @@ fn check_seating() {
         let (from, name) = match s.kind {
             Kind::Office => continue,
             Kind::Sofa => (Vec2::new(0., 6.44), "sofa"),
-            Kind::Lounge if center.z < 1. => (Vec2::new(3.12, 1.41), "lounge-a"),
-            Kind::Lounge => (Vec2::new(3.15, 1.13), "lounge-b"),
+            Kind::Lounge if center.z < 0. => (Vec2::new(3.12, 0.05), "lounge-a"),
+            Kind::Lounge => (Vec2::new(3.15, -0.07), "lounge-b"),
             Kind::Bench(side) => (
                 aisle(0., 0.94),
                 if side < 0 { "bench-l" } else { "bench-r" },

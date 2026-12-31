@@ -329,7 +329,7 @@ impl Room {
 
     pub fn floor(&self, p: Vec2) -> f32 {
         let local = self.rug.rotation.inverse() * (Vec3::new(p.x, 0., p.y) - self.rug.translation);
-        if local.x.abs() < 1.51 && local.z.abs() < 2.11 {
+        if local.x.abs() < 1.51 && local.z.abs() < 1.66 {
             self.rug.translation.y + 0.024
         } else {
             crate::garden::level(p)
@@ -811,7 +811,9 @@ fn visual(commands: &mut Commands, server: &AssetServer, root: Entity, p: &Part)
         child.observe(crate::lift::link_parts);
     }
     if p.outside() {
-        child.observe(scene::forest_loaded);
+        child
+            .observe(scene::prepare_forest)
+            .observe(scene::forest_loaded);
     } else {
         child.observe(scene::loaded);
     }

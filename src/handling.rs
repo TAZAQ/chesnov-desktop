@@ -1,7 +1,7 @@
 //! Small object sandbox. Held bodies have one kinematic driver. The ball
 //! integrates in FixedUpdate, independent of input and render frequency.
 use crate::{
-    walk::{BACK, HALF_WIDTH, RADIUS, WINDOWS, Walk},
+    walk::{RADIUS, WINDOWS, Walk},
     world::{Body, Mode, Object},
 };
 use bevy::{
@@ -116,11 +116,8 @@ fn toggle(
 
 // Use the same garden perimeter, two exits and terrace stairs as the walker.
 pub(crate) fn open_space(p: Vec2, r: f32) -> bool {
-    use crate::{
-        garden,
-        walk::{DECK, OPENING},
-    };
-    if p.x.abs() > HALF_WIDTH - r || p.y < DECK + r || p.y > BACK - r {
+    use crate::{garden, walk::OPENING};
+    if !garden::on_floor(p, Vec2::splat(r)) {
         return garden::shelter(p) || garden::outside_clear(p);
     }
     (p.y - WINDOWS).abs() > r + 0.03 || p.x.abs() < OPENING - r
@@ -511,7 +508,7 @@ fn wheel_angle(scroll: &AccumulatedMouseScroll, fine: bool) -> f32 {
 
 pub(crate) fn drag(
     mut commands: Commands,
-    camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
+    camera: Single<(&Camera, &GlobalTransform), With<IsDefaultUiCamera>>,
     input: DragInput,
     (mut hands, mut walk): (ResMut<Hands>, ResMut<Walk>),
     bodies: Bodies,
@@ -777,7 +774,7 @@ pub(crate) fn drag(
     let blocked = if chair.is_some() {
         !crate::seating::chair_inside(pos.xz(), dx)
     } else {
-        pos.x.abs() + dx > HALF_WIDTH || pos.z - dz < WINDOWS || pos.z + dz > BACK
+        pos.z - dz < WINDOWS || !crate::garden::on_floor(pos.xz(), Vec2::new(dx, dz))
     };
     if blocked
         || pos.distance(ray.origin) > 3.2
@@ -1206,7 +1203,7 @@ mod tests {
         assert!(w.resource::<Hands>().enabled);
         let view = |w: &mut World, position: Vec3| {
             let (camera, t) = w
-                .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+                .query_filtered::<(&Camera, &GlobalTransform), With<IsDefaultUiCamera>>()
                 .single(w)
                 .unwrap();
             let pt = camera.world_to_viewport(t, position).unwrap();

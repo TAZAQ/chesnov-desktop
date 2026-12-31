@@ -322,6 +322,26 @@ fn capture_views(app: &mut App, handle: &Handle<Image>, size: UVec2, views: Vec<
             walk.pitch = delta.y.atan2(delta.xz().length());
             walk.hud = false;
         }
+        // A preview can jump straight from the house to the end of the pier.
+        // Wait for the streamed model before counting temporal samples.
+        if z <= crate::garden::TRAILHEAD + 2. {
+            let deadline = std::time::Instant::now() + Duration::from_secs(12);
+            loop {
+                app.update();
+                let w = app.world_mut();
+                if w.query_filtered::<Entity, (With<Camera3d>, Without<IsDefaultUiCamera>)>()
+                    .iter(w)
+                    .next()
+                    .is_some()
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "missing lake view at {x},{z}"
+                );
+            }
+        }
         for _ in 0..12 {
             app.update();
         }
@@ -339,6 +359,118 @@ fn capture_views(app: &mut App, handle: &Handle<Image>, size: UVec2, views: Vec<
         )
         .unwrap();
     }
+}
+
+// The shore is first visible beyond the second turn. Approach at Shift speed
+// and 30 updates per simulated second, then revisit after unloading.
+#[test]
+#[ignore = "GPU stream, walk and return"]
+fn lake_round_trip() {
+    use crate::{lake::ROUTE, water::Shore};
+    let (mut app, handle) = loaded_profile(None, preview_size());
+    let resident = |app: &mut App| {
+        let w = app.world_mut();
+        let id = w.query_filtered::<Entity, With<Shore>>().single(w).ok()?;
+        w.query::<&Children>()
+            .query(w)
+            .iter_descendants(id)
+            .find_map(|e| {
+                w.get::<Mesh3d>(e)
+                    .filter(|_| w.get::<portal::Exterior>(e).is_some())
+                    .map(|m| m.0.id())
+            })
+    };
+    assert!(resident(&mut app).is_none());
+    *app.world_mut().resource_mut::<Walk>() = Walk {
+        position: Vec2::new(-0.76, -16.98),
+        hud: false,
+        ..default()
+    };
+    let mut loaded = None;
+    for &p in [Vec2::new(-0.48, -18.31)]
+        .iter()
+        .chain(ROUTE.iter().take(9))
+    {
+        for _ in 0..120 {
+            {
+                let mut walk = app.world_mut().resource_mut::<Walk>();
+                let delta = p - walk.position;
+                if delta.length() < 0.06 {
+                    break;
+                }
+                walk.yaw = (-delta.x).atan2(-delta.y);
+                walk.walk(Vec2::NEG_Y, 1.8 / 30.);
+            }
+            app.update();
+            if loaded.is_none() && resident(&mut app).is_some() {
+                loaded = Some(app.world().resource::<Walk>().position);
+            }
+        }
+        assert!(
+            app.world().resource::<Walk>().position.distance(p) < 0.06,
+            "blocked on approach to {p}"
+        );
+    }
+    let at = loaded.expect("shore not present before the second bend");
+    println!("Shore instantiated at {at}");
+    let mesh = resident(&mut app).unwrap();
+    let sky_orientation = |app: &mut App| {
+        let w = app.world_mut();
+        let mut sky = w.query::<(&bevy::light::Skybox, Has<IsDefaultUiCamera>)>();
+        let (source, _) = sky.iter(w).find(|(_, main)| *main).unwrap();
+        let (lake, _) = sky.iter(w).find(|(_, main)| !*main).unwrap();
+        assert_eq!(source.rotation, lake.rotation);
+        assert_eq!(source.image, lake.image);
+        assert_eq!(source.brightness, lake.brightness);
+        source.rotation
+    };
+    let mut previous = sky_orientation(&mut app);
+    for (name, light) in [
+        ("lake", walk::Light::Day),
+        ("lake-dawn", walk::Light::Dawn),
+        ("lake-sunset", walk::Light::Sunset),
+        ("lake-night", walk::Light::Dusk),
+    ] {
+        *app.world_mut().resource_mut::<Walk>() = Walk {
+            position: Vec2::new(2.65, -52.7),
+            yaw: 0.17,
+            pitch: -0.15,
+            hud: false,
+            light,
+            ..default()
+        };
+        for _ in 0..15 {
+            app.update();
+        }
+        let current = sky_orientation(&mut app);
+        assert_ne!(current, previous, "clouds stationary at {name}");
+        previous = current;
+        snapshot(&mut app, &handle)
+            .try_into_dynamic()
+            .unwrap()
+            .into_rgb8()
+            .save(format!("target/preview/{name}.png"))
+            .unwrap();
+    }
+    app.world_mut().resource_mut::<Walk>().position = Vec2::new(-1., -12.);
+    app.update();
+    assert_eq!(resident(&mut app), Some(mesh));
+    app.world_mut().resource_mut::<Walk>().position = Vec2::new(0., -3.);
+    for _ in 0..12 {
+        app.update();
+    }
+    assert!(resident(&mut app).is_none());
+    assert!(!app.world().resource::<Assets<Mesh>>().contains(mesh));
+    let world = app.world_mut();
+    assert_eq!(world.query::<&Camera3d>().iter(world).count(), 1);
+    app.world_mut().resource_mut::<Walk>().position = ROUTE[0];
+    for _ in 0..120 {
+        app.update();
+        if resident(&mut app).is_some() {
+            return;
+        }
+    }
+    panic!("shore did not reload");
 }
 
 #[test]
@@ -359,7 +491,7 @@ fn check_outing() {
         ("crossroads", -2., -9.5, 4.45, -11.6, -0.113),
         ("tea", 3.42, -10.16, 6.7, -13.42, 0.019),
         ("arbor", 6.196, -12.63, 0., -4.8, 0.088),
-        ("windfall", -2.82, -20., -3.54, -21.37, -0.14),
+        ("trailhead", -2.82, -20., -3.54, -21.37, -0.14),
         ("home", 0.53, -14., -0.18, -2., 0.141),
         ("woodpile", 6.05, 4.48, 4.97, 2.43, -0.29),
         ("welcome", 2.14, 8.78, 2.46, 5.34, 0.122),
@@ -519,7 +651,7 @@ pub(crate) fn render_with(
     let view = RenderTarget::from(handle.clone());
     app.add_systems(
         PostStartup,
-        move |mut commands: Commands, camera: Single<Entity, With<Camera3d>>| {
+        move |mut commands: Commands, camera: Single<Entity, With<IsDefaultUiCamera>>| {
             commands
                 .entity(*camera)
                 .insert((view.clone(), bevy::camera::ShadowLodOrigin));
@@ -761,7 +893,7 @@ fn measure_portal() {
             }
             let w = app.world_mut();
             let count = w
-                .query_filtered::<&VisibleEntities, With<Camera3d>>()
+                .query_filtered::<&VisibleEntities, With<IsDefaultUiCamera>>()
                 .single(w)
                 .unwrap()
                 .len(std::any::TypeId::of::<Mesh3d>());
@@ -842,7 +974,8 @@ fn measure_opening() {
         app.update();
         let w = app.world_mut();
         let warming = w
-            .query_filtered::<Has<bevy::camera::visibility::NoCpuCulling>, With<Camera3d>>()
+            .query_filtered::<Has<bevy::camera::visibility::NoCpuCulling>, With<IsDefaultUiCamera>>(
+            )
             .single(w)
             .unwrap();
         primed |= warming && w.contains_resource::<scene::ForestReady>();
@@ -1479,13 +1612,12 @@ fn excursion(tour: bool) -> Vec<Walk> {
             0..240 => {
                 let a = ease(0.6, 4.24);
                 (
-                    v(2.42, 6.74 + 4.42 * a),
+                    v(2.42, 6.74 + 5.47 * a),
                     3.00 + 0.141 * ease(0.26, 1.66) - 0.994 * ease(2.94, 4.29),
                     -0.986 + 0.791 * ease(0.40, 2.13) - 0.151 * ease(2.69, 3.84),
                 )
             }
-            // The benchmark below keeps its original route for comparisons.
-            // Film the same build at the two landings, aisle and blocked trail.
+            // Frame the extended landing before cutting to the side path.
             240..378 if tour => {
                 let a = ease(3.9, 6.6);
                 (
@@ -1538,7 +1670,7 @@ fn excursion(tour: bool) -> Vec<Walk> {
             240..378 => {
                 let a = ease(3.92, 6.51);
                 (
-                    v(2.46 - 2.65 * a, 11.131 + 0.846 * a),
+                    v(2.46 - 2.65 * a, 12.181 + 0.40 * a),
                     -0.03 - 0.58 * a,
                     -0.433 + 0.648 * a,
                 )
@@ -2008,7 +2140,10 @@ fn measure_displays() {
         }
         if light == Sunset {
             let world = app.world_mut();
-            let Projection::Perspective(lens) = world.query::<&Projection>().single(world).unwrap()
+            let Projection::Perspective(lens) = world
+                .query_filtered::<&Projection, With<IsDefaultUiCamera>>()
+                .single(world)
+                .unwrap()
             else {
                 panic!("expected perspective camera")
             };

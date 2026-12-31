@@ -194,6 +194,70 @@ def retrofit():
             bounds(i)
         f.save("house/roof")
 
+def remodel():
+    # The exported entrance batches both staircases and the log shed's cap.
+    d=raw("house/entrance")
+    if not d['asset'].setdefault('extras',{}).get('porch'):
+        d['asset']['extras']['porch']=True
+        boards=vertices(0).reshape(-1,48,3)
+        west=boards[:,:,0].mean(1)<0
+        assert west.sum()==10
+        boards[west,:,2]-=3.2
+        # Double the landing. Keep each nosing, stringer and brace rigid.
+        boards[:7,:,2]=5.504+2*(boards[:7,:,2]-5.504)
+        boards[[7,8,11,12,15,16,19,20,23,25,26,28,35,37,38,40,47],:,2]+=1.05
+        for i in [24,27,36,39,*range(48,69)]:
+            z=boards[i,:,2]
+            z[z>z.mean()]+=1.05
+        for i in [29,41]:
+            z=boards[i,:,2]
+            z[z>z.mean()]+=1.05
+            for j in range(1,5): boards[i+j,:,2]+=.21*j
+        canopy=vertices(1).reshape(-1,48,3)
+        for i in [0,2,6]:
+            z=canopy[i,:,2]
+            z[z>z.mean()]+=1.05
+        canopy[1,:,2]+=1.05
+        canopy[9,:,0]+=.052
+        remove(2,vertices(2)[:,0]>4.5)
+        bounds(0)
+        bounds(1)
+        f.save("house/entrance")
+    d=raw("house/shell")
+    if not d['asset']['extras'].get('bay'):
+        d['asset']['extras']['bay']=True
+        # Move the end post into the new outer corner. Stop the skirting at the return.
+        for i,groups,offset in [(3,[9],(1.11,0,.19)),(5,[16,17],(1.11,0,.19)),
+                                (3,[8],(0,0,-.43)),(5,[14,15],(0,0,-.43))]:
+            vertices(i).reshape(-1,24,3)[groups]+=offset
+        v=vertices(3).reshape(-1,24,3)[5]
+        v[v[:,2]>5,2]=5.90
+        v=vertices(11)[:48]
+        v[v[:,0]>4.49,0]=5.4
+        v=vertices(12)[-48:]
+        v[v[:,2]>9.35,2]+=1.05
+        for i in [3,5,11,12]:bounds(i)
+        f.save("house/shell")
+    d=raw("furniture/rug")
+    if not d['asset'].setdefault('extras',{}).get('short'):
+        d['asset']['extras']['short']=True
+        for i in (0,1):
+            vertices(i)[:,2]*=3.32/4.22
+            bounds(i)
+        f.save("furniture/rug")
+    d=raw("house/woodpile")
+    if not d['asset'].setdefault('extras',{}).get('canopy'):
+        d['asset']['extras']['canopy']=True
+        for i in range(3):
+            v=vertices(i)
+            v-=[5.076,-.598,2.284]
+            v[:,1]=np.maximum(v[:,1],0)
+            bounds(i)
+        del v  # Release the NumPy view before appending to the same GLB buffer.
+        f.node='Firewood cover'
+        box(f.material("Zinc",(.082,.097,.119),.45,.42),(.051,1.323,0),(.82,.041,2.55),roll=-.151)
+        f.save("house/woodpile")
+
 def expand_garden():
     # Keep the original collision samples in garden.bin. garden::cell inverts
     # this map, so both sides of the house still meet the patio steps.
@@ -226,6 +290,122 @@ def expand_garden():
             bounds(i)
         f.save(name)
 
+def approaches():
+    # garden::cell applies the inverse warp to the original ground samples.
+    for stem in ('trees','rocks','understory','paths','windthrow','ground','flowers'):
+        name='nature/'+stem
+        d=raw(name)
+        if d['asset']['extras'].get('approaches'):continue
+        d['asset']['extras']['approaches']=True
+        def forecourt(x,z):
+            return 1.05*np.clip((z-9)/1.6,0,1)*np.clip(np.minimum((x+4)/5,(5.6-x)/2),0,1)
+        for node in d['nodes']:
+            if 'mesh' not in node:continue
+            x,y,z=node.get('translation',[0,0,0])
+            if x or y or z:
+                dz=forecourt(x,z)
+                if dz:node['translation'][2]=float(z+dz)
+                continue
+            i=node['mesh']
+            p=vertices(i)
+            p[:,2]+=forecourt(p[:,0],p[:,2])
+            u,v=p[:,0]-6.7,p[:,2]+13.42
+            x,z=cos(.56)*u+sin(.56)*v,-sin(.56)*u+cos(.56)*v
+            if stem=='paths':
+                # Flare the last two metres into the common paved courtyard.
+                t=np.clip(z-2.9,0,1.82)
+                a=(1-t/1.82)**2
+                mask=(abs(x)<2.5)&(z>0)&(z<4.72)
+                dx=a*(1.64*(x+.70+.44*t+.064*t*t)-.42)*mask
+                p[:,0]+=cos(.56)*dx
+                p[:,2]+=sin(.56)*dx
+                p[:,1]-=.12*np.clip((2.94-z)/.22,0,1)*mask
+            bounds(i)
+        f.save(name)
+
+def landings():
+    # Carry the fine gravel below each bottom tread. The border is one
+    # row of the existing path, so there is no coplanar patch at the lip.
+    d=raw("nature/paths")
+    if not d['asset']['extras'].get("landings"):
+        d['asset']['extras']['landings']=True
+        p=vertices(3)
+        x,y,z=p.T
+        front=(abs(z-11.965)<.002)&(x>1.38)
+        x[front]=2.46+(x[front]-2.46)*1.045
+        z[front]=11.885
+        x[(abs(x+5.605)<.002)&(abs(z+2.735)<.70)]=-5.525
+        bounds(3)
+        f.save("nature/paths")
+    d=raw("house/entrance")
+    if not d['asset']['extras'].get("stringers"):
+        d['asset']['extras']['stringers']=True
+        p=vertices(0)
+        x,y,z=p.T
+        # The sloping side supports used to poke up through the last step.
+        tip=(abs(abs(x-2.46)-.84)<.075)&(z>8.46)&(y<-.7)
+        z[tip]-=.065
+        bounds(0)
+        f.save("house/entrance")
+def seat_roots():
+    # The descent also exposes the backs of a few original garden pines.
+    ground=raw('nature/ground')
+    pts=np.vstack([vertices(i) for i in range(len(ground['meshes']))])
+    pts=pts[(pts[:,2]<-18)&(pts[:,2]>=-22.85)]
+    d=raw("nature/trees")
+    if d['asset']['extras'].get("roots"):return
+    d['asset']['extras']['roots']=True
+    for node in d['nodes']:
+        if 'mesh' not in node:continue
+        x,y,z=node.get('translation',[0,0,0])
+        if not (-9<x<0 and z<-18.8):continue
+        radius=node.get('scale',[1])[0]*.49
+        p=pts[np.hypot(pts[:,0]-x,pts[:,2]-z)<max(.25,radius)]
+        if len(p):
+            node['translation'][1]=min(y,float(p[:,1].min()-.07))
+    f.save("nature/trees")
+
+def trailhead():
+    # Keep one overlapping row of soil at the downhill seam. Remove the old
+    # hill behind it, including distant trees that would sit above the lake.
+    for stem in ('ground','trees','rocks','understory','windthrow','flowers'):
+        name='nature/'+stem
+        d=raw(name)
+        if d['asset']['extras'].get('trailhead'):continue
+        d['asset']['extras']['trailhead']=True
+        def cleared(x,z):
+            mask=(z < -22.85) | ((z < -20.08) & (x > -5.68) & (x < -2.29))
+            if stem in ('rocks','understory','flowers'):
+                u,v=x-6.7,z+13.42
+                a,b=cos(.56)*u+sin(.56)*v,-sin(.56)*u+cos(.56)*v
+                pad={'understory':1.72,'rocks':.8,'flowers':.14}[stem]
+                mask |= (abs(a-2.05)<3.24+pad)&(abs(b-.65)<2.25+pad)
+            return mask
+        for node in d['nodes']:
+            if 'mesh' not in node:continue
+            if any(node.get('translation', [])):
+                x,_,z=node['translation']
+                if cleared(x,z):node.pop('mesh')
+                continue
+            i=node['mesh']
+            p=vertices(i)
+            if stem=='ground':
+                remove(i,p[:,2]<-23.)
+                if 'mesh' in node:
+                    p[:,2]=np.maximum(-22.85,p[:,2])
+                    bounds(i)
+                continue
+            mask=cleared(p[:,0],p[:,2])
+            if stem=='windthrow':
+                # Drop whole trunks, including branches at the old barrier.
+                mask |= (p[:,2]<-20.2)&(p[:,0]>-5.8)&(p[:,0]<-1.6)
+                tri=data(prim(i)['indices']).reshape(-1,3)
+                splits=np.where(tri[1:].min(1)>np.maximum.accumulate(tri.max(1))[:-1])[0]+1
+                for group in np.split(tri,splits):
+                    if mask[group].any():mask[group]=True
+            if mask.any():remove(i,mask)
+        f.save(name)
+
 def interior():
     # Reuse the studio's licensed landscape, including its original bytes.
     d=raw("house/shell")
@@ -253,24 +433,28 @@ def interior():
     green=mat("Evergreen","364d46")
     # New ceiling bay, reveals and insulated exterior walls.
     box(wood(),(0,3.29,6.17),(9,.34,.23))
-    for sign,start,win,width,base,high in [(-1,5.08,6.71,1.35,1.09,2.38),(1,3.55,4.78,.85,1.78,2.51)]:
-        def wall(a,b,lo,hi):
-            box(plaster,(sign*4.6,(lo+hi)/2,(a+b)/2),(.2,hi-lo,b-a))
-            box(ash,(sign*4.739,(lo+hi)/2,(a+b)/2),(.082,hi-lo,b-a))
-            for z in np.arange(start,8.85,.238):
-                if a<z<b: box(ash,(sign*4.8,(lo+hi)/2,z),(.045,hi-lo,.035))
+    for sign,start,win,width,base,high in [(-1,5.08,6.71,1.35,1.09,2.38),(1,5.88,6.60,.85,1.78,2.51)]:
+        extra=.9 if sign==1 else 0
+        top=3.22 if sign==1 else 3.63
+        def wall(a,b,lo,hi,dx=extra):
+            box(plaster,(sign*4.6+dx,(lo+hi)/2,(a+b)/2),(.2,hi-lo,b-a))
+            box(ash,(sign*4.739+dx,(lo+hi)/2,(a+b)/2),(.082,hi-lo,b-a))
+            for z in np.arange(a+.10,b,.238):
+                box(ash,(sign*4.8+dx,(lo+hi)/2,z),(.045,hi-lo,.035))
         a,b=win-width/2,win+width/2
-        wall(start,a,0,3.63)
-        wall(b,8.88,0,3.63)
+        if extra:
+            wall(3.55,5.88,0,3.63,0)
+        wall(start,a,0,top)
+        wall(b,8.88,0,top)
         wall(a,b,0,base)
         wall(a,b,high,3.63)
-        for z in (a,b):box(wood(),(sign*4.596,(base+high)/2,z),(.39,high-base+.14,.077))
-        for y in (base,high):box(wood(),(sign*4.591,y,win),(.41,.084,width+.14))
-        box(oak(),(sign*4.46,base+.02,win),(.23,.05,width+.22))
+        for z in (a,b):box(wood(),(sign*4.596+extra,(base+high)/2,z),(.39,high-base+.14,.077))
+        for y in (base,high):box(wood(),(sign*4.591+extra,y,win),(.41,.084,width+.14))
+        box(oak(),(sign*4.46+extra,base+.02,win),(.23,.05,width+.22))
         angle=-.23 if sign==1 else 0
         # The transom tilts into the room about its lower hinge.
         def sash(m,y,z,s):
-            box(m,f.add((sign*4.575,base,win),rot((0,y,z),roll=-angle)),s,roll=-angle)
+            box(m,f.add((sign*4.575+extra,base,win),rot((0,y,z),roll=-angle)),s,roll=-angle)
         for y in [.066,high-base-.065]:sash(black(),y,0,(.046,.048,width-.06))
         for z in (-width/2+.065,width/2-.065):sash(black(),(high-base)*.5,z,(.052,high-base-.09,.05))
         sash(glass(),(high-base)*.5,0,(.005,high-base-.152,width-.15))
@@ -285,20 +469,37 @@ def interior():
             sash(steel(),.535,0,(.095,.023,.128))
     def partition(x,z,w,d):
         box(plaster,(x,1.73,z),(w,3.46,d))
-        for y,h in ((.066,.132),(3.34,.235)):
-            box(wood(),(x,y,z),(w+.02,h,d+.02))
+        box(wood(),(x,.066,z),(w+.02,.132,d+.02))
     partition(-3.55,5.135,1.9,.12)
-    partition(-1.342,6.917,.115,3.565)
-    partition(3.55,3.57,1.90,.12)
-    partition(3.55,5.984,1.90,.12)
-    for z,w in ((4.02,.91),(5.76,.46)):partition(2.6,z,.11,w)
-    # Passages with wood reveals, open pocket doors.
-    for x,z,w,ang in [(-1.978,5.135,1.236,0),(2.6,5.00,1.06,pi/2)]:
-        def part(m,u,y,b,h,d=.16,t=0):
-            box(m,f.add((x,y,z),rot((u,0,t),ang)),(b,h,d),ang)
-        part(plaster,0,2.942,w,1.035,.119)
-        part(wood(),0,2.415,w+.09,.102)
-        for sign in (-1,1):part(wood(),sign*w/2,1.19,.079,2.38)
+    partition(-1.342,6.9475,.115,3.505)
+    # Continuous cornices bridge the headers and run into the crossing beams.
+    for x,z,w,d in [(-2.893,5.135,3.23,.158),(-1.342,6.954,.145,3.52),
+                    (3.31,7.354,.16,2.72),(3.865,5.94,1.26,.154)]:
+        box(wood(),(x,3.34,z),(w,.25,d))
+    # The wet room projects 90 cm past the east facade, under its own low roof.
+    box(plaster,(4.95,-.08,7.29),(.9,.16,2.82))
+    box(mat("Plinth","574f46"),(5.1,-.619,7.355),(1.05,1.03,3.09))
+    box(plaster,(4.476,3.09,7.448),(2.216,.14,2.924))
+    box(black(),(5.31,3.238,7.37),(1.39,.09,3.52),roll=-.103)
+    box(wood(),(5.87,3.119,7.37),(.11,.139,3.5))
+    for z in [5.82,8.96]:
+        box(ash,(5.20,1.52,z),(1.02,3.33,.12))
+        for i in range(5):box(wood(),(4.79+.219*i,1.507,z+(.07 if z>8 else -.07)),(.037,3.31,.04))
+    partition(3.875,5.94,1.25,.12)
+    box(plaster,(4.95,1.59,5.94),(.9,3.18,.12))
+    for z,w in ((6.24,.48),(8.10,1.20)):partition(3.31,z,.12,w)
+    # Each reveal clears the plaster at both wall returns.
+    for x,z,w,ang in [(-1.992,5.135,1.216,0),(3.31,6.99,1.02,pi/2)]:
+        def part(m,u,y,b,h,d=.17):
+            box(m,f.add((x,y,z),rot((u,0,0),ang)),(b,h,d),ang)
+        if ang==0:
+            box(plaster,(-1.94225,2.942,5.135),(1.3155,1.035,.12))
+        else:
+            part(plaster,0,2.942,w,1.035,.12)
+        lip=.064 if ang==0 else 0
+        part(wood(),lip/2,2.415,w+.10+lip,.102,.174)
+        part(wood(),-w/2,1.182,.088,2.364)
+        part(wood(),(w+lip)/2,1.182,.088+lip,2.364)
     # Soft vertical strips behind the television and a long walnut ledge.
     for i in range(4):box(wood(),(1.37+i*.054,1.73,8.589),(.03,3.45,.112))
     box(wood(),(0,.509,8.43),(2.48,.082,.39))
@@ -379,46 +580,68 @@ def labels():
 def print_at(i,x,y,z,w,h,yaw=0):
     label(mat("Label stock","ffffff",tex="pantry.jpg"),x,y,z,w,h,patch(i,8),yaw)
 
+def room_door(name,width):
+    # Local +Z points towards the hinge. Recessed centre, rebated rails,
+    # dark escutcheons and brass levers on both faces.
+    begin()
+    half=width/2
+    panel=mat("Smoked elm","bc916c",0,.54,"oak_veneer_01_diff_1k.jpg")
+    box(panel,(0,1.17,0),(.037,2.34,width))
+    for side in (-1,1):
+        for edge in (-1,1):
+            box(wood(),(side*.022,1.17,edge*(half-.045)),(.009,2.34,.09))
+        for y in (.075,2.265):
+            box(wood(),(side*.022,y,0),(.009,.15,width-.18))
+        for y in (.37,1.93):
+            box(black(),(side*.019,y,0),(.003,.008,width-.18))
+        for j in range(5):
+            box(wood(),(side*.021,1.15,half-.11-.024*j),(.006,1.55,.012))
+        z=.154-half
+        tube(black(),(side*.018,1.026,z),(side*.032,1.026,z),.039,n=12)
+        line(trim(),.013,(side*.031,1.026,z),(side*.084,1.026,z),(side*.084,1.026,z+.128))
+    for y in (.26,1.2,2.08):
+        tube(trim(),(0,y,half),(0,y+.105,half),.013)
+    finish("house/"+name)
 def bath():
     begin()
     tile=mat("Pearl porcelain","e5edea",0,.43)
     joint=mat("Grout","9faca9")
-    box(joint,(3.56,.006,4.78),(1.83,.012,2.284))
+    box(joint,(4.385,.006,7.35),(2.03,.012,2.70))
     for i in range(4):
-        for j in range(5):box(tile,(2.885+.459*i,.014,3.862+.458*j),(.456,.01,.455))
-    for z in [3.65,5.905]:
-        box(joint,(3.575,1.305,z),(1.82,2.61,.011))
-        for i in range(3):
+        for j in range(6):box(tile,(3.625+.507*i,.014,6.225+.45*j),(.504,.01,.447))
+    for z in [6.012,8.685]:
+        box(joint,(4.385,1.305,z),(2.03,2.61,.011))
+        for i in range(4):
             for j in range(7):
-                box(tile,(2.97+.601*i,.193+j*.37,z+(.012 if z<4 else -.012)),(.598,.367,.016))
-    box(tile,(4.475,.883,4.788),(.045,1.727,2.258))
+                box(tile,(3.625+.507*i,.193+j*.37,z+(.012 if z<7 else -.012)),(.504,.367,.016))
+    box(tile,(5.375,.883,7.35),(.045,1.727,2.65))
     # A level floor runs straight into the shower.
-    box(steel(),(3.64,.022,3.81),(.62,.006,.062))
-    for i in range(8):box(black(),(3.38+i*.074,.026,3.81),(.056,.004,.014))
-    box(mat("Shower panel","9cc6c6",0,.14,alpha=.16),(4.007,1.02,4.477),(.886,2.,.012))
-    for x in [3.56,4.44]:box(trim(),(x,1.023,4.477),(.017,2.,.024))
-    line(steel(),.016,(3.83,.987,3.734),(3.83,2.157,3.734),(3.83,2.157,4.024))
-    tube(steel(),(3.83,2.125,4.024),(3.83,2.16,4.024),.137,n=16)
-    tube(black(),(3.83,2.12,4.024),(3.83,2.127,4.024),.122,n=16)
-    tube(steel(),(3.666,1.04,3.74),(3.995,1.04,3.74),.033)
-    line(steel(),.009,(3.78,1.017,3.74),(3.727,.695,3.854),(3.565,.591,3.802),(3.451,.705,3.74),(3.49,1.43,3.753))
-    tube(steel(),(3.49,1.428,3.742),(3.5,1.577,3.776),.024,.047)
+    box(steel(),(4.54,.022,6.17),(.62,.006,.062))
+    for i in range(8):box(black(),(4.28+i*.074,.026,6.17),(.056,.004,.014))
+    box(mat("Shower panel","9cc6c6",0,.14,alpha=.16),(4.907,1.02,6.837),(.886,2.,.012))
+    for x in [4.46,5.34]:box(trim(),(x,1.023,6.837),(.017,2.,.024))
+    line(steel(),.016,(4.73,.987,6.094),(4.73,2.157,6.094),(4.73,2.157,6.384))
+    tube(steel(),(4.73,2.125,6.384),(4.73,2.16,6.384),.137,n=16)
+    tube(black(),(4.73,2.12,6.384),(4.73,2.127,6.384),.122,n=16)
+    tube(steel(),(4.566,1.04,6.1),(4.895,1.04,6.1),.033)
+    line(steel(),.009,(4.68,1.017,6.1),(4.627,.695,6.214),(4.465,.591,6.162),(4.351,.705,6.1),(4.39,1.43,6.113))
+    tube(steel(),(4.39,1.428,6.102),(4.4,1.577,6.136),.024,.047)
     # Concealed cistern, oval seat, small basin and lit mirror.
-    box(tile,(3.126,.583,5.8),(.866,1.13,.185))
-    box(steel(),(3.125,.938,5.70),(.199,.128,.018))
-    box(white(),(3.125,.944,5.685),(.13,.066,.013))
-    soft(white(),(3.126,.275,5.484),(.389,.335,.586),.61)
-    soft(white(),(3.126,.453,5.469),(.393,.055,.568),.5)
-    box(wood(),(4.21,.489,5.316),(.439,.512,.765))
+    box(tile,(3.87,.583,8.57),(.866,1.13,.185))
+    box(steel(),(3.869,.938,8.47),(.199,.128,.018))
+    box(white(),(3.869,.944,8.455),(.13,.066,.013))
+    soft(white(),(3.87,.275,8.254),(.389,.335,.586),.61)
+    soft(white(),(3.87,.453,8.239),(.393,.055,.568),.5)
+    box(wood(),(5.11,.489,7.966),(.439,.512,.765))
     for y in [.365,.611]:
-        box(oak(),(3.984,y,5.316),(.032,.221,.76))
-        box(trim(),(3.96,y+.074,5.316),(.042,.013,.124))
-    soft(white(),(4.196,.803,5.316),(.511,.137,.794),.21)
-    soft(tile,(4.165,.87,5.31),(.313,.011,.559),.52)
-    line(steel(),.018,(4.357,.851,5.31),(4.357,1.064,5.31),(4.19,1.064,5.31),(4.19,1.029,5.31))
-    box(trim(),(4.417,1.575,5.56),(.048,.89,.592))
-    box(mat("Silver mirror","d4e5e8",.86,.098),(4.388,1.576,5.56),(.012,.868,.569))
-    box(mat("Frosted mirror","fff9ea",emit=[2.,1.8,1.39]),(4.373,1.975,5.56),(.018,.021,.496))
+        box(oak(),(4.884,y,7.966),(.032,.221,.76))
+        box(trim(),(4.86,y+.074,7.966),(.042,.013,.124))
+    soft(white(),(5.096,.803,7.966),(.511,.137,.794),.21)
+    soft(tile,(5.065,.87,7.96),(.313,.011,.559),.52)
+    line(steel(),.018,(5.257,.851,7.96),(5.257,1.064,7.96),(5.09,1.064,7.96),(5.09,1.029,7.96))
+    box(trim(),(5.317,1.575,7.966),(.048,.89,.592))
+    box(mat("Silver mirror","d4e5e8",.86,.098),(5.288,1.576,7.966),(.012,.868,.569))
+    box(mat("Frosted mirror","fff9ea",emit=[2.,1.8,1.39]),(5.273,1.975,7.966),(.018,.021,.496))
     finish("house/bath")
 
 def kitchen():
@@ -461,13 +684,16 @@ def kitchen():
     for j in range(4):
         for i in range(11):
             box(steel(),(-1.238+i*.303+(j%2)*.151,1.07+j*.145,-.332),(.002,.144,.003))
-    # 70 cm clear worktop between sink and hob.
-    box(dark,(-.577,.93,.002),(.633,.019,.479))
-    for x,r in [(-.73,.131),(-.415,.112)]:
-        for i in range(22):
-            p=lambda k:(x+r*cos(k*tau/22),.941,-.012+r*sin(k*tau/22))
-            quad(steel(),p(i),p(i+1),(x+(r-.003)*cos((i+1)*tau/22),.941,-.012+(r-.003)*sin((i+1)*tau/22)),(x+(r-.003)*cos(i*tau/22),.941,-.012+(r-.003)*sin(i*tau/22)))
-    for i in range(6):box(steel(),(-.67+i*.035,.941,.194),(.012,.002,.008))
+    # 30 cm domino panel. Keep the two rings front-to-back, touch keys near the cook.
+    x=-.719
+    box(dark,(x,.93,-.016),(.30,.019,.52))
+    for z,r in [(-.146,.102),(.071,.083)]:
+        def rim(i,radius):
+            return (x+radius*cos(i*tau/44),.9405,z+radius*sin(i*tau/44))
+        for i in range(44):
+            quad(steel(),rim(i,r),rim(i,r-.002),rim(i+1,r-.002),rim(i+1,r))
+    for i in range(6):
+        box(steel(),(x-.0875+i*.035,.941,.201),(.012,.002,.008))
     box(steel(),(.79,.924,.014),(.665,.018,.491))
     soft(mat("Basin","515d62",.39,.38),(.79,.934,.014),(.578,.012,.418),.28)
     tube(steel(),(.787,.939,-.041),(.787,.944,-.041),.045)
@@ -684,10 +910,10 @@ def hearth():
     mortar=mat("Joint","82705c",0,.93)
     granite=mat("Cut stone","afa594",0,.82)
     wall=mat("Reclaimed brick","f5c2a8",0,.83,"red_brick_03_diff_1k.jpg")
-    box(mortar,(3.13,-.525,.65),(4.33,.217,4.52))
+    box(mortar,(2.05,-.525,.65),(6.49,.217,4.52))
     stone=[mat("Paving "+str(i),c,0,.81,"grey_plaster_02_diff_1k.jpg") for i,c in enumerate(["dfcdb9","d5c7b3","bfbbb4","cfc5b8"])]
     for j in range(10):
-        for i in range(8):
+        for i in range(-4,8):
             box(rng.choice(stone),(1.24+.54*i,-.435,.45*j-1.375),(.533,.078,.442))
     # Pan on the left hob. Under-counter niches for wood.
     x=3.17
@@ -800,22 +1026,28 @@ def layout():
             p['body']=dict(mode='carry' if kg else 'fixed',size=size,kg=kg,surface=flat,round=round)
         if scale!=1:p['scale']=scale
         parts[id]=p
+    add('forest-trail','nature/lake-trail')
     for i in [0,1,2]:parts.pop("sconce-"+str(i),None)
-    for name,z in [('entrance',3.2),('door',7.99),('hall',7.851),('sandals',7.728),('cabinet',4.17)]:
+    for name,z in [('entrance',3.2),('door',9.621),('hall',7.851),('sandals',7.728),('cabinet',4.17),
+                   ('chair-a',-1.02),('chair-b',.97),('table',-.04),('rug',-.04),('pendant',-.15)]:
         parts[name]['at'][2]=z
+    parts['door']['yaw']=180
     parts['cabinet']['body']['kg']=132
     parts['workbench']['body']['kg']=58
     parts['lamp']['body'].update(mode="carry",kg=1.81)
     parts['bed']['at']=[-3.18,0,7.28]
-    parts['plant-1']['at']=[-3.029,0,4.465]
-    parts['plant-6']['at']=[3.91,0,7.85]
-    for i in range(7):
+    for i in [0,1,6]:parts.pop('plant-'+str(i),None)
+    for i in [2,3,4,5]:
         parts['plant-'+str(i)]['body'].update(mode="carry",kg=15+i*.45)
     for name in ['books','phone','laptop','notebook','notebook-closed','vase-a','vase-b','vase-c']:
         parts[name]['body']['surface']=True
     add('wing','house/rooms')
     add('bath','house/bath')
-    add('kitchen','house/kitchen',[-4.105,0,2.96],90)
+    for name,x,z,width,angle in [('bedroom-door',-2.55,5.039,1.116,73),
+                                 ('bath-door',3.214,7.449,.918,163)]:
+        center=f.add((x,.018,z),rot((0,0,-width/2),math.radians(angle)))
+        add(name,'house/'+name,center,angle,[.055,2.34,width])
+    add('kitchen','house/kitchen',[4.105,0,3.78],-90)
     add('clothes','house/wardrobe')
     add('sofa','furniture/sofa',[0,0,5.18],0,[2.3,.463,.962],flat=True)
     parts['sofa']['body'].update(mode='slide',kg=83)
@@ -845,6 +1077,7 @@ def layout():
         add('lantern-'+str(i),'props/hurricane',[x,y,z],0,[.244*s,.52*s,.244*s],1.45*s if i!=5 else 0,scale=s)
     angle=-.56
     add('barbecue','house/cook',[6.7,0,-13.42],math.degrees(angle))
+    add('rack','house/woodpile',f.add((6.7,0,-13.42),rot((4.82,-.396,1.27),angle)),180+math.degrees(angle))
     for i,(name,x,z) in enumerate([('daisy',.025,-.143),('beer',-.261,.135),('beer',-.389,.049),('zero',.333,-.12),('zero',.243,.135)]):
         at=f.add((6.7,.587,-13.42),rot((x,0,z),angle))
         add('table-'+str(i),'props/'+name,at,math.degrees(angle)+i*4,[.104,.404,.104] if not i else [.07,.296,.07],.57,flat=bool(i),round=True)
@@ -853,7 +1086,14 @@ def layout():
 
 if __name__ == "__main__":
     retrofit()
+    remodel()
     expand_garden()
+    approaches()
+    trailhead()
+    landings()
+    seat_roots()
+    room_door('bedroom-door',1.116)
+    room_door('bath-door',.918)
     labels()
     interior()
     wardrobe()

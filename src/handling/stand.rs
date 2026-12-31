@@ -7,7 +7,7 @@ pub(crate) const BASE: (Body, Transform) = (
         round: true,
         ..Body::fixed([0.316, 0.48, 0.316])
     },
-    Transform::from_xyz(3.28, 0., -1.29),
+    Transform::from_xyz(-1.97, 0., -1.39),
 );
 
 pub(super) fn in_sight(walk: &Walk) -> bool {

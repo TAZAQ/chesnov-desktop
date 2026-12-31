@@ -72,7 +72,7 @@ impl Weave {
 }
 
 fn adapt(
-    camera: Single<(&Camera, &Projection), With<Camera3d>>,
+    camera: Single<(&Camera, &Projection), With<IsDefaultUiCamera>>,
     mut layers: Query<(&Weave, &GlobalTransform, &mut VisibilityRange)>,
 ) {
     let (Some(size), Projection::Perspective(lens)) = (camera.0.physical_viewport_size(), camera.1)

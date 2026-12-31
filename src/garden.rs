@@ -9,17 +9,53 @@ const NZ: usize = 701;
 const GRID: &[u8; 3 * NX * NZ] = include_bytes!("../assets/garden.bin");
 pub const DOOR: f32 = 2.46;
 pub const WEST: f32 = -2.735;
+pub const BATH_EAST: f32 = 5.4;
 const GAZEBO: Vec2 = Vec2::new(6.7, -13.42);
+const LANDING: f32 = 10.79;
+const STAIR_END: f32 = 11.93;
 
-pub fn indoors(p: Vec2) -> bool {
-    p.x.abs() < HALF_WIDTH && (WINDOWS..=BACK).contains(&p.y)
+pub fn east_wall(z: f32) -> f32 {
+    if z >= 6. { BATH_EAST } else { HALF_WIDTH }
 }
 
-fn cell(p: Vec2) -> Vec2 {
+// The whole footprint must fit, including at the inside corner of the bathroom bay.
+pub fn on_floor(p: Vec2, half: Vec2) -> bool {
+    p.x - half.x >= -HALF_WIDTH
+        && p.x + half.x <= east_wall(p.y - half.y)
+        && p.y - half.y >= DECK
+        && p.y + half.y <= BACK
+}
+
+pub fn indoors(p: Vec2) -> bool {
+    p.y >= WINDOWS && on_floor(p, Vec2::ZERO)
+}
+
+fn cell(mut p: Vec2) -> Vec2 {
+    // Invert the two local path deformations in cottage.py before the original stretch.
+    if p.y > 9. {
+        let shift = 1.05 * ((p.x + 4.) / 5.).min((5.6 - p.x) / 2.).clamp(0., 1.);
+        p.y -= shift * ((p.y - 9.) / (1.6 + shift)).clamp(0., 1.);
+    } else if p.x > 1. && p.y < -7. {
+        let q = gazebo(p);
+        if (2.9..4.72).contains(&q.y) && q.x.abs() < 2.5 {
+            let t = q.y - 2.9;
+            let a = (1. - t / 1.82).powi(2);
+            let dx = a * (1.64 * (q.x + 0.70 + 0.44 * t + 0.064 * t * t) - 0.42) / (1. + 1.64 * a);
+            p -= Vec2::from_angle(0.56) * dx;
+        }
+    }
     let z = p.y - 3.2 * ((p.y - 0.6) / 8.1).clamp(0., 1.);
     (Vec2::new(p.x, z) + Vec2::new(12., 23.)) * 20.
 }
+pub const TRAILHEAD: f32 = -20.4;
 fn flags(p: Vec2) -> u8 {
+    if p.y <= TRAILHEAD {
+        return if crate::lake::clear(p) {
+            u8::from(!crate::lake::soft_ground(p))
+        } else {
+            2
+        };
+    }
     if terrace(gazebo(p)) {
         return 1;
     }
@@ -31,11 +67,7 @@ fn flags(p: Vec2) -> u8 {
 }
 
 pub fn soft_ground(p: Vec2) -> bool {
-    !(p.x.abs() <= HALF_WIDTH && (DECK..=BACK).contains(&p.y)
-        || west_stair(p)
-        || porch(p)
-        || shelter(p))
-        && flags(p) & 1 == 0
+    !(on_floor(p, Vec2::ZERO) || west_stair(p) || porch(p) || shelter(p)) && flags(p) & 1 == 0
 }
 
 fn soil(p: Vec2) -> f32 {
@@ -55,7 +87,10 @@ fn gazebo(p: Vec2) -> Vec2 {
     Mat2::from_angle(-0.56) * (p - GAZEBO)
 }
 fn terrace(q: Vec2) -> bool {
-    (0.98..5.28).contains(&q.x) && (-1.59..2.89).contains(&q.y)
+    apron_edge(q) >= 0.
+}
+fn apron_edge(q: Vec2) -> f32 {
+    (Vec2::new(3.24, 2.25) - (q - Vec2::new(2.05, 0.65)).abs()).min_element()
 }
 pub fn shelter(p: Vec2) -> bool {
     let q = gazebo(p).abs();
@@ -65,28 +100,32 @@ pub fn shelter(p: Vec2) -> bool {
 fn west_stair(p: Vec2) -> bool {
     (-5.49..=-4.1).contains(&p.x) && (p.y - WEST).abs() < 0.65
 }
-fn porch(p: Vec2) -> bool {
-    (p.x - DOOR).abs() < 1.15 && (BACK..10.79).contains(&p.y)
+pub fn porch(p: Vec2) -> bool {
+    (p.x - DOOR).abs() < if p.y < LANDING { 1.564 } else { 0.972 }
+        && (BACK..STAIR_END).contains(&p.y)
 }
 
 // Feet move along the walking line over stair nosings instead of teleporting
 // up each riser. Blend both flights into their own local landing.
 pub fn level(p: Vec2) -> f32 {
-    if p.x.abs() <= HALF_WIDTH && (DECK..=BACK).contains(&p.y) {
-        return 0.;
+    if p.y <= TRAILHEAD {
+        return crate::lake::level(p);
+    }
+    if on_floor(p, Vec2::ZERO) {
+        return if p.x > 3.37 && p.y >= 6. { 0.019 } else { 0. };
     }
     if west_stair(p) {
         return soil(p) * ((-p.x - 4.50) / 0.99).clamp(0., 1.);
     }
     if porch(p) {
-        return soil(p) * ((p.y - 9.726) / 1.064).clamp(0., 1.);
+        return soil(p) * ((p.y - LANDING) / (STAIR_END - LANDING)).clamp(0., 1.);
     }
     let q = gazebo(p);
     if q.x.abs() < 1.33 && q.y.abs() <= 1.56 {
-        return soil(p).lerp(-0.132, ((1.56 - q.y) / 0.504).clamp(0., 1.));
+        return (-0.396_f32).lerp(-0.132, ((1.56 - q.y) / 0.504).clamp(0., 1.));
     }
     // Ease onto the flagstone apron from the garden path.
-    let edge = (Vec2::new(2.15, 2.24) - (q - Vec2::new(3.13, 0.65)).abs()).min_element();
+    let edge = apron_edge(q);
     if edge > -0.38 {
         return soil(p).lerp(-0.396, ((edge + 0.38) / 0.38).min(1.));
     }
@@ -99,10 +138,11 @@ pub fn level(p: Vec2) -> f32 {
 pub fn grass_share(p: Vec2, forward: Vec2, left: bool) -> Option<u8> {
     let side = forward.perp();
     let foot = p + side * if left { -0.085 } else { 0.085 };
-    if (foot.x.abs() <= HALF_WIDTH && (DECK..=BACK).contains(&foot.y))
+    if on_floor(foot, Vec2::ZERO)
         || west_stair(foot)
         || porch(foot)
         || shelter(foot)
+        || crate::lake::pier(foot)
     {
         return None;
     }
@@ -134,8 +174,13 @@ pub fn outside_clear(p: Vec2) -> bool {
     if at_door(p) {
         return true;
     }
-    if dx < 0.68 && (9.19..10.79).contains(&p.y) {
+    if dx < 0.68 && (9.19..STAIR_END).contains(&p.y)
+        || dx < 1.09 && (9.32..LANDING - RADIUS).contains(&p.y)
+    {
         return true;
+    }
+    if (HALF_WIDTH..BATH_EAST + 0.59).contains(&p.x) && (5.5..9.33).contains(&p.y) {
+        return false;
     }
     if p.x.abs() < 4.84 && p.y > DECK - RADIUS && p.y < BACK - 0.01 {
         return false;
@@ -143,13 +188,10 @@ pub fn outside_clear(p: Vec2) -> bool {
     if p.x.abs() < 5.135 && (-2.32..9.27).contains(&p.y) {
         return false;
     }
-    if p.y > BACK && p.y < 10.05 && dx < 1.833 {
+    if p.y > BACK && p.y < LANDING + 0.31 && dx < 1.833 {
         return false;
     }
-    if (10.05..10.79).contains(&p.y) && dx < 1.191 {
-        return false;
-    }
-    if (5.04..5.72).contains(&p.x) && (1.01..5.79).contains(&p.y) {
+    if (LANDING..STAIR_END).contains(&p.y) && dx < 1.191 {
         return false;
     }
     forest_clear(p)
@@ -165,7 +207,9 @@ pub fn forest_clear(p: Vec2) -> bool {
         return false;
     }
     let q = gazebo(p);
-    if (q.x - 3.17).abs() < 1.85 && (q.y + 0.708).abs() < 0.734 {
+    if (q.x - 3.17).abs() < 1.85 && (q.y + 0.708).abs() < 0.734
+        || (q.x - 4.82).abs() < 0.61 && (q.y - 1.27).abs() < 1.48
+    {
         return false;
     }
     let x = q.x.abs();

@@ -338,7 +338,7 @@ pub fn drive(
     bodies: Bodies,
     mut roots: Query<&mut Transform, With<Object>>,
     mut sphere: Single<&mut Transform, (With<Ball>, Without<Object>)>,
-    camera: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    camera: Query<(&Camera, &GlobalTransform), With<IsDefaultUiCamera>>,
 ) {
     let active =
         window.focused && !hands.busy() && !keys.just_pressed(KeyCode::F5) && walk.near_desk();

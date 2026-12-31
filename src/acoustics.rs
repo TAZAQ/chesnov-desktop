@@ -108,10 +108,10 @@ impl Room {
         self.open = self
             .open
             .max(((ear.z - BACK + 0.53 - rear * 0.5) / 1.04).clamp(0., 1.));
-        if ear.x.abs() > HALF_WIDTH || ear.z > BACK + 0.51 {
+        if ear.x < -HALF_WIDTH || ear.x > crate::garden::east_wall(ear.z) || ear.z > BACK + 0.51 {
             self.open = 1.;
         }
-        if (WINDOWS..=BACK).contains(&ear.z) && ear.x.abs() <= HALF_WIDTH {
+        if crate::garden::indoors(ear.xz()) {
             self.open *= 1. - self.closed[usize::from(ear.z < (BACK + WINDOWS) * 0.5)];
             for (i, tap) in self.target.iter_mut().enumerate() {
                 if i / 2 == 1 {

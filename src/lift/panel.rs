@@ -90,7 +90,8 @@ pub fn attach(commands: &mut Commands, parent: Entity, scale: f32) {
 #[cfg(test)]
 pub(crate) fn check_clicks(world: &mut World) {
     let desk = world.resource::<Walk>().room.desk.unwrap();
-    let mut cameras = world.query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>();
+    let mut cameras =
+        world.query_filtered::<(&Camera, &GlobalTransform), With<IsDefaultUiCamera>>();
     let window = world.query::<&Window>().single(world).unwrap();
     let (cam, t) = cameras.single(world).unwrap();
     let physical = desk.pose * Transform::from_scale(Vec3::splat(desk.scale)) * face();

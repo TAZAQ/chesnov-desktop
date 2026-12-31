@@ -563,7 +563,7 @@ type BubbleAnchor<'w, 's> =
 pub(crate) struct Controls<'w, 's> {
     panel: BubbleAnchor<'w, 's>,
     jackets: Query<'w, 's, &'static binding::Jacket>,
-    camera: Single<'w, 's, &'static Camera, With<Camera3d>>,
+    camera: Single<'w, 's, &'static Camera, With<IsDefaultUiCamera>>,
     scale: Res<'w, UiScale>,
     buttons: Query<
         'w,

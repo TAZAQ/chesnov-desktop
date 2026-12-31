@@ -32,7 +32,7 @@ pub fn install(app: &mut App) {
 fn warm_up(
     mut commands: Commands,
     walk: Res<crate::Walk>,
-    camera: Single<(Entity, Has<NoCpuCulling>), With<Camera3d>>,
+    camera: Single<(Entity, Has<NoCpuCulling>), With<IsDefaultUiCamera>>,
 ) {
     let (id, warming) = *camera;
     let want = walk.opening.is_some_and(|t| t < 0.56);
@@ -71,7 +71,7 @@ fn openings(eye: Vec3, c: Vec3, r: Vec3) -> bool {
     let rear = |p: Vec3| Vec3::new(p.x - crate::garden::DOOR, p.y, crate::walk::BACK - p.z);
     let west = |p: Vec3| Vec3::new(p.z - 1.79, p.y, p.x + HALF_WIDTH);
     let sleep = |p: Vec3| Vec3::new(p.z - 6.71, p.y, p.x + HALF_WIDTH);
-    let bath = |p: Vec3| Vec3::new(p.z - 4.78, p.y, HALF_WIDTH - p.x);
+    let bath = |p: Vec3| Vec3::new(p.z - 6.60, p.y, crate::garden::BATH_EAST - p.x);
     through_glass(eye, c, r)
         || portal(sleep(eye), sleep(c), r.zyx(), 0.83, 0.96, 2.55)
         || portal(bath(eye), bath(c), r.zyx(), 0.57, 1.66, 2.64)
@@ -128,7 +128,10 @@ fn behind_wall(eye: Vec3, c: Vec3, r: Vec3) -> bool {
 }
 
 fn clip(
-    mut camera: Single<(&GlobalTransform, &mut VisibleEntities, Has<NoCpuCulling>), With<Camera3d>>,
+    mut camera: Single<
+        (&GlobalTransform, &mut VisibleEntities, Has<NoCpuCulling>),
+        With<IsDefaultUiCamera>,
+    >,
     garden: Query<(&GlobalTransform, &Aabb), With<Exterior>>,
     #[cfg(test)] bypass: Option<Res<Bypass>>,
 ) {

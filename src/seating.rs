@@ -31,8 +31,7 @@ pub struct Seat {
 }
 
 pub fn chair_inside(p: Vec2, r: f32) -> bool {
-    p.x.abs() + r < walk::HALF_WIDTH - 0.09
-        && p.y + r < walk::BACK
+    crate::garden::on_floor(p, Vec2::new(r + 0.09, r))
         && p.y - r > walk::DECK + 0.09
         && ((p.y - walk::WINDOWS).abs() > r + 0.055 || p.x.abs() + r < walk::OPENING)
 }
