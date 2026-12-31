@@ -11,14 +11,16 @@ fn aim(w: &mut Walk, from: Vec2, at: Vec3) {
     w.pitch = d.y.atan2(d.xz().length());
 }
 
-fn fixed_approach(place: FixedSeat) -> (Vec2, &'static str) {
-    match place {
-        FixedSeat::Reading => (Vec2::new(3.92, 7.19), "reading"),
-        FixedSeat::Dining(-1) => (Vec2::new(7.32, -4.11), "dining-left"),
-        FixedSeat::Dining(_) => (Vec2::new(9.46, -4.11), "dining-right"),
-        FixedSeat::Hall => (Vec2::new(-6.88, -11.55), "banya-seat"),
-        FixedSeat::Steam => (Vec2::new(-7.31, -13.26), "steam"),
-    }
+fn fixed_approach(place: FixedSeat, pose: Transform) -> (Vec2, &'static str) {
+    // Approach the dining chairs from the aisle beside the table.
+    let (x, z, name) = match place {
+        FixedSeat::Reading => (-0.15, 0.98, "reading"),
+        FixedSeat::Dining(-1) => (-1.03, -0.03, "dining-left"),
+        FixedSeat::Dining(_) => (1.03, -0.03, "dining-right"),
+        FixedSeat::Hall => (0.15, 0.92, "banya-seat"),
+        FixedSeat::Steam => (-0.26, 1.14, "steam"),
+    };
+    (pose.transform_point(Vec3::new(x, 0., z)).xz(), name)
 }
 
 #[test]
@@ -34,7 +36,7 @@ fn all_seats_reachable_and_exits_clear() {
             Kind::Lounge if center.z < 0. => Vec2::new(3.12, 0.05),
             Kind::Lounge => Vec2::new(3.15, -0.07),
             Kind::Bench(_) => aisle(0., 0.94),
-            Kind::Fixed(place) => fixed_approach(place).0,
+            Kind::Fixed(place) => fixed_approach(place, s.pose).0,
         };
         assert!(w.room.clear(from), "{from:?}");
         aim(
@@ -52,6 +54,20 @@ fn all_seats_reachable_and_exits_clear() {
             panic!("no seat at {center:?}")
         };
         assert_eq!(s.pose, got.pose);
+        let view = seated(s, s.pose, Vec2::ZERO, false, &w);
+        let facing = Vec2::new(-view.heading.sin(), -view.heading.cos());
+        match s.kind {
+            Kind::Bench(side) | Kind::Fixed(FixedSeat::Dining(side)) => {
+                assert!(facing.x * side as f32 > 0.99);
+                for p in [from, view.pos] {
+                    assert!((garden::level(p) - center.y).abs() < 0.01, "floor at {p:?}");
+                }
+            }
+            Kind::Fixed(FixedSeat::Hall) => assert!(facing.y > 0.99),
+            Kind::Fixed(FixedSeat::Steam) => assert!(facing.x < -0.6 && facing.y < -0.7),
+            Kind::Sunbed => assert!(facing.y < -0.9),
+            _ => {}
+        }
         if s.kind == Kind::Office {
             let dock = s.dock(&w).unwrap();
             w.ball_at = dock.translation + Vec3::Y * 0.12;
@@ -74,10 +90,16 @@ fn all_seats_reachable_and_exits_clear() {
             stuck: false,
         };
         r.ask_exit(s, &w);
-        let Phase::Leaving { exit, .. } = r.phase else {
+        let Phase::Leaving { exit, heading, .. } = r.phase else {
             panic!("trapped at {center:?}")
         };
         assert!(w.room.clear(exit), "{center:?} -> {exit:?}");
+        if s.is_bench() {
+            assert!(!garden::shelter(exit) && -heading.sin() > 0.99);
+            assert!(s.can_reach(&w.room, exit, exit + Vec2::X * 1.5));
+        } else if matches!(s.kind, Kind::Sunbed | Kind::Fixed(_)) {
+            assert!(exit.distance(from) < 0.01, "{from:?} -> {exit:?}");
+        }
         w.ball_at = center + Vec3::Y * 0.62;
         assert!(matches!(w.action(), Some(Action::Occupied)));
         w.ball_at = Vec3::ZERO;
@@ -395,11 +417,17 @@ fn hold(app: &mut App, key: KeyCode, n: usize) {
 fn shot(app: &mut App, handle: &Handle<Image>, name: &str) {
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
     frames(app, 8);
+    let handle_size = app
+        .world()
+        .resource::<Assets<Image>>()
+        .get(handle)
+        .unwrap()
+        .size();
     let image = crate::preview::snapshot(app, handle)
         .try_into_dynamic()
         .unwrap()
         .into_rgb8();
-    assert_eq!(image.dimensions(), (5120, 2160));
+    assert_eq!(image.dimensions(), (handle_size.x, handle_size.y));
     image.save(format!("target/preview/{name}.png")).unwrap();
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1. / 30.,
@@ -471,12 +499,13 @@ fn track_lift(app: &mut App) {
 }
 
 #[test]
-#[ignore = "sunbed E interaction, beach props and evening light at 5120 x 2160"]
+#[ignore = "sunbed E interaction, beach props and evening light at 3440 x 1440"]
 fn check_beach() {
-    let (mut app, handle) = crate::preview::loaded_offscreen();
+    let size = crate::EXPERIMENT_SIZE;
+    let (mut app, handle) = crate::preview::loaded_profile(None, size);
     app.world_mut().spawn(Window {
         focused: true,
-        resolution: (5120, 2160).into(),
+        resolution: (size.x, size.y).into(),
         ..default()
     });
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
@@ -525,17 +554,17 @@ fn check_beach() {
     assert!(world.get::<InheritedVisibility>(support).unwrap().get());
     at(
         &mut app,
-        Vec2::new(5.35, -45.65),
-        Vec3::new(8.17, -4.44, -47.34),
+        Vec2::new(0.20, -14.28),
+        Vec3::new(3.02, -4.44, -15.97),
     );
     shot(&mut app, &handle, "beach-chair");
     at(
         &mut app,
-        Vec2::new(9.55, -46.49),
-        Vec3::new(11.44, -4.61, -49.51),
+        Vec2::new(4.40, -15.12),
+        Vec3::new(6.29, -4.61, -18.14),
     );
     shot(&mut app, &handle, "beach-mattress");
-    at(&mut app, Vec2::new(8.46, -45.27), top + Vec3::Y * 0.15);
+    at(&mut app, Vec2::new(3.31, -13.90), top + Vec3::Y * 0.15);
     shot(&mut app, &handle, "beach-table");
     let world = app.world_mut();
     world
@@ -551,28 +580,28 @@ fn check_beach() {
     frames(&mut app, 24);
     at(
         &mut app,
-        Vec2::new(-2.66, -44.86),
-        Vec3::new(-6.72, -4.01, -49.24),
+        Vec2::new(-7.81, -13.49),
+        Vec3::new(-11.87, -4.01, -17.87),
     );
     shot(&mut app, &handle, "beach-boats");
     at(
         &mut app,
-        Vec2::new(-4.37, -49.72),
-        Vec3::new(-6.11, -5.04, -50.90),
+        Vec2::new(-9.52, -18.35),
+        Vec3::new(-11.26, -5.04, -19.53),
     );
     shot(&mut app, &handle, "beach-oars");
     at(
         &mut app,
-        Vec2::new(-1.95, -40.63),
-        Vec3::new(1.47, -4.52, -46.0),
+        Vec2::new(-7.10, -9.26),
+        Vec3::new(-3.68, -4.52, -14.63),
     );
     shot(&mut app, &handle, "beach-day");
     app.world_mut().resource_mut::<Walk>().light = walk::Light::Dusk;
     frames(&mut app, 12);
     shot(&mut app, &handle, "beach-dusk");
-    at(&mut app, Vec2::new(0., 2.), Vec3::new(0., 1., -5.));
+    at(&mut app, Vec2::new(0., -4.), table);
     assert!(
-        !app.world()
+        app.world()
             .get::<InheritedVisibility>(support)
             .unwrap()
             .get()
@@ -582,10 +611,11 @@ fn check_beach() {
 #[test]
 #[ignore = "drive real furniture, monitor framing, both pavilion exits and demo shutdown"]
 fn check_seating() {
-    let (mut app, handle) = crate::preview::loaded_offscreen();
+    let size = crate::EXPERIMENT_SIZE;
+    let (mut app, handle) = crate::preview::loaded_profile(None, size);
     app.world_mut().spawn(Window {
         focused: true,
-        resolution: (5120, 2160).into(),
+        resolution: (size.x, size.y).into(),
         ..default()
     });
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
@@ -711,7 +741,7 @@ fn check_seating() {
         let (from, name) = match s.kind {
             Kind::Office => continue,
             Kind::Sofa => (Vec2::new(0., 6.44), "sofa"),
-            Kind::Fixed(place) => fixed_approach(place),
+            Kind::Fixed(place) => fixed_approach(place, s.pose),
             Kind::Sunbed => (center.xz() - Vec2::X * 1.15, "sunbed"),
             Kind::Lounge if center.z < 0. => (Vec2::new(3.12, 0.05), "lounge-a"),
             Kind::Lounge => (Vec2::new(3.15, -0.07), "lounge-b"),
@@ -749,10 +779,12 @@ fn check_seating() {
         assert!(w.rest.is_none() && w.room.clear(w.position));
         if s.is_bench() {
             assert!(!garden::shelter(w.position));
-            assert!(w.camera().forward().xz().dot(-w.position.normalize()) > 0.84);
+            assert!(w.camera().forward().x > 0.98);
+            if s.kind == Kind::Bench(1) {
+                shot(&mut app, &handle, "pavilion-exit");
+            }
         }
     }
-    shot(&mut app, &handle, "trail-13");
     at(
         &mut app,
         Vec2::new(-1.865, 7.21),

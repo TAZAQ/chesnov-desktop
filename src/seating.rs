@@ -365,7 +365,7 @@ impl Walk {
                     "Шезлонг    ·    ПКМ   Осмотреться    ·    E   Встать"
                 }
                 Phase::Seated if r.chair.is_some_and(Seat::is_bench) => {
-                    "Беседка    ·    ПКМ   Осмотреться    ·    E   Выйти к тропинке"
+                    "Беседка    ·    ПКМ   Осмотреться    ·    E   Выйти к пляжу"
                 }
                 Phase::Seated if r.chair.is_some_and(|s| matches!(s.kind, Kind::Fixed(_))) => {
                     "ПКМ   Осмотреться    ·    E   Встать"
@@ -579,8 +579,12 @@ impl Rest {
         self.leave = false;
         let (exit, heading) = if seat.is_bench() {
             let exit = aisle(0., 1.61);
-            let dir = (-exit).normalize() + (Vec2::new(4.92, -11.08) - exit).normalize();
-            (exit, yaw(dir))
+            if !w.room.clear(exit) {
+                self.stuck = true;
+                return;
+            }
+            // The path onto the sand is on the pavilion's local -X side.
+            (exit, yaw((garden::pavilion().rotation * Vec3::NEG_X).xz()))
         } else if matches!(seat.kind, Kind::Sunbed | Kind::Fixed(_))
             && w.room.clear(self.start.pos)
             && seat.can_reach(&w.room, seat.pose.translation.xz(), self.start.pos)

@@ -1,15 +1,14 @@
-//! Continuation of the garden beyond the old windthrow, in world metres.
-//! scripts/lake.py bakes the terrain, walking boundary and surface together.
+//! Ground samples for the extended beach and pier, baked by scripts/foreshore.py.
 use bevy::prelude::*;
 
 pub const WATER_Y: f32 = -5.4;
-const NX: usize = 241;
-const NZ: usize = 309;
+const NX: usize = 361;
+const NZ: usize = 275;
 const GRID: &[u8; 3 * NX * NZ] = include_bytes!("../assets/lake.bin");
 
 // Sampled every 10 cm eastward and downhill (-Z). The pier is flat above the shore.
 fn cell(p: Vec2) -> Vec2 {
-    Vec2::new(10. + p.x, -p.y - 20.4) * 10.
+    Vec2::new(20. + p.x, 5.4 - p.y) * 10.
 }
 
 fn surface(p: Vec2) -> u8 {
@@ -21,7 +20,7 @@ fn surface(p: Vec2) -> u8 {
 }
 
 fn pier_offset(p: Vec2) -> Vec2 {
-    (p - Vec2::new(2.65, -52.1)).abs() - Vec2::new(0.78, 3.5)
+    (p - Vec2::new(-2.50, -20.73)).abs() - Vec2::new(0.78, 3.5)
 }
 
 pub fn pier(p: Vec2) -> bool {
@@ -29,7 +28,7 @@ pub fn pier(p: Vec2) -> bool {
 }
 
 pub fn clear(p: Vec2) -> bool {
-    surface(p) != 0 || ((p.x - 2.65).abs() <= 0.64 && (-55.47..=-48.6).contains(&p.y))
+    surface(p) != 0 || ((p.x + 2.50).abs() <= 0.64 && (-24.10..=-17.23).contains(&p.y))
 }
 
 pub fn soft_ground(p: Vec2) -> bool {
@@ -53,44 +52,26 @@ pub fn level(p: Vec2) -> f32 {
     sand.lerp(WATER_Y + 0.30, t * t * (3. - 2. * t))
 }
 
-// Shared by the bake and the end-to-end walking test. Last two points are on the pier.
+// From the last riser across the sand to the end of the pier.
 #[cfg(test)]
 pub const ROUTE: &[Vec2] = &[
-    Vec2::new(-3.36, -20.4),
-    Vec2::new(-3.84, -21.05),
-    Vec2::new(-4.11, -21.78),
-    Vec2::new(-4.48, -22.66),
-    Vec2::new(-5.18, -24.1),
-    Vec2::new(-5.3, -25.1),
-    Vec2::new(-4.92, -26.14),
-    Vec2::new(-3.94, -27.13),
-    Vec2::new(1.86, -29.94),
-    Vec2::new(2.94, -30.97),
-    Vec2::new(3.21, -32.0),
-    Vec2::new(2.88, -33.08),
-    Vec2::new(1.98, -34.04),
-    Vec2::new(-2.87, -36.97),
-    Vec2::new(-3.8, -38.03),
-    Vec2::new(-4.02, -39.13),
-    Vec2::new(-3.66, -40.27),
-    Vec2::new(-2.67, -41.3),
-    Vec2::new(1.11, -44.41),
-    Vec2::new(2.51, -46.23),
-    Vec2::new(2.65, -47.7),
-    Vec2::new(2.65, -49.),
-    Vec2::new(2.65, -55.32),
+    Vec2::new(-10.75, -8.04),
+    Vec2::new(-10.75, -9.30),
+    Vec2::new(-7.3, -10.65),
+    Vec2::new(-4.2, -12.1),
+    Vec2::new(-2.50, -14.9),
+    Vec2::new(-2.50, -17.5),
+    Vec2::new(-2.50, -23.95),
 ];
 
 #[test]
 fn beach_opens_across_the_last_turn() {
-    // Take both short cuts straight over what used to be the ridge, then
-    // walk the full strand sideways without stepping into deep water.
-    let pier = Vec2::new(2.65, -48.);
+    let pier = Vec2::new(-2.50, -16.63);
     for (a, b) in [
-        (Vec2::new(-3.66, -40.27), Vec2::new(-3.4, -47.)),
-        (Vec2::new(-2.67, -41.3), pier),
-        (Vec2::new(-2.6, -41.8), Vec2::new(3.2, -41.8)),
-        (Vec2::new(-6.4, -47.), Vec2::new(11.9, -47.)),
+        (ROUTE[0], Vec2::new(-10.75, -15.2)),
+        (ROUTE[1], pier),
+        (Vec2::new(-8., -10.), Vec2::new(3.2, -10.)),
+        (Vec2::new(-11.55, -15.63), Vec2::new(6.60, -15.63)),
     ] {
         let mut last = level(a);
         for i in 0..=1000 {
@@ -101,8 +82,8 @@ fn beach_opens_across_the_last_turn() {
         }
     }
     assert!(soft_ground(pier));
-    for p in &ROUTE[4..18] {
-        assert!(!soft_ground(*p), "paving lost at {p}");
+    for p in &ROUTE[..5] {
+        assert!(soft_ground(*p), "sand lost at {p}");
     }
 }
 
@@ -117,13 +98,13 @@ fn continuous_path_ends_above_water() {
             last = level(p);
         }
     }
-    assert!(soft_ground(Vec2::new(2.65, -47.7)));
-    assert!(pier(Vec2::new(2.65, -52.)));
-    assert!(!clear(Vec2::new(1., -52.)));
-    assert!(!clear(Vec2::new(2.65, -55.7)));
+    assert!(soft_ground(Vec2::new(-2.50, -16.33)));
+    assert!(pier(Vec2::new(-2.50, -20.63)));
+    assert!(!clear(Vec2::new(-4.15, -20.63)));
+    assert!(!clear(Vec2::new(-2.50, -24.33)));
     for z in 0..60 {
         for x in 0..130 {
-            let p = Vec2::new(1.35, -48.1) + Vec2::new(x as f32, -(z as f32)) * 0.02;
+            let p = Vec2::new(-3.80, -16.73) + Vec2::new(x as f32, -(z as f32)) * 0.02;
             for step in [Vec2::X, Vec2::Y] {
                 let q = p + step * 0.02;
                 if clear(p) && clear(q) {

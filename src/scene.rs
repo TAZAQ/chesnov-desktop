@@ -349,10 +349,10 @@ pub fn furnish(
         (2.77, 2.35, 3.93, 5600., 3.65),
         (-3.82, 2.03, 7.12, 13200., 3.2),
         (4.72, 1.82, 6.81, 4100., 2.42),
-        (8.47, 2.24, -4.22, 18500., 4.12),
-        (-6.57, 1.93, -11.54, 6300., 2.94),
-        (-9.34, 1.98, -11.75, 3850., 2.48),
-        (-8.01, 1.76, -13.88, 3800., 2.72),
+        (-15.02, 0.20, -5.13, 18500., 4.12),
+        (7.770, 2.05, -3.66, 6300., 2.94),
+        (10.540, 2.10, -3.45, 3850., 2.48),
+        (9.210, 1.88, -1.32, 3800., 2.72),
     ] {
         let mut fill = commands.spawn((
             Fixture::Skylight(lumens),
@@ -365,7 +365,7 @@ pub fn furnish(
             },
             Transform::from_xyz(x, y, z),
         ));
-        if z < -13. {
+        if lumens == 3800. {
             fill.insert(VolumetricLight);
         }
     }
@@ -374,18 +374,22 @@ pub fn furnish(
         (2.46, 2.16, 10.26, 1820., 3.12),
         (-3.96, 1.44, 5.67, 3380., 4.51),
         (4.02, 1.39, 6.30, 1680., 2.24),
-        (8.39, 1.97, -5.14, 3350., 3.80),
-        (9.50, 2.25, -2.65, 2280., 3.50),
-        (-6.89, 2.09, -11.57, 1750., 2.80),
-        (-9.45, 2.00, -11.96, 1820., 2.40),
-        (-7.715, 1.72, -14.33, 1540., 2.91),
-        (-6.46, 0.46, -13.55, 870., 1.98),
-        (5.52, 1.02, -4.58, 780., 2.54),
-        (-4.31, 0.92, -10.74, 1280., 2.94),
-        (6.09, 1.79, -4.61, 850., 2.37),
-        (6.09, 1.79, -3.09, 850., 2.37),
-        (-4.94, 1.67, -12.24, 1050., 2.57),
-        (-4.94, 1.67, -10.72, 1050., 2.57),
+        (-14.94, -0.07, -4.21, 3350., 3.80),
+        (-16.05, 0.21, -6.70, 2280., 3.50),
+        (8.090, 2.21, -3.63, 1750., 2.80),
+        (10.650, 2.12, -3.24, 1820., 2.40),
+        (8.915, 1.84, -0.87, 1540., 2.91),
+        (7.660, 0.58, -1.65, 870., 1.98),
+        (5.52, 1.10, -4.705, 780., 2.54),
+        (-6.65, 1.10, -4.778, 810., 2.54),
+        (-6.65, 1.10, -2.21, 690., 2.43),
+        (-10.05, -0.94, -4.65, 940., 2.64),
+        (-11.55, -0.94, -7.65, 740., 2.46),
+        (-10.05, -2.98, -8.0, 870., 2.54),
+        (-12.64, -0.25, -4.74, 850., 2.37),
+        (-12.64, -0.25, -6.26, 850., 2.37),
+        (6.140, 1.79, -2.96, 1050., 2.57),
+        (6.140, 1.79, -4.48, 1050., 2.57),
         (3.42, 2.67, 3.78, 2130., 2.91),
         (0., 2.54, 6.53, 1560., 3.71),
         (2.22, 2.54, 7.63, 1240., 2.64),
@@ -403,7 +407,7 @@ pub fn furnish(
             },
             Transform::from_xyz(x, y, z),
         ));
-        if z < -14. {
+        if lumens == 1540. {
             fixture.insert(VolumetricLight);
         }
     }
@@ -576,7 +580,7 @@ pub fn daylight(
         * Quat::from_rotation_y(-phase.0))
     .inverse();
     // Open the view onto the opposite bank gradually during the descent.
-    let open = ((-walk.position.y - 27.) / 20.).clamp(0., 1.);
+    let open = ((12. - walk.position.y) / 19.).clamp(0., 1.);
     // Grade the finished HDR scene once, including the lake's reflection.
     // Keep rose dawn and amber sunset distinct with the same warm cubemap.
     // Fade back to the neutral cottage settings at the top of the path.
@@ -596,8 +600,8 @@ pub fn daylight(
     };
     grade.shadows.saturation = 0.89;
     fog.falloff = FogFalloff::Linear {
-        start: 6.5 + open * 13.5,
-        end: 38. + open * 135.,
+        start: 16. + open * 4.,
+        end: 152. + open * 21.,
     };
     // Keep the cottage clear. The dip between the two wooded banks needs
     // enough aerial perspective to separate it from the trees on the point.
@@ -673,8 +677,8 @@ pub fn anchor_shadows(
 ) {
     let (tf, layers) = &mut *sun;
     let rotation = tf.rotation();
-    let woodland = Vec3::new(0., 4., walk.position.y.clamp(-55., 0.));
-    let banks = Vec3::new(2., 7., -66.);
+    let woodland = Vec3::new(0., 4., walk.position.y.clamp(-24., 0.));
+    let banks = Vec3::new(-3.15, 7., -34.63);
     for layers in layers.cascades.values_mut() {
         for (c, (center, extent)) in layers
             .iter_mut()
@@ -718,29 +722,18 @@ impl Loading {
 pub fn prepare_forest(
     event: On<WorldInstanceReady>,
     walk: Res<Walk>,
-    (children, shore): (Query<&Children>, Query<&crate::water::Shore>),
+    children: Query<&Children>,
     mut commands: Commands,
     meshes: Query<(Entity, &GltfMaterialName, &MeshMaterial3d<StandardMaterial>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut moving: ResMut<Assets<breeze::Moving>>,
 ) {
     let mut shared = std::collections::HashMap::new();
-    let lakeside = shore.contains(event.entity);
     for entity in children.iter_descendants(event.entity) {
         let Ok((_, name, mat)) = meshes.get(entity) else {
             continue;
         };
         commands.entity(entity).insert(crate::portal::Exterior);
-        // The skyline is visible through gaps in the garden canopy long before
-        // the beach. Keep just the trees independent of the shore's render gate.
-        if lakeside
-            && matches!(
-                name.0.as_str(),
-                "Dark bark" | "Scots pine" | "Distant needles" | "Needle clusters" | "Leaf sprays"
-            )
-        {
-            commands.entity(entity).insert(Visibility::Visible);
-        }
         let understory = matches!(
             name.0.as_str(),
             "Woodland earth"

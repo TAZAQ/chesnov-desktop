@@ -5,7 +5,7 @@ pub const HALF_WIDTH: f32 = 4.5;
 pub const BACK: f32 = 8.7;
 pub const DECK: f32 = -6.0;
 pub const WINDOWS: f32 = -2.0;
-pub const OPENING: f32 = 1.55;
+pub const OPENING: f32 = 1.45;
 pub const EYE: f32 = 1.55;
 pub const RADIUS: f32 = 0.26;
 #[cfg(test)]
@@ -335,14 +335,8 @@ impl crate::world::Room {
             if (p.y - WINDOWS).abs() < RADIUS + 0.055 && p.x.abs() > OPENING - RADIUS {
                 return false;
             }
-        } else if garden::annex_level(p).is_none() {
-            if !garden::outside_clear(p) {
-                return false;
-            }
-            // Only the trail is free of building and furniture collisions.
-            if p.y > -41. && p.y <= garden::TRAILHEAD {
-                return true;
-            }
+        } else if !garden::outside_clear(p) {
+            return false;
         }
         !self
             .solids
@@ -509,12 +503,14 @@ fn go_to(walk: &mut Walk, x: f32, z: f32) {
 fn kitchen_library_and_grill_have_clear_approaches() {
     let mut walk = Walk::default();
     let route = [
-        (0., -3.85),
-        (5.64, -3.85),
-        (7.21, -3.85),
-        (9.94, -3.85),
-        (9.94, -5.13),
-        (9.94, -2.16),
+        (0., -3.95),
+        (-5.65, -3.95),
+        (-12.27, -3.95),
+        (-12.27, -5.5),
+        (-13.76, -5.5),
+        (-16.49, -5.5),
+        (-16.49, -4.22),
+        (-16.49, -7.19),
     ];
     for &(x, z) in route.iter().chain(route.iter().rev()) {
         go_to(&mut walk, x, z);
@@ -532,7 +528,16 @@ fn kitchen_library_and_grill_have_clear_approaches() {
         go_to(&mut walk, x, z);
     }
     let pavilion = crate::garden::pavilion();
-    walk.position = Vec2::new(4.92, -11.08);
+    for (x, z) in [
+        (0., -3.95),
+        (-5.65, -3.95),
+        (-10.75, -3.95),
+        (-10.75, -9.35),
+        (-11.51, -14.55),
+        (-13.25, -14.55),
+    ] {
+        go_to(&mut walk, x, z);
+    }
     let route = [
         (0., 2.05),
         (1.89, 2.05),
@@ -548,51 +553,66 @@ fn kitchen_library_and_grill_have_clear_approaches() {
 }
 
 #[test]
+fn cookout_connects_to_pier_and_boats() {
+    let mut walk = Walk {
+        position: Vec2::new(-2.50, -21.0),
+        ..default()
+    };
+    let path = [
+        (-2.50, -16.0),
+        (-6.40, -14.9),
+        (-12.11, -14.55),
+        (-14.19, -14.55),
+        (-14.19, -13.58),
+        (-14.19, -14.55),
+        (-15.27, -14.91),
+        (-15.27, -16.91),
+    ];
+    for &(x, z) in path.iter().chain(path.iter().rev()) {
+        go_to(&mut walk, x, z);
+    }
+}
+
+#[test]
 fn walk_from_home_to_both_rooms_of_the_banya_and_back() {
     let mut walk = Walk::default();
     let route = [
         (0., 3.24),
-        (0., garden::WEST),
-        (-5.86, garden::WEST),
-        (-5.87, -5.64),
-        (-4.67, -7.9),
-        (-1.95, -9.55),
-        (-1.30, -10.15),
-        (-1.35, -11.48),
-        (-4.42, -11.48),
-        (-5.37, -11.48),
-        (-7.16, -11.40),
-        (-8.37, -11.33),
-        (-9.12, -11.33),
-        (-9.45, -11.77),
-        (-9.45, -12.30),
-        (-9.45, -11.77),
-        (-9.12, -11.33),
-        (-9.07, -10.76),
-        (-9.82, -10.76),
-        (-9.07, -10.76),
-        (-9.12, -11.33),
-        (-8.37, -11.33),
-        (-7.20, -11.40),
-        (-7.20, -13.27),
-        (-8.95, -13.50),
+        (0., -3.72),
+        (5.62, -3.72),
+        (6.57, -3.72),
+        (8.36, -3.80),
+        (9.57, -3.87),
+        (10.32, -3.87),
+        (10.65, -3.43),
+        (10.65, -2.90),
+        (10.65, -3.43),
+        (10.32, -3.87),
+        (10.27, -4.44),
+        (11.02, -4.44),
+        (10.27, -4.44),
+        (10.32, -3.87),
+        (9.57, -3.87),
+        (8.40, -3.80),
+        (8.40, -1.93),
+        (10.15, -1.70),
     ];
     for &(x, z) in route.iter().chain(route.iter().rev()) {
         go_to(&mut walk, x, z);
-        if x < -5.35 && z < -10.2 {
+        if x > 6.55 {
             assert!(walk.indoors());
             assert!(garden::grass_share(walk.position, Vec2::X, true).is_none());
         }
     }
     for (x, z) in [
-        (7., -6.3),
-        (10.72, -3.48),
+        (-13.55, -3.05),
+        (-17.27, -5.87),
         (5.8, -4.7),
-        (-6.22, -13.42),
-        (-8., -14.1),
-        (-9.39, -13.1),
-        (-4.54, -10.59),
-        (-10.58, -10.83),
+        (7.42, -1.78),
+        (9.20, -1.10),
+        (10.59, -2.10),
+        (5.74, -4.61),
+        (11.78, -4.37),
     ] {
         assert!(!clear(Vec2::new(x, z)), "missing solid {x} {z}");
     }
@@ -613,11 +633,12 @@ fn expanded_bay_and_front_landing_have_solid_edges() {
 #[test]
 fn downhill_to_pier_and_back() {
     use crate::lake::{ROUTE, WATER_Y};
-    let mut walk = Walk {
-        position: Vec2::new(-0.48, -18.31),
-        ..default()
-    };
-    let start = walk.position;
+    let mut walk = Walk::default();
+    let steps = [(0., 3.12), (0., -3.95), (-5.65, -3.95), (-10.75, -3.95)];
+    for (x, z) in steps {
+        go_to(&mut walk, x, z);
+    }
+    assert_eq!(garden::level(walk.position), -2.04);
     for p in ROUTE {
         go_to(&mut walk, p.x, p.y);
     }
@@ -626,60 +647,32 @@ fn downhill_to_pier_and_back() {
     for p in ROUTE.iter().rev() {
         go_to(&mut walk, p.x, p.y);
     }
-    go_to(&mut walk, start.x, start.y);
+    for (x, z) in steps.into_iter().rev() {
+        go_to(&mut walk, x, z);
+    }
+    assert!(walk.indoors());
 }
 
 #[test]
-fn garden_loop_both_ways() {
-    use crate::garden::{DOOR, WEST};
+fn garden_path_both_ways() {
+    use crate::garden::DOOR;
     let route = [
         (0., 3.12),
         (1.98, 3.12),
         (1.98, 6.56),
         (DOOR, 6.56),
         (DOOR, 9.320),
-        (DOOR, 12.28),
-        (1.72, 12.36),
-        (-3.4, 10.610),
-        (-5.65, 9.000),
-        (-5.97, 2.914),
-        (-5.86, WEST),
-        (-5.87, -5.64),
-        (-4.67, -7.9),
-        (-1.95, -9.55),
-        (-1.30, -10.15),
-        (-1.65, -12.17),
-        (-2.65, -13.97),
-        (-2.31, -15.43),
-        (-0.76, -16.98),
-        (-0.48, -18.31),
-        (-3.36, -20.4),
-        (-0.48, -18.31),
-        (-0.76, -16.98),
-        (-2.31, -15.43),
-        (-2.65, -13.97),
-        (-1.65, -12.17),
-        (-1.30, -10.15),
-        (0.17, -10.34),
-        (1.84, -10.02),
-        (3.36, -10.14),
-        (4.92, -11.08),
-        (5.98, -12.27),
-        (6.19, -12.61),
-        (5.98, -12.27),
-        (4.92, -11.08),
-        (3.36, -10.14),
-        (1.84, -10.02),
-        (0.17, -10.34),
-        (-1.30, -10.15),
-        (-1.95, -9.55),
-        (-4.67, -7.9),
-        (-5.87, -5.64),
-        (-5.86, WEST),
-        (-4.07, WEST),
-        (0., WEST),
-        (0., 0.),
-        (0., 3.12),
+        (DOOR, 12.434),
+        (1.258, 12.331),
+        (-0.28, 11.796),
+        (-1.92, 11.319),
+        (-3.50, 10.665),
+        (-4.965, 9.841),
+        (-5.498, 9.271),
+        (-5.787, 8.564),
+        (-5.907, 7.353),
+        (-5.947, 5.989),
+        (-5.95, 5.44),
     ];
     let mut walk = Walk::default();
     for &(x, z) in route.iter().chain(route.iter().rev()) {
@@ -688,14 +681,12 @@ fn garden_loop_both_ways() {
             walk.indoors(),
             (WINDOWS..=BACK).contains(&z) && x.abs() < HALF_WIDTH
         );
-        if x == 6.19 {
-            assert!(garden::shelter(walk.position))
-        }
     }
     assert!(walk.indoors());
-    assert!(walk.footfall.number > 65);
+    assert!(walk.footfall.number > 25);
     assert_eq!(walk.sandals, Sandals::Hall);
 }
+
 #[test]
 fn sandals_travel_with_the_wearer_only() {
     use Sandals::*;
@@ -726,47 +717,41 @@ fn sandals_travel_with_the_wearer_only() {
             (1.72, 12.36),
             (-3.4, 10.610),
             (-5.65, 9.000),
-            (-5.97, 2.914),
-            (-5.86, WEST),
+            (-5.95, 6.34),
+            (-5.65, 9.000),
+            (-3.4, 10.610),
+            (1.72, 12.36),
+            (DOOR, 12.28),
+            (DOOR, 8.59),
         ],
         Worn,
     );
-    through(
-        &[(-4.07, WEST), (0., WEST), (0., WINDOWS + 0.1), (0., WEST)],
-        Worn,
-    );
-    through(&[(0., WINDOWS + 0.32)], Terrace);
     through(
         &[
-            (0., 3.12),
-            (1.98, 3.12),
-            (1.98, 6.56),
             (DOOR, 6.56),
-            (DOOR, 12.28),
-            (1.01, 12.32),
-            (DOOR, 12.28),
+            (1.98, 6.56),
+            (1.98, 3.12),
+            (0., 3.12),
+            (0., WEST),
         ],
-        Terrace,
+        Hall,
     );
-    assert!(p.footfall.barefoot);
-    for &(x, z) in &[
-        (DOOR, 6.56),
-        (1.98, 6.56),
-        (1.98, 3.12),
-        (0., 3.12),
-        (0., -1.6),
-    ] {
-        go_to(&mut p, x, z);
-    }
-    assert_eq!(p.sandals, Terrace);
+    // Arrive barefoot at the terrace with the pair left in the hall.
+    go_to(&mut p, 0., -1.);
+    assert_eq!(p.sandals, Hall);
+    p.sandals = Terrace;
     go_to(&mut p, 0., WEST);
+    assert_eq!(p.sandals, Worn);
+    go_to(&mut p, -5.6, WEST);
+    go_to(&mut p, 0., WEST);
+    go_to(&mut p, 0., WINDOWS + 0.1);
     assert_eq!(p.sandals, Worn);
     go_to(&mut p, 0., -1.);
     assert_eq!(p.sandals, Terrace);
 }
 
 #[test]
-fn walk_around_the_reading_bay_and_kitchen_both_ways() {
+fn walk_around_the_reading_bay_both_ways() {
     use garden::DOOR;
     let route = [
         (0., 3.12),
@@ -779,17 +764,7 @@ fn walk_around_the_reading_bay_and_kitchen_both_ways() {
         (4.58, 11.50),
         (5.55, 10.10),
         (6.16, 6.634),
-        (6.16, 1.757),
-        (9.5, -0.5),
-        (11.72, -0.66),
-        (11.72, -7.0),
-        (7.5, -7.3),
-        (5.09, -7.21),
-        (4.13, -8.4),
-        (3.36, -10.14),
-        (4.92, -11.08),
-        (5.98, -12.27),
-        (6.19, -12.61),
+        (6.16, 5.62),
     ];
     let mut p = Walk::default();
     for &(x, z) in route.iter().chain(route.iter().rev()) {
@@ -797,7 +772,7 @@ fn walk_around_the_reading_bay_and_kitchen_both_ways() {
         if z > BACK || x > 4.5 {
             assert_eq!(p.sandals, Sandals::Worn);
         }
-        if z == 1.757 {
+        if z == 5.62 {
             assert!(!p.footfall.barefoot && p.footfall.grass == 255);
         }
     }
@@ -809,7 +784,7 @@ fn edge_of_trail_can_mix_surfaces_per_foot() {
     let mut mixed = false;
     let mut split = false;
     for i in -80..=80 {
-        let p = Vec2::new(-5.96 + i as f32 * 0.01, 2.);
+        let p = Vec2::new(-5.96 + i as f32 * 0.01, 7.35);
         let at = |left| garden::grass_share(p, Vec2::NEG_Y, left).unwrap();
         mixed |= (1..255).contains(&at(true));
         split |= at(true) == 0 && at(false) == 255;
@@ -820,7 +795,7 @@ fn edge_of_trail_can_mix_surfaces_per_foot() {
 #[test]
 fn foot_contacts_follow_ground_not_time() {
     let mut p = Walk {
-        position: Vec2::new(-5.96, 2.),
+        position: Vec2::new(-5.96, 7.35),
         ..default()
     };
     p.walk(Vec2::NEG_Y, 0.46);
@@ -835,7 +810,7 @@ fn foot_contacts_follow_ground_not_time() {
     p.position = Vec2::new(0., -3.);
     p.walk(Vec2::NEG_Y, 0.32);
     assert_eq!(p.footfall.number, 1);
-    p.position = Vec2::new(1., -7.);
+    p.position = Vec2::new(-2.50, -12.);
     p.walk(Vec2::NEG_Y, 0.46);
     assert_eq!(
         p.footfall,
@@ -847,19 +822,19 @@ fn foot_contacts_follow_ground_not_time() {
     );
     p.walk(Vec2::ZERO, 10.);
     assert_eq!(p.footfall.number, 2);
-    p.position = Vec2::new(2.65, -55.32);
+    p.position = Vec2::new(-2.50, -23.95);
     p.walk(Vec2::NEG_Y, 7.);
     assert!(
-        (-55.48..-55.32).contains(&p.position.y),
+        (-24.11..-23.95).contains(&p.position.y),
         "edge of pier at {}",
         p.position.y
     );
     let before = p.footfall;
     p.walk(Vec2::NEG_Y, 1.);
     assert_eq!(p.footfall, before);
-    assert!(!clear(Vec2::new(6.7, -13.42)));
+    assert!(!clear(Vec2::new(-14.19, -12.50)));
     assert!(!clear(Vec2::new(4.4, -5.3)));
-    assert!(!clear(Vec2::new(-4.48, -3.49)));
+    assert!(!clear(Vec2::new(-4.48, -5.35)));
     assert!(!clear(Vec2::new(-4.48, 1.75)));
     assert!(!clear(Vec2::new(0., 5.46)));
 }

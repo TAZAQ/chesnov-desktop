@@ -1,8 +1,12 @@
 """Join the two guest buildings to the existing walkways. Run after lodges.py."""
 from math import atan2, hypot
+import numpy as np
 import cottage as c
 from cottage import box, line, tube, mat
 import exterior_detail as exterior
+import interior_detail as d
+from lodges import block
+from shore_grade import height as ground_height
 
 
 def larch(name, rgb):
@@ -46,60 +50,198 @@ def door(name, width, height, glazed):
     c.finish("house/"+name)
 
 
+# Landing heights are the tops of the boards. X and Z follow the scene axes.
+RISE, GOING, STEPS = .17, .30, 12
+MID = -STEPS*RISE
+LOW = 2*MID
+
+
 def crossings():
     c.begin()
-    timber = larch("Oiled larch", (.93, 1.04, 1.18))
-    dark = larch("Smoked larch", (.49, .53, .58))
+    weathered = [larch('Landing plank '+str(i), tone) for i,tone in enumerate(
+        [(.46,.547,.635),(.41,.498,.625),(.50,.595,.69)])]
+    timber = larch("Oiled larch", (.75,.79,.85))
+    dark = larch("Smoked larch", (.395,.426,.478))
     metal = c.black()
-    warm = mat("Amber opal", "ffe3b2", emit=[1., .57, .23])
+    iron = mat("Galvanized straps", "534f47", .68, .49)
+    warm = mat("Lantern diffuser", "ffe3b2", emit=[1.,.57,.23])
 
-    def boards(start, end, z, width, y, n):
-        step = (end-start)/n
+    def beam(m, a, b, depth, width, radius=.004):
+        # A local X axis follows the timber so the grain follows sloping cuts.
+        dx,dy,dz = (j-i for i,j in zip(a,b))
+        center = tuple((i+j)*.5 for i,j in zip(a,b))
+        length = hypot(dx,dz)
+        rot = c.rotation(yaw=atan2(-dz,dx),roll=atan2(dy,length))
+        d.box(m, center, (hypot(length,dy),depth,width),rot,radius,1)
+
+    def pile(x,z,head,size):
+        half = size*.5
+        # Sample all four corners, including the downhill side of each post.
+        grade = ground_height(x+np.array([-half,-half,half,half]),z+np.array([-half,half,-half,half]))
+        bottom = min(float(grade.min())-.38,head-.28)
+        block(dark,(x,(bottom+head)/2,z),(size,head-bottom,size))
+        if head+.09 > grade.min():
+            block(iron,(x,head-.024,z),(size+.012,.151,size+.014))
+            for side in (-1,1):
+                block(metal,(x,head-.044,z+side*(half+.011)),(.045,.044,.014))
+        return head-grade.max()
+
+    def supports(xs, zs, seat, knee, size=.205):
+        # Cap beams span the rows of piles, with a steel saddle at each joint.
+        # Short knee braces leave the ground between piles clear on the slope.
+        h = seat-.219
+        for j,z in enumerate(zs):
+            beam(dark,(xs[0]-.125,seat-.11,z),(xs[-1]+.125,seat-.11,z),.22,size)
+            for i,x in enumerate(xs):
+                opening = pile(x,z,h,size)
+                for side in (-1,1):
+                    if opening > .36 and 0 <= i+side < len(xs):
+                        offset = min(knee,opening-.06,abs(xs[i+side]-x)*.44)
+                        beam(timber,(x+side*.06,h-offset,z),(x+side*offset,h+.06,z),.13,.14)
+                if j == 0 and opening > .46 and len(zs)>1:
+                    length = min(knee,opening-.09,(zs[1]-zs[0])*.48)
+                    beam(timber,(x,h-length,z+.05),(x,h+.06,z+length),.132,.14)
+        for x in xs:
+            if len(zs) < 2:
+                continue
+            # Flush cross headers carry the joists where the decking turns.
+            beam(dark,(x,seat-.096,zs[0]),(x,seat-.096,zs[-1]),.194,.144)
+
+    def plank(x,y,z,length,depth,n,across_x):
+        size = (length,.044,depth) if across_x else (depth,.044,length)
+        material = weathered[(n*7+n//4)%len(weathered)]
+        d.box(material,(x,y-.022,z),size,np.eye(3),.0035,1)
+        # Recessed fasteners at each end of the board.
+        for s in (-1,1):
+            step = s*(length/2-.117)
+            for offset in (-.035,.035):
+                px,pz = (x+step,z+offset) if across_x else (x+offset,z+step)
+                c.quad(iron,*[(px+a,y+.0004,pz+b) for a,b in
+                              ((-.005,.005),(.005,.005),(.005,-.005),(-.005,-.005))])
+
+    def platform(x0,x1,z0,z1,y):
+        # Short boards cross the joists. Multiple platforms may share a seam.
+        across_x = x1-x0 <= z1-z0
+        length,run = sorted((x1-x0,z1-z0))
+        n = round(run/.15)
+        dx,dz = (x0+x1)/2,(z0+z1)/2
         for i in range(n):
-            x = start+step*(i+.5)
-            box(timber, (x, y-.024, z), (step-.004, .048, width), radius=.003)
-            for s in (-1, 1):
-                for dx in (-.033, .033):
-                    exterior.fixing(metal, (x+dx, y, z+s*(width/2-.117)), c.Y, .004)
-        for offset in (-1, 0, 1):
-            box(dark, ((start+end)/2, y-.132, z+offset*(width/2-.117)),
-                (end-start, .17, .108))
+            pos = ((i+.5)/n-.5)*run
+            x,z = (dx,dz+pos) if across_x else (dx+pos,dz)
+            plank(x,y,z,length,run/n-.005,i,across_x)
+        for t in np.linspace(.117,length-.117,1+round(length/.48)):
+            if across_x:
+                block(dark,(x0+t,y-.129,dz),(.094,.17,run))
+            else:
+                block(dark,(dx,y-.129,z0+t),(run,.17,.094))
+        for x in (x0+.018,x1-.018):
+            block(timber,(x,y-.134,dz),(.034,.178,z1-z0-.003))
+        for z in (z0+.018,z1-.018):
+            block(timber,(dx,y-.134,z),(x1-x0-.071,.178,.034))
 
-    def post(x, z, floor, lamp=False):
-        box(dark, (x, (floor+.28)/2, z), (.10, floor+1.6, .10))
-        box(metal, (x, floor+.94, z), (.12, .028, .12))
+    def post(x,z,y,lamp=False):
+        block(dark,(x,y+.408,z),(.10,1.176,.10))
+        block(iron,(x,y+.052,z),(.112,.107,.112))
+        block(metal,(x,y+1.007,z),(.132,.024,.132))
         if lamp:
-            box(warm, (x, floor+1.024, z), (.094, .145, .094))
-            box(metal, (x, floor+1.10, z), (.127, .02, .127))
-            for a in (-.047, .047):
-                for b in (-.047, .047):
-                    box(metal, (x+a, floor+1.02, z+b), (.008, .14, .008))
+            block(warm,(x,y+1.10,z),(.104,.164,.104))
+            for s in (-1,1):
+                for t in (-1,1):
+                    block(metal,(x+s*.051,y+1.10,z+t*.051),(.009,.17,.009))
+            block(metal,(x,y+1.19,z),(.139,.021,.139))
+            block(iron,(x,y+1.204,z),(.108,.011,.108))
 
-    def rail(z, x0, x1, y0, y1, n):
-        dx, dy = x1-x0, y1-y0
-        for h, d in [(.89, .089), (.18, .056)]:
-            box(timber, ((x0+x1)/2, h+(y0+y1)/2, z), (hypot(dx, dy), .055, d),
-                roll=atan2(dy, dx), radius=.005)
-        for i in range(1, n):
-            box(metal, (x0+i*dx/n, .536+y0+i*dy/n, z), (.021, .683, .021))
+    def rail(a,b):
+        x,y,z = a
+        dx,dy,dz = (j-i for i,j in zip(a,b))
+        for h,depth,width in [(.931,.067,.083),(.144,.055,.061)]:
+            beam(timber,(x,y+h,z),(x+dx,y+dy+h,z+dz),depth,width,.009)
+        n = max(1,round(hypot(dx,dz)/.123))
+        for i in range(1,n):
+            t = i/n
+            block(metal,(x+t*dx,y+t*dy+.536,z+t*dz),(.02,.762,.02))
 
-    boards(4.50, 6.46, -3.85, 1.80, 0., 14)
-    boards(-5.32, -4.25, -11.48, 1.94, -.12, 8)
-    for i in range(3):
-        x, y = -4.25+i*.283, -.22-.10*i
-        boards(x, x+.283, -11.48, 1.94, y, 2)
-        box(dark, (x+.26, y-.092, -11.48), (.03, .097, 1.914))
-    for side in (-1, 1):
-        z = -3.85+.855*side
-        post(5.52, z, 0., side == -1)
-        post(6.31, z, 0.)
-        rail(z, 4.50, 5.52, 0., 0., 8)
-        rail(z, 5.52, 6.31, 0., 0., 6)
-        z = -11.48+.902*side
-        post(-4.31, z, -.12, side == 1)
-        post(-3.48, z, -.42)
-        rail(z, -5.31, -4.31, -.12, -.12, 8)
-        rail(z, -4.31, -3.48, -.12, -.42, 6)
+    def flight(x,z,y,along_x):
+        def at(t,offset=0):
+            return (x-t,z+offset) if along_x else (x+offset,z-t)
+        # The landing is the twelfth step. Two larch boards make a tread.
+        for i in range(STEPS):
+            level = y-RISE*i
+            xx,zz = at(i*GOING-.016)
+            block(dark,(xx,level-.115,zz),
+                  (.032,.151,1.466) if along_x else (1.466,.151,.032))
+            if i == STEPS-1:
+                break
+            for j in (0,1):
+                xx,zz = at((i+(j+.5)/2)*GOING)
+                plank(xx,level-RISE,zz,1.50,GOING/2-.004,i*2+j,not along_x)
+        for off in (-.633,0,.633):
+            x0,z0 = at(-.021,off)
+            x1,z1 = at(3.321,off)
+            beam(dark,(x0,y-.308,z0),(x1,y+MID-.156,z1),.213,.103)
+        for off in (-.717,.717):
+            # Housed strings conceal the end grain and close the gaps beneath the guards.
+            x0,z0 = at(0,off)
+            x1,z1 = at(3.30,off)
+            beam(dark,(x0,y-.106,z0),(x1,y+MID-.09,z1),.333,.058)
+        # One transverse bearer under all three stringers at the midspan.
+        h = y+MID/2-.349
+        x0,z0 = at(1.65,-.703)
+        x1,z1 = at(1.65,.703)
+        beam(dark,(x0,h-.096,z0),(x1,h-.096,z1),.194,.152)
+        for off in (-.58,.58):
+            pile(*at(1.65,off),h-.191,.155)
+
+    # Terrace and high side of the bathhouse. No floating plinth on the lake side.
+    supports(np.linspace(-4.29,4.29,6),[-5.74,-4.06,-2.36],-.16,.78,.245)
+    supports([6.76,7.88,9.15,10.43,11.54],[-4.81,-2.70,-.65],-.807,.57,.225)
+
+    platform(4.5,6.50,-4.75,-2.95,0)
+    supports([4.75,6.25],[-4.59,-3.11],-.214,.57)
+    # Keep the south newel and cap just clear of the fully opened sauna handle.
+    for z,anchor,x in [(-4.705,-4.828,5.52),(-2.975,-2.872,5.31)]:
+        post(x,z,0,z < -4)
+        post(6.40,z,0)
+        rail((4.431,0,anchor),(x,0,z))
+        rail((x,0,z),(6.40,0,z))
+
+    # West landing ends at the porch newel just outside the living room.
+    platform(-6.70,-4.50,-4.85,-2.16,0)
+    supports([-6.52,-4.69],[-4.67,-3.50,-2.34],-.214,.53)
+    for z in (-4.778,-3.25,-2.21):
+        post(-6.65,z,0,z != -3.25)
+    rail((-6.65,0,-4.778),(-4.48,0,-4.778))
+    rail((-6.65,0,-3.25),(-6.65,0,-2.21))
+    rail((-6.65,0,-2.21),(-4.48,0,-2.21))
+    # Offset brackets tie the straight southern rail into the porch post.
+    for y in (.144,.931):
+        block(iron,(-4.48,y,-2.172),(.073,.076,.122))
+
+    # The lower landing wraps around the second run, open to the kitchen at x=-13.
+    platform(-13,-10,-4.7,-3.2,MID)
+    platform(-13,-11.5,-7.7,-4.7,MID)
+    supports([-12.83,-11.67,-10.17],[-4.53,-3.37],MID-.214,.45)
+    supports([-12.83,-11.67],[-7.53,-6.14,-4.87],MID-.214,.48)
+    flight(-6.7,-3.95,0,True)
+    flight(-10.75,-4.7,MID,False)
+    for x,z in [(-12.95,-3.25),(-11.55,-3.25),(-10.05,-3.25),(-10.05,-4.65),
+                (-12.95,-7.65),(-11.55,-7.65),(-11.55,-6.15),(-11.55,-4.65)]:
+        post(x,z,MID,(x,z) in [(-10.05,-4.65),(-11.55,-7.65)])
+    rail((-12.95,MID,-3.25),(-11.55,MID,-3.25))
+    rail((-11.55,MID,-3.25),(-10.05,MID,-3.25))
+    rail((-12.95,MID,-7.65),(-11.55,MID,-7.65))
+    rail((-11.55,MID,-7.65),(-11.55,MID,-6.15))
+    rail((-11.55,MID,-6.15),(-11.55,MID,-4.65))
+
+    for z in (-4.65,-3.25):
+        post(-8.35,z,MID/2)
+        rail((-6.65,0,-4.778 if z < -4 else z),(-8.35,MID/2,z))
+        rail((-8.35,MID/2,z),(-10.05,MID,z))
+    for x in (-11.45,-10.05):
+        post(x,-6.35,MID*1.5)
+        post(x,-8.,LOW,x > -11)
+        rail((-11.55 if x < -11 else x,MID,-4.65),(x,MID*1.5,-6.35))
+        rail((x,MID*1.5,-6.35),(x,LOW,-8.))
     c.finish("house/crossings")
 
 

@@ -118,9 +118,9 @@ impl Room {
         // The small cabins have no openings into the main house. Fade the
         // outdoor stereo bed with distance from their own open doorway.
         self.shelter_target = if crate::garden::cookhouse(ear.xz()) {
-            0.72 - 0.60 * (1. - self.closed[2]) / (1. + ear.xz().distance(Vec2::new(6.52, -3.85)))
+            0.72 - 0.60 * (1. - self.closed[2]) / (1. + ear.xz().distance(Vec2::new(-13.07, -5.50)))
         } else if crate::garden::banya(ear.xz()) {
-            0.81 - 0.69 * (1. - self.closed[3]) / (1. + ear.xz().distance(Vec2::new(-5.37, -11.48)))
+            0.81 - 0.69 * (1. - self.closed[3]) / (1. + ear.xz().distance(Vec2::new(6.57, -3.72)))
         } else {
             0.
         };
@@ -181,8 +181,8 @@ mod tests {
     #[test]
     fn each_annex_has_its_own_exterior_door() {
         for (i, p) in [
-            (2, Vec3::new(6.82, 1.56, -3.85)),
-            (3, Vec3::new(-5.66, 1.44, -11.48)),
+            (2, Vec3::new(-13.37, -0.48, -5.50)),
+            (3, Vec3::new(6.86, 1.56, -3.72)),
         ] {
             let level = |door| {
                 let mut room = Room::default();

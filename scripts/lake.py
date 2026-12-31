@@ -15,8 +15,32 @@ from cottage import f
 assets = c.root.parent
 source = (assets.parent / "src/lake.rs").read_text("utf8")
 WATER = float(re.search(r"WATER_Y: f32 = ([-.\d]+)", source)[1])
-route = np.array(re.findall(r"Vec2::new\(([-.\d]+), -([.\d]+)\)",
-                            source.split("pub const ROUTE:")[1].split("];")[0]), float)
+# Control points in the source lake mesh before the foreshore translation.
+route = np.array([
+    (-3.36, 20.4),
+    (-3.84, 21.05),
+    (-4.11, 21.78),
+    (-4.48, 22.66),
+    (-5.18, 24.1),
+    (-5.3, 25.1),
+    (-4.92, 26.14),
+    (-3.94, 27.13),
+    (1.86, 29.94),
+    (2.94, 30.97),
+    (3.21, 32.0),
+    (2.88, 33.08),
+    (1.98, 34.04),
+    (-2.87, 36.97),
+    (-3.8, 38.03),
+    (-4.02, 39.13),
+    (-3.66, 40.27),
+    (-2.67, 41.3),
+    (1.11, 44.41),
+    (2.51, 46.23),
+    (2.65, 47.7),
+    (2.65, 49.),
+    (2.65, 55.32),
+], float)
 pier_x = route[-1, 0]
 split = 39.5
 rng = random.Random(4655)
@@ -440,7 +464,7 @@ def occlusion(xs,ds):
     return mix(1,shade.clip(.25,1),smooth(0,.82,abs(ds-split))[:,None]).ravel()
 
 
-def ground(shore):
+def ground(shore, courtyard=False):
     # Spend vertices in the walking corridor. Coarser rings keep the far shore cheap.
     xs = np.r_[np.arange(-72,-20,.9),np.arange(-20,-10,.25),np.linspace(-10,15,301),
                np.arange(15.25,22,.25),np.arange(22,77,.9)]
@@ -449,16 +473,25 @@ def ground(shore):
     if shore:
         xs = np.r_[np.arange(-148,-72,2.2),xs,np.arange(78,149,2.2)]
         ds = np.r_[ds,np.arange(174,235,2.2)]
+    if courtyard:
+        import shore_grade as site
+        # Stitch the new slope to the surviving row behind the buildings.
+        ds = np.r_[np.linspace(site.DZ-site.rim()[2,0],split,144,endpoint=False),ds]
+        xs = np.sort(np.r_[xs,site.rim()[0]-site.DX])
+        xs = xs[np.r_[True,np.diff(xs)>.0005]]
     x, d = np.meshgrid(xs, ds)
     path = trail(x, d)
     y = surface(x,d,path)
+    if courtyard:
+        y = site.grade(x,d,y)
     if shore:
         bake_depth(xs,ds,y)
     dd, dx = np.gradient(y, ds, xs)
     assert (np.diff(xs)>0).all() and (np.diff(ds)>0).all() and np.isfinite(y).all()
     # Both files share the same derivative at the cut.
     lo,hi = split-.08,split+.08
-    dd[0 if shore else -1] = (surface(xs,hi,trail(xs,hi))-surface(xs,lo,trail(xs,lo)))/.16
+    if not courtyard:
+        dd[0 if shore else -1] = (surface(xs,hi,trail(xs,hi))-surface(xs,lo,trail(xs,lo)))/.16
     normal = np.stack([-dx, np.ones_like(y), dd], -1).reshape(-1, 3)
     normal /= np.linalg.norm(normal, axis=1, keepdims=True)
     pos = np.stack([x,y,-d], -1).reshape(-1, 3)
@@ -474,6 +507,11 @@ def ground(shore):
     dist = bank(x, d)
     bay = cove(x,d)+grain*.087
     cover = smooth(1.046,.826,bay) if shore else np.zeros_like(x)
+    if courtyard:
+        cover = mix(cover,site.sand(x+site.DX,site.DZ-d+.16*grain),smooth(-14.,-11.,site.DZ-d))
+        cover = np.maximum(cover,site.cookout_path(x+site.DX,site.DZ-d+.16*grain))
+        bay = 1.4 - .75*cover
+        r = np.full_like(r,8.)
     beach = cover[tri].min(axis=1) >= 1.
     # Match the hue of stock forest soil. The floor pales where walkers wore away the moss.
     patches_of_moss = smooth(-.61,.68,np.sin(.89*x+.39*d)+.67*np.sin(d*1.14-.47*x)+grain)
@@ -497,6 +535,15 @@ def ground(shore):
     sand *= (1+.094*grain+.064*np.cos(.59*x+.9*d)+.045*np.sin(11*wash+grain))[:,None]
     sand *= (1-.42*smooth(1.12,.42,abs(x-pier_x))*smooth(48.18,48.88,d))[:,None]
     moss = mix(moss, earth*.87, smooth(1.13,.97,bay)[:,None])
+    if courtyard:
+        wx,wz = x+site.DX,site.DZ-d
+        # Preserve a little filtered shade beneath the decks even at noon.
+        shadow = site.patch(wx,wz,-4.52,4.52,-5.75,-1.92,1.1)
+        shadow = np.maximum(shadow,site.patch(wx,wz,-6.68,-4.46,-4.7,1.65,.83))
+        shadow = np.maximum(shadow,site.patch(wx,wz,6.43,11.91,-4.98,-.38,1.2))
+        moss *= (1.-.53*shadow)[:,None]
+        at = site.rim()
+        moss = mix(moss,np.stack([np.interp(wx,at[0],ch) for ch in at[3:6]],1),smooth(3.8,site.SEAM,wz)[:,None])
     if shore:
         # Pale, dry hummocks on the knoll and cooler undergrowth behind.
         ledge = np.exp(-((x+26)/20)**2 - ((d-88)/12)**2)
@@ -512,6 +559,10 @@ def ground(shore):
     garden_uv = np.stack([np.interp(x,row1[0],ch) for ch in rim_uv],1)/.39
     garden_uv[:,1] += d-22.675
     uv = mix(garden_uv,warped,smooth(22.85,25,d)[:,None])
+    if courtyard:
+        back_uv = np.stack([np.interp(wx,at[0],ch) for ch in at[6:]],1)/.39
+        back_uv[:,1] += site.SEAM-wz
+        uv = mix(uv,back_uv,smooth(3.7,site.SEAM,wz)[:,None])
     def section(name, tris, mat, colour, scale, lift=0):
         patches(name, mat, tris, POSITION=pos+[0,lift,0], NORMAL=normal,
                 TEXCOORD_0=uv*scale, COLOR_0=colour.clip(0,1))
@@ -702,7 +753,7 @@ def deciduous_groves():
             placed.append((x,d))
     assert placed
 
-def heath():
+def heath(courtyard=False):
     # Clusters of low Vaccinium-like foliage follow shallow pockets in the rock
     # and columns of light on the wooded side of the final switchback.
     r=random.Random(920)
@@ -719,6 +770,13 @@ def heath():
     path=trail(x,d)
     y=surface(x,d,path)
     keep=(y>WATER+.11)&(path[0]>1.45)&(cove(x,d)>1.17)&(d>39.6)
+    if courtyard:
+        # Leave the paved cookout and its beach entrance clear, including
+        # the outermost branches of this batched ground cover.
+        import shore_grade as site
+        wx,wz = x+site.DX,site.DZ-d
+        keep &= (d>45.6) & ~((wx>-23.) & (wx< -11.) & (wz> -18.))
+        keep &= site.cookout_path(wx,wz)<.01
     for x,d,y in zip(x[keep],d[keep],y[keep]):
         dry=d>65 or .31*sin(.82*x)+sin(1.33*d)>.5
         h=sample(.16,.42) if not dry else sample(.1,.26)
@@ -1063,7 +1121,7 @@ def waterline():
             yield x,d,local.uniform(.32,.75)*(1+.22*patch),"rush"
 
 
-def shingle(shore):
+def shingle(shore, courtyard=False):
     # Small worn stepping stones shallowly buried along a run of loose gravel.
     t = np.linspace(20.4,48,900)
     x = np.interp(t,route[:,1],route[:,0])
@@ -1085,7 +1143,7 @@ def shingle(shore):
         stones.extend((x,d,r) for x,d,r,kind in waterline() if kind=="rock")
     pts,indices,colour,normal = [],[],[],[]
     for x,d,radius in stones:
-        if (d>=split) != shore:
+        if (d>=split) != shore or (courtyard and d<46.7):
             continue
         off,angle = len(pts),rnd(0,tau)
         stone = np.array(rng.choice([[1,.92,.78],[.72,.86,1],[1,.74,.57]]))*rnd(.24,.86)
@@ -1299,7 +1357,7 @@ def ridge_atlas():
                                 alphaMode="MASK",alphaCutoff=.41,pbrMetallicRoughness=pbr))
 
 
-def ridge():
+def ridge(courtyard=False):
     rng.seed(4657)
     mat = ridge_atlas()
     rng.seed(4658)
@@ -1314,8 +1372,13 @@ def ridge():
     inland = bank(x,d)
     dist = np.hypot(x-pier_x,d-53)
     keep = ((d>=48)&(dist>16)&(inland>1.15)&(inland<77.)) | ((d<48)&(abs(x)>16)&(abs(x)<32))
+    if courtyard:
+        keep &= (d>=48) | ((d>26.) & (abs(x-2.65)>25))
     x,d,dist = x[keep],d[keep],dist[keep]
     h = surface(x,d,trail(x,d))
+    if courtyard:
+        import shore_grade as site
+        h = site.grade(x,d,h)
     idx,pos,norm,uv,colors,bend = [],[],[],[],[],[]
     for x,d,r,y,b in zip(x,d,dist,h,inland[keep]):
         den,age = stand(x,d,b)

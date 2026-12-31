@@ -350,7 +350,7 @@ fn cloud_layers() {
     ));
     std::fs::create_dir_all("target/lake").unwrap();
     *app.world_mut().resource_mut::<Walk>() = Walk {
-        position: Vec2::new(2.65, -52.7),
+        position: Vec2::new(-2.50, -21.33),
         yaw: 0.17,
         pitch: 0.14,
         hud: false,
@@ -438,9 +438,9 @@ fn lake_tilt() {
         let series = |app: &mut App, stage: &str| {
             let mut samples = Vec::new();
             for (name, x, z, yaw, pitch, top, bottom) in [
-                ("level", 0.1, -29.1, 0., -0.12, 45, 57),
-                ("tilt", 0.1, -29.1, 0., -0.32, 30, 44),
-                ("pier", 2.65, -52.7, 0.17, -0.24, 48, 70),
+                ("level", -2.5, -12.8, 0., -0.12, 45, 57),
+                ("tilt", -2.5, -12.8, 0., -0.32, 30, 44),
+                ("pier", -2.50, -21.33, 0.17, -0.24, 48, 70),
             ] {
                 *app.world_mut().resource_mut::<Walk>() = Walk {
                     position: Vec2::new(x, z),
@@ -503,12 +503,10 @@ fn first_descent() {
     let mut csv = String::from("frame,x,z,milliseconds,pending,meshes,images,materials\n");
     let mut times = Vec::new();
     let mut route = vec![
-        Vec2::new(-1.3, -9.6),
-        Vec2::new(-1.36, -11.2),
-        Vec2::new(-2.60, -13.7),
-        Vec2::new(-2.52, -15.0),
-        Vec2::new(-0.76, -16.98),
-        Vec2::new(-0.48, -18.31),
+        Vec2::new(0., 1.),
+        Vec2::new(0., -3.95),
+        Vec2::new(-5.65, -3.95),
+        Vec2::new(-10.75, -3.95),
     ];
     route.extend_from_slice(lake::ROUTE);
     let home = route.iter().rev().skip(1).copied().collect::<Vec<_>>();
@@ -566,15 +564,15 @@ fn measure_lake() {
         handle,
         "target/lake",
         &[
-            ("uphill", -4.92, -26.14, 2.92, 0.02, Day),
-            ("trail", -4.92, -26.14, -1.02, -0.21, Day),
-            ("bay", -3.93, -39.89, -0.56, -0.21, Day),
-            ("along", 7.3, -47., 1.36, -0.21, Day),
-            ("beach", 2.65, -55.32, std::f32::consts::PI, -0.2, Day),
-            ("dawn", 2.65, -52.7, 0.17, -0.15, Dawn),
-            ("day", 2.65, -52.7, 0.17, -0.15, Day),
-            ("sunset", 2.65, -52.7, 0.17, -0.15, Sunset),
-            ("night", 2.65, -52.7, 0.17, -0.15, Dusk),
+            ("uphill", -10.75, -9.05, 2.92, 0.02, Day),
+            ("trail", -10.75, -6.4, -0.57, -0.21, Day),
+            ("bay", -11.82, -11.4, -0.56, -0.21, Day),
+            ("along", 2.15, -15.63, 1.36, -0.21, Day),
+            ("beach", -2.50, -23.95, std::f32::consts::PI, 0.21, Day),
+            ("dawn", -2.50, -21.33, 0.17, -0.15, Dawn),
+            ("day", -2.50, -21.33, 0.17, -0.15, Day),
+            ("sunset", -2.50, -21.33, 0.17, -0.15, Sunset),
+            ("night", -2.50, -21.33, 0.17, -0.15, Dusk),
         ],
     );
 }
@@ -592,19 +590,19 @@ fn measure_realism() {
             ("desk", -1.02, 2.26, 1.16, -0.37, Day),
             ("loft", 0.1, -0.84, -2.97, -0.14, Sunset),
             ("sleep", -2.93, 5.59, -2.85, -0.4, Day),
-            ("kitchen", 7.12, -3.1, -1.24, -0.19, Day),
+            ("kitchen", -13.77, -6.25, 1.90, -0.19, Day),
             ("porch", 0., -5.46, 0.4, -0.16, Day),
             ("house", -5.7, 11., -0.85, 0.10, Day),
             ("garden", -3.4, -8.97, -0.81, -0.1, Day),
-            ("pines", -4.92, -26.14, -1.02, -0.21, Day),
-            ("descent", -3.93, -39.89, -0.56, -0.21, Day),
-            ("boats", -2.66, -44.86, 0.75, -0.15, Day),
-            ("lounger", 5.35, -45.65, -1.03, -0.34, Day),
-            ("pier", 2.5, -46.40, 0.15, -0.10, Day),
-            ("near", 2.65, -53.1, 1.49, -0.30, Day),
-            ("bay", 2.65, -52.7, 0.17, -0.15, Dawn),
-            ("evening", 2.65, -52.7, 0.17, -0.15, Sunset),
-            ("night", -1.95, -40.63, -0.56, -0.18, Dusk),
+            ("pines", -10.75, -6.4, -0.57, -0.21, Day),
+            ("descent", -11.82, -11.4, -0.56, -0.21, Day),
+            ("boats", -7.81, -13.49, 0.75, -0.15, Day),
+            ("lounger", 0.20, -14.28, -1.03, -0.34, Day),
+            ("pier", -2.65, -15.03, 0.15, -0.10, Day),
+            ("near", -2.50, -21.73, 1.49, -0.30, Day),
+            ("bay", -2.50, -21.33, 0.17, -0.15, Dawn),
+            ("evening", -2.50, -21.33, 0.17, -0.15, Sunset),
+            ("night", -7.10, -9.26, -0.56, -0.18, Dusk),
         ],
     );
 }
@@ -619,21 +617,27 @@ fn measure_courtyard() {
         handle,
         "target/courtyard",
         &[
-            ("terrace", -2.72, -2.55, -0.95, -0.08, Day),
+            ("pier", -2.50, -23.60, 3.09, 0.19, Sunset),
+            ("court", -2.50, -17.11, 3.09, 0.23, Day),
+            ("side", -6.91, -15.44, 2.71, 0.20, Sunset),
+            ("terrace", -0.30, -5.23, 0.14, -0.21, Day),
             ("bridge", 2.42, -4.11, -1.60, -0.03, Sunset),
-            ("kitchen", 6.96, -2.42, -1.02, -0.19, Day),
-            ("table", 9.91, -3.25, 0.63, -0.19, Sunset),
-            ("court", 0.1, -10.26, -2.80, 0.07, Day),
-            ("banya", -1.51, -9.19, 1.04, 0.08, Sunset),
-            ("foyer", -5.69, -11.45, 1.17, -0.12, Day),
-            ("wash", -8.13, -11.35, 1.25, -0.18, Day),
-            ("steam", -7.24, -12.95, 0.59, -0.21, Day),
-            ("stove", -8.87, -13.49, -1.41, -0.18, Dusk),
+            ("steps", -5.75, -3.95, 1.33, -0.33, Dawn),
+            ("cookout", -6.40, -16.12, 1.99, 0.04, Sunset),
+            ("gazebo", -12.18, -14.64, 2.01, -0.06, Day),
+            ("grill", -17.32, -13.46, 2.92, -0.14, Day),
+            ("embers", -17.04, -12.06, -0.83, -0.17, Sunset),
+            ("bywater", -18.03, -12.95, -0.55, -0.14, Day),
+            ("landing", -10.75, -3.95, 1.05, -0.08, Day),
+            ("kitchen", -13.51, -6.93, 2.12159, -0.19, Day),
+            ("table", -16.46, -6.10, 3.77159, -0.19, Sunset),
+            ("foyer", 6.89, -3.75, 4.31159, -0.12, Day),
+            ("wash", 9.33, -3.85, 4.39159, -0.18, Day),
+            ("steam", 8.44, -2.25, 3.73159, -0.21, Day),
+            ("stove", 10.07, -1.71, 1.73159, -0.18, Dusk),
             ("nook", 3.37, 6.99, -1.85, -0.27, Day),
-            ("gallery", 1.97, 4.0, -1.62, -0.16, Day),
-            ("lights", -2.69, -11.50, 1.32, 0.09, Dusk),
-            ("trail", -1.63, -11.04, 0.12, -0.07, Dawn),
-            ("lake", 2.65, -52.7, 0.17, -0.16, Day),
+            ("lights", -2.50, -21.50, 3.08, 0.20, Dusk),
+            ("lake", -2.50, -21.33, 0.17, -0.16, Day),
         ],
     );
 }
@@ -696,9 +700,9 @@ fn measure_sweeps(mut app: App, handle: Handle<Image>, dir: &str, views: &[ViewS
 }
 
 // Use asynchronous compilation like the interactive app. Inspect the very
-// first frame after crossing each streaming boundary, before any warmup.
+// first frame stepping through the terrace doors, before any warmup.
 #[test]
-#[ignore = "check lighting on both sides of the lake streaming thresholds"]
+#[ignore = "check lighting while walking out onto the terrace"]
 fn check_lake_light() {
     let (mut app, handle) = after_opening();
     let brightness = |app: &mut App| {
@@ -720,9 +724,9 @@ fn check_lake_light() {
     ));
     // A subpixel step across the gate isolates the mode change from parallax
     // of the close leaves. Test both the default setting and the calm forest.
-    let threshold = crate::garden::TRAILHEAD + 2.;
+    let threshold = crate::walk::WINDOWS;
     for wind in [true, false] {
-        app.world_mut().resource_mut::<Walk>().position.y = -9.99;
+        app.world_mut().resource_mut::<Walk>().position.y = -1.75;
         app.update();
         *app.world_mut().resource_mut::<Walk>() = Walk {
             position: Vec2::new(-0.56, threshold + 0.0001),
@@ -746,7 +750,7 @@ fn check_lake_light() {
         let mut frames = vec![snapshot(&mut app, &handle)];
         for offset in 0..4 {
             if offset != 0 {
-                app.world_mut().resource_mut::<Walk>().position.y = -9.99;
+                app.world_mut().resource_mut::<Walk>().position.y = -1.75;
                 app.update();
                 app.world_mut().resource_mut::<Walk>().position.y = threshold + 0.0001;
                 for _ in 0..24 {
@@ -803,8 +807,8 @@ fn check_lake_light() {
         }
     }
     for (name, x, from, to) in [
-        ("descend", -0.5, -18.39, -18.41),
-        ("return", -1., -10.01, -9.99),
+        ("descend", -0.5, -1.99, -2.01),
+        ("return", -1., -2.01, -1.99),
     ] {
         *app.world_mut().resource_mut::<Walk>() = Walk {
             position: Vec2::new(x, from),
@@ -854,7 +858,7 @@ fn lake_round_trip() {
             .map(|s| s.linear_steps)
     };
     let mesh = resident(&mut app).unwrap();
-    // Hiding the water while in the garden must not remove the skyline.
+    // The trees and the shore must be resident even at the desk.
     {
         let w = app.world_mut();
         let id = w.query_filtered::<Entity, With<Shore>>().single(w).unwrap();
@@ -876,17 +880,20 @@ fn lake_round_trip() {
             .unwrap()
             != Visibility::Hidden
     };
-    assert!(!visible(&mut app));
+    assert!(visible(&mut app));
     assert!(ssr_steps(&mut app).is_some());
     *app.world_mut().resource_mut::<Walk>() = Walk {
-        position: Vec2::new(-0.76, -16.98),
+        position: Vec2::new(0., 0.),
         hud: false,
         ..default()
     };
-    let mut loaded = None;
-    for &p in [Vec2::new(-0.48, -18.31)]
-        .iter()
-        .chain(ROUTE.iter().take(9))
+    for &p in [
+        Vec2::new(0., -3.95),
+        Vec2::new(-5.65, -3.95),
+        Vec2::new(-10.75, -3.95),
+    ]
+    .iter()
+    .chain(ROUTE.iter())
     {
         for _ in 0..120 {
             {
@@ -899,17 +906,13 @@ fn lake_round_trip() {
                 walk.walk(Vec2::NEG_Y, 1.8 / 30.);
             }
             app.update();
-            if loaded.is_none() && visible(&mut app) {
-                loaded = Some(app.world().resource::<Walk>().position);
-            }
+            assert!(visible(&mut app));
         }
         assert!(
             app.world().resource::<Walk>().position.distance(p) < 0.06,
             "blocked on approach to {p}"
         );
     }
-    let at = loaded.expect("shore not present before the second bend");
-    assert!(at.y <= crate::garden::TRAILHEAD + 2. && at.y > crate::garden::TRAILHEAD);
     assert_eq!(resident(&mut app), Some(mesh));
     assert!(ssr_steps(&mut app).is_none());
     let sky_orientation = |app: &mut App| {
@@ -930,7 +933,7 @@ fn lake_round_trip() {
         ("lake-night", walk::Light::Dusk),
     ] {
         *app.world_mut().resource_mut::<Walk>() = Walk {
-            position: Vec2::new(2.65, -52.7),
+            position: Vec2::new(-2.50, -21.33),
             yaw: 0.17,
             pitch: -0.15,
             hud: false,
@@ -972,19 +975,24 @@ fn lake_round_trip() {
     }
     assert_eq!(resident(&mut app), Some(mesh));
     assert!(ssr_steps(&mut app).is_none());
-    app.world_mut().resource_mut::<Walk>().position.y = -9.99;
+    app.world_mut().resource_mut::<Walk>().position.y = -1.75;
     app.update();
     assert_eq!(ssr_steps(&mut app), Some(48));
     app.world_mut().resource_mut::<Walk>().position = Vec2::new(0., -3.);
     for _ in 0..12 {
         app.update();
     }
-    assert!(!visible(&mut app));
+    assert!(visible(&mut app));
     assert_eq!(resident(&mut app), Some(mesh));
     let mut walk = app.world_mut().resource_mut::<Walk>();
     walk.position = ROUTE[0];
     walk.yaw = std::f32::consts::PI;
-    app.update();
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_millis(100),
+    ));
+    for _ in 0..22 {
+        app.update();
+    }
     assert!(visible(&mut app));
     assert_eq!(resident(&mut app), Some(mesh));
     let w = app.world_mut();
@@ -2192,7 +2200,7 @@ fn excursion(tour: bool) -> Vec<Walk> {
             378..558 if tour => {
                 let a = (t - 6.3) / 3.;
                 (
-                    v(6.16 - 0.20 * a * a, 4.84 - 5.26 * a),
+                    v(6.16 + 0.02 * a, 10.12 - 4.55 * a),
                     0.157 - 0.13 * ease(6.7, 9.3),
                     -0.249 + 0.15 * a,
                 )
@@ -2200,7 +2208,7 @@ fn excursion(tour: bool) -> Vec<Walk> {
             558..816 if tour => {
                 let a = ease(9.05, 13.07);
                 (
-                    v(-0.74 - 2.53 * a, -18.68 - 1.56 * a),
+                    v(-2.50, -18.65 - 4.50 * a),
                     1.06 - 0.58 * ease(10.03, 13.48),
                     -0.468 + 0.325 * ease(11.02, 13.42),
                 )
@@ -2208,7 +2216,7 @@ fn excursion(tour: bool) -> Vec<Walk> {
             816..996 if tour => {
                 let a = ease(13.71, 16.62);
                 (
-                    v(-6.47 + 3.03 * a, -2.735),
+                    v(-6.15 + 2.71 * a, -2.735),
                     -1.565 - 0.111 * a,
                     -0.94 + 0.883 * ease(13.8, 16.04),
                 )
@@ -2241,7 +2249,7 @@ fn excursion(tour: bool) -> Vec<Walk> {
             378..558 => {
                 let a = (t - 6.3) / 3.;
                 (
-                    v(-5.89, 2.131 - 5.07 * a),
+                    v(-5.90, 8.80 - 3.27 * a),
                     -0.04 - 0.20 * ease(7.7, 9.3),
                     -0.12 - 0.113 * ease(7.7, 9.3),
                 )
@@ -2249,18 +2257,15 @@ fn excursion(tour: bool) -> Vec<Walk> {
             558..816 => {
                 let a = (t - 9.3) / 4.3;
                 (
-                    v(
-                        -5.824 + 4.87 * a - 0.29 * (a * std::f32::consts::TAU).sin(),
-                        -5.64 - 4.444 * a - 0.849 * (a * std::f32::consts::PI).sin(),
-                    ),
-                    -0.293 - 0.968 * ease(9.3, 12.76),
-                    -0.226 + 0.148 * ease(10.43, 13.43),
+                    v(-10.75, -3.95 - 6.39 * a),
+                    -0.07 - 0.58 * ease(9.3, 12.76),
+                    -0.35 + 0.23 * ease(10.43, 13.43),
                 )
             }
             816..996 => {
                 let a = ease(13.13, 16.6);
                 (
-                    v(2.568 + 3.455 * a, -10.03 - 2.126 * a * a),
+                    v(-9.28 + 3.455 * a, -10.90 - 1.45 * a * a),
                     -0.914 + 0.294 * a,
                     0.011 - 0.139 * a,
                 )
@@ -2268,7 +2273,7 @@ fn excursion(tour: bool) -> Vec<Walk> {
             996..1176 => {
                 let a = ease(16.44, 19.81);
                 (
-                    v(2.56 - 2.33 * a, -12.97 + 1.079 * a),
+                    v(-2.50, -20.72 + 2.05 * a),
                     2.84 + 0.238 * a,
                     0.157 - 0.116 * a,
                 )
@@ -2277,11 +2282,7 @@ fn excursion(tour: bool) -> Vec<Walk> {
                 let a = ease(19.05, 22.58);
                 visitor.light = walk::Light::Dusk;
                 visitor.lit = true;
-                (
-                    v(-1.79 + 1.78 * a, -12.92 + 0.35 * a),
-                    3.341 - 0.178 * a,
-                    0.115,
-                )
+                (v(-2.50, -20.72 - 1.80 * a), 3.341 - 0.178 * a, 0.115)
             }
         };
         visitor.yaw = yaw;

@@ -377,9 +377,9 @@ fn present(
     } else if garden::cookhouse(walk.position) {
         "Летняя кухня     /     M   Звук     ·     R   Домой     ·     Esc   Выйти"
     } else if garden::banya(walk.position) {
-        if walk.position.x < -8.37 && walk.position.y > -13.04 {
+        if walk.position.x > 9.57 && walk.position.y < -2.16 {
             "Душевая     /     M   Звук     ·     R   Домой     ·     Esc   Выйти"
-        } else if walk.position.y < -12.68 {
+        } else if walk.position.y > -2.52 {
             "Парная     /     M   Звук     ·     R   Домой     ·     Esc   Выйти"
         } else {
             "Баня     /     M   Звук     ·     R   Домой     ·     Esc   Выйти"

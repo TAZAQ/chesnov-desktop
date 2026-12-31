@@ -60,15 +60,18 @@ impl Leaf {
     }
     fn pose(&self, t: f32) -> Transform {
         let t = t * t * (3. - 2. * t);
-        let (radius, degrees): (f32, f32) = match self.which {
-            0 => (0.646, 90.),
-            2 => (0.558, 163.),
-            3 => (0.459, 163.),
-            4 | 5 => (0.585, 90.),
-            6 | 7 => (0.47, -90.),
-            _ => return self.open * Transform::from_xyz(1.545 * t, 0., 0.),
+        // Local pin centres. The projecting barrels let the two interior
+        // doors fold right back along the wall while seating in the rebate.
+        let (offset, radius, degrees): (f32, f32, f32) = match self.which {
+            0 => (-0.058, 0.625, 90.),
+            2 => (-0.043, 0.558, 163.),
+            3 => (-0.043, 0.459, 163.),
+            4 => (0., 0.585, -90.),
+            5 => (0., 0.585, 90.),
+            6 | 7 => (0., 0.47, -90.),
+            _ => return self.open * Transform::from_xyz(crate::walk::OPENING * t, 0., 0.),
         };
-        let hinge = self.open.transform_point(Vec3::Z * radius);
+        let hinge = self.open.transform_point(Vec3::new(offset, 0., radius));
         let spin = Quat::from_rotation_y(-degrees.to_radians() * t);
         Transform::from_translation(hinge + spin * (self.open.translation - hinge))
             .with_rotation(spin * self.open.rotation)
@@ -99,10 +102,10 @@ pub(crate) fn near(w: &Walk) -> Option<usize> {
         (0, Vec2::new(garden::DOOR, BACK), 1.86),
         (2, Vec2::new(-1.992, 5.135), 1.92),
         (3, Vec2::new(3.31, 6.99), 1.8),
-        (4, Vec2::new(6.52, -3.85), 1.78),
-        (5, Vec2::new(-5.37, -11.48), 1.64),
-        (6, Vec2::new(-8.37, -11.33), 1.53),
-        (7, Vec2::new(-7.20, -12.68), 1.43),
+        (4, Vec2::new(-13.07, -5.50), 1.78),
+        (5, Vec2::new(6.57, -3.72), 1.64),
+        (6, Vec2::new(9.57, -3.87), 1.53),
+        (7, Vec2::new(8.40, -2.52), 1.43),
     ]
     .into_iter()
     .filter_map(|(id, center, reach)| {
@@ -378,40 +381,62 @@ fn paint(
 
 #[test]
 fn doors_meet_and_hinge_stays_still() {
-    let mut centers = vec![];
-    for s in [-1., 1.] {
-        let pose = Transform::from_xyz(2.315 * s, 0., -1.876).with_rotation(Quat::from_rotation_y(
-            if s > 0. { std::f32::consts::PI } else { 0. },
-        ));
-        centers.push(
-            Leaf::from_part("slider-left", pose)
-                .unwrap()
-                .pose(1.)
-                .translation,
-        );
+    let from_layout = |name| {
+        let (open, body) = crate::world::baked_door(name);
+        (Leaf::from_part(name, open).unwrap(), body)
+    };
+    for (name, side) in [("slider-left", -1.), ("slider-right", 1.)] {
+        let (leaf, body) = from_layout(name);
+        assert!(leaf.open.translation.x.abs() + body.half().x < 2.997);
+        let edge = leaf.pose(1.).translation.x * side - body.half().x;
+        assert!((0.0..0.001).contains(&edge));
     }
-    assert!((centers[0].distance(centers[1]) - 1.54).abs() < 0.001);
-    let leaf = Leaf::from_part(
-        "door",
-        Transform::from_xyz(3.096, 0., 9.621)
-            .with_rotation(Quat::from_rotation_y(std::f32::consts::PI)),
-    )
-    .unwrap();
-    assert!(leaf.open.translation.z > BACK + 0.9);
-    let hinge = Vec3::Z * 0.646;
-    for i in 0..=50 {
-        let pose = leaf.pose(i as f32 / 50.);
-        assert!(
-            pose.transform_point(hinge)
-                .distance(leaf.open.transform_point(hinge))
-                < 0.001
-        );
+    // From the casing geometry, in metres. Only check lateral clearance
+    // inside the jamb, since open room doors fold back along the wall.
+    #[rustfmt::skip]
+    let openings = [
+        // leaf, local pin, closed centre, spans X, clear half-width, depth, lintel
+        ("door",          [-0.058,0.,0.625], [  2.46,  8.968], true,  0.650,  8.8925..=9.082, 2.3605),
+        ("bedroom-door",  [-0.043,0.,0.558], [ -1.992, 5.077], true,  0.564,   5.050..=5.220, 2.364),
+        ("library-door",  [-0.043,0.,0.459], [  3.252, 6.99 ], false, 0.466,   3.225..=3.395, 2.364),
+        ("cookhouse-door",[0.,0.,0.585],     [-13.07, -5.50 ], false, 0.62,  -13.14..=-13.00, 0.22),
+        ("banya-door",    [0.,0.,0.585],     [  6.57, -3.72 ], false, 0.62,    6.50..=6.64,   2.26),
+        ("shower-door",   [0.,0.,0.47],      [  9.57, -3.87 ], false, 0.51,    9.51..=9.63,   2.12),
+        ("steam-door",    [0.,0.,0.47],      [  8.40, -2.52 ], true,  0.51,   -2.58..=-2.46,  2.12),
+    ];
+    for (name, pin, [x, z], along_x, half_width, jamb, lintel) in openings {
+        let (leaf, body) = from_layout(name);
+        let closed = leaf.pose(1.);
+        let center = Vec2::new(x, z);
+        assert!(closed.translation.y + body.half().y * 2. < lintel, "{name}");
+        assert!(closed.translation.xz().distance(center) < 0.0001, "{name}");
+        assert!(body.blocks(closed, center, RADIUS), "{name}");
+        assert!(!body.blocks(leaf.open, center, RADIUS), "{name}");
+        let hinge = leaf.open.transform_point(pin.into());
+        for i in 0..=160 {
+            let pose = leaf.pose(i as f32 / 160.);
+            assert!(
+                pose.transform_point(pin.into()).distance(hinge) < 0.0001,
+                "{name}"
+            );
+            for a in [-1., 1.] {
+                for b in [-1., 1.] {
+                    let p = pose.transform_point(body.half() * Vec3::new(a, 0., b));
+                    let (lateral, depth) = if along_x {
+                        (p.x - x, p.z)
+                    } else {
+                        (p.z - z, p.x)
+                    };
+                    let inside = jamb.contains(&depth);
+                    assert!(i != 160 || inside, "{name} outside jamb {p}");
+                    assert!(
+                        !inside || lateral.abs() < half_width,
+                        "{name} clips casing {i} {p}"
+                    );
+                }
+            }
+        }
     }
-    assert!(Body::fixed([0.166, 2.32, 1.3]).blocks(
-        leaf.pose(1.),
-        Vec2::new(garden::DOOR, BACK),
-        RADIUS
-    ));
 }
 
 #[cfg(test)]
@@ -479,9 +504,7 @@ mod tests {
             .unwrap();
     }
 
-    #[test]
-    #[ignore = "courtyard doors with actual E handling at 3440 x 1440"]
-    fn courtyard_doors() {
+    fn door_scene() -> (App, Handle<Image>) {
         let size = crate::EXPERIMENT_SIZE;
         let (mut app, image) = crate::preview::loaded_profile(None, size);
         app.world_mut().spawn(Window {
@@ -493,30 +516,98 @@ mod tests {
             std::time::Duration::from_secs_f64(1. / 25.),
         ));
         frames(&mut app, 8);
+        (app, image)
+    }
+
+    #[test]
+    #[ignore = "inspect open and closed leaves with real input and loaded geometry"]
+    fn door_fit() {
+        let (mut app, image) = door_scene();
+        for (i, (name, x, z, dx, dz, base)) in [
+            ("entry", 2.46, 8.968, 0., -1.82, 0.),
+            ("terrace", 0., -1.876, 0., 1.62, 0.),
+            ("bedroom", -1.992, 5.077, 0., -1.73, 0.),
+            ("library", 3.252, 6.99, -1.37, -0.83, 0.),
+            ("kitchen", -13.07, -5.50, -1.53, 0., -2.04),
+            ("banya", 6.57, -3.72, -1.51, 0., 0.),
+            ("shower", 9.57, -3.87, -1.26, 0., 0.),
+            ("steam", 8.40, -2.52, 0., -1.29, 0.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let eye = Vec3::new(x + dx, base + 1.50, z + dz);
+            let at = Vec3::new(x, base + 1.15, z);
+            shot(
+                &mut app,
+                &image,
+                &format!("{name}-open"),
+                eye,
+                at,
+                Light::Day,
+            );
+            let walk = app.world().resource::<Walk>();
+            assert_eq!(near(walk), Some(i), "{name}");
+            assert!(walk.room.clear(at.xz()), "open {name}");
+            toggle(&mut app);
+            assert_eq!(
+                app.world().resource::<Home>().doors[i].t,
+                1.,
+                "close {name}"
+            );
+            assert!(
+                !app.world().resource::<Walk>().room.clear(at.xz()),
+                "closed {name}"
+            );
+            shot(
+                &mut app,
+                &image,
+                &format!("{name}-closed"),
+                eye,
+                at,
+                Light::Day,
+            );
+            toggle(&mut app);
+            assert_eq!(
+                app.world().resource::<Home>().doors[i].t,
+                0.,
+                "reopen {name}"
+            );
+            assert!(
+                app.world().resource::<Walk>().room.clear(at.xz()),
+                "exit {name}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "courtyard doors with actual E handling at 3440 x 1440"]
+    fn courtyard_doors() {
+        let (mut app, image) = door_scene();
         for (i, threshold, inside, outside) in [
             (
                 4,
-                Vec2::new(6.52, -3.85),
-                Vec2::X * 1.13,
+                Vec2::new(-13.07, -5.50),
                 Vec2::NEG_X * 1.53,
+                Vec2::X * 0.86,
             ),
             (
                 5,
-                Vec2::new(-5.37, -11.48),
-                Vec2::NEG_X * 1.09,
-                Vec2::X * 1.51,
+                Vec2::new(6.57, -3.72),
+                Vec2::X * 1.09,
+                Vec2::NEG_X * 1.51,
             ),
             (
                 6,
-                Vec2::new(-8.37, -11.33),
-                Vec2::NEG_X * 0.81,
-                Vec2::X * 1.26,
+                Vec2::new(9.57, -3.87),
+                Vec2::X * 0.81,
+                Vec2::NEG_X * 1.26,
             ),
             (
                 7,
-                Vec2::new(-7.20, -12.68),
-                Vec2::NEG_Y * 0.64,
-                Vec2::Y * 1.29,
+                Vec2::new(8.40, -2.52),
+                Vec2::Y * 0.64,
+                Vec2::NEG_Y * 1.29,
             ),
         ] {
             for offset in [inside, outside] {
@@ -546,9 +637,9 @@ mod tests {
         for (name, light) in [("steam-day", Light::Day), ("steam-dusk", Light::Dusk)] {
             let w = app.world_mut();
             let mut walk = w.resource_mut::<Walk>();
-            walk.position = Vec2::new(-8.37, -13.49);
+            walk.position = Vec2::new(9.57, -1.71);
             walk.light = light;
-            walk.yaw = -1.54;
+            walk.yaw = 1.601593;
             walk.pitch = -0.27;
             walk.hud = false;
             frames(&mut app, 15);

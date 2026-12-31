@@ -22,6 +22,12 @@ const WALL_BOARD: Body = Body {
 };
 static BAKED: LazyLock<Layout> = LazyLock::new(|| Layout::parse(DEFAULT).expect("embedded layout"));
 
+#[cfg(test)]
+pub(crate) fn baked_door(id: &str) -> (Transform, Body) {
+    let part = &BAKED.0[id];
+    (part.pose(), part.body.unwrap())
+}
+
 #[derive(Clone, Copy, PartialEq, Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -180,7 +186,8 @@ impl Part {
             _ => fixtures::panels(&self.model),
         };
         let frame = if self.model == "nature/pavilion" {
-            crate::garden::pavilion()
+            // Panels are local to the original pose baked into the pavilion mesh.
+            Transform::from_xyz(6.7, 0., -13.42).with_rotation(Quat::from_rotation_y(-0.56))
         } else {
             Transform::IDENTITY
         };
@@ -544,12 +551,12 @@ impl Room {
             }
             "house/deck" => {
                 // Slats are closer together than the diameter of the ball.
-                // Open west for the stairs and east for the kitchen walk.
-                panel([9.02, 1.79, 0.14], Vec3::new(0., -0.69, -5.985), 0.);
-                panel([0.14, 1.79, 1.24], Vec3::new(4.431, -0.69, -5.37), 0.);
-                panel([0.14, 1.79, 0.94], Vec3::new(4.431, -0.69, -2.48), 0.);
-                panel([0.14, 1.79, 2.68], Vec3::new(-4.431, -0.69, -4.647), 0.);
-                panel([0.14, 1.79, 0.156], Vec3::new(-4.431, -0.69, -2.085), 0.);
+                // Open west for the stairs and east for the bathhouse walk.
+                panel([9.02, 1.27, 0.14], Vec3::new(0., -0.16, -5.985), 0.);
+                panel([0.14, 1.27, 1.24], Vec3::new(4.431, -0.16, -5.37), 0.);
+                panel([0.14, 1.27, 0.94], Vec3::new(4.431, -0.16, -2.48), 0.);
+                panel([0.14, 1.27, 1.287], Vec3::new(-4.431, -0.16, -5.3435), 0.);
+                panel([0.14, 1.27, 0.156], Vec3::new(-4.431, -0.16, -2.085), 0.);
             }
             _ => {}
         }
@@ -859,11 +866,6 @@ fn add(commands: &mut Commands, server: &AssetServer, p: &Part) -> Entity {
     ));
     if let Some(body) = p.interaction_body() {
         entity.insert(body);
-    }
-    // Only the fixed roots follow the shore. A bottle taken off the table
-    // must stay visible when the player walks back to the house.
-    if p.outside() && p.at[2] <= crate::garden::TRAILHEAD {
-        entity.insert(crate::water::ShoreProp);
     }
     if let Some(leaf) = crate::home::Leaf::from_part(&p.id, p.pose()) {
         entity.insert(leaf);

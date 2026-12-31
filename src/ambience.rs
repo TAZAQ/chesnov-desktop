@@ -118,38 +118,38 @@ const CALLS: [&[u8]; 5] = [
 const OWL: usize = 4;
 const FOREST_GAIN: f32 = 0.29 * 0.8;
 
-// In CALLS order, at actual trunks in trees.glb and lake-{trail,shore}.glb.
-// Each row runs from the cottage past the clearing and switchbacks to the bay.
+// In CALLS order, at actual trunks in trees.glb and lake-shore.glb.
+// The last perch in each row is on the wooded edge of the beach.
 const PERCHES: [[Vec3; 4]; CALLS.len()] = [
     [
-        Vec3::new(-8.28, 3.2, 0.15),
-        Vec3::new(5.30, 3.8, -16.95),
-        Vec3::new(-5.53, 2.7, -28.81),
-        Vec3::new(-9.24, -1.3, -47.26),
+        Vec3::new(-7.27, 3.2, 3.95),
+        Vec3::new(13.47, 6.1, -2.62),
+        Vec3::new(-20.94, 4.7, -4.13),
+        Vec3::new(-17.12, -1.48, -17.73),
     ],
     [
-        Vec3::new(7.30, 3.1, -0.20),
-        Vec3::new(-6.29, 3.5, -16.78),
-        Vec3::new(6.42, 2.7, -31.98),
-        Vec3::new(8.56, -0.5, -41.24),
+        Vec3::new(9.05, 3.6, 3.72),
+        Vec3::new(-15.27, 3.4, 1.73),
+        Vec3::new(10.13, 0.6, -6.72),
+        Vec3::new(12.72, -3.14, -18.82),
     ],
     [
         Vec3::new(-8.27, 4.1, 9.11),
-        Vec3::new(3.09, 3.9, -19.08),
-        Vec3::new(4.57, 2.1, -37.4),
-        Vec3::new(-6.43, -1.2, -43.45),
+        Vec3::new(7.68, 6.4, 2.38),
+        Vec3::new(-16.93, 3.8, -1.61),
+        Vec3::new(-16.95, -3.44, -16.47),
     ],
     [
-        Vec3::new(8.28, 5.2, 10.16),
-        Vec3::new(-8.26, 5.9, -18.56),
-        Vec3::new(-8.26, 4.1, -32.33),
-        Vec3::new(14.54, 0.7, -46.84),
+        Vec3::new(8.34, 5.2, 8.71),
+        Vec3::new(-10.16, 4.2, 4.81),
+        Vec3::new(-20.33, 1.12, -8.89),
+        Vec3::new(11.62, -0.06, -19.06),
     ],
     [
-        Vec3::new(8.05, 5.7, 2.71),
-        Vec3::new(1.28, 5.5, -14.48),
-        Vec3::new(-5.68, 3.1, -35.09),
-        Vec3::new(-10.65, 1.8, -42.29),
+        Vec3::new(9.26, 4.3, 5.54),
+        Vec3::new(-8.62, 3.2, 5.29),
+        Vec3::new(14.31, 5., -4.89),
+        Vec3::new(-18.05, 0.66, -17.26),
     ],
 ];
 

@@ -361,7 +361,7 @@ mod tests {
             (Vec3::new(0., 0., -6.), Vec3::NEG_Z),
             (Vec3::new(4.43, 0., -2.54), Vec3::X),
             (Vec3::new(5.42, 0., -4.705), Vec3::NEG_Z),
-            (Vec3::new(-4.43, 0., -4.65), Vec3::NEG_X),
+            (Vec3::new(-5.42, 0., -4.778), Vec3::NEG_Z),
         ] {
             for y in [0.6, 1.55] {
                 let mut t = Transform::from_translation(edge - away * 0.85 + Vec3::Y * y);

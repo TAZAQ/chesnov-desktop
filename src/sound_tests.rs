@@ -20,9 +20,9 @@ fn steam_is_local_and_tracks_the_listeners_head() {
         }
         power
     };
-    let here = Vec2::new(-7.3, -13.51);
-    let right = power(here, 0., false);
-    let left = power(here, std::f32::consts::PI, false);
+    let here = Vec2::new(8.50, -1.69);
+    let left = power(here, 0., false);
+    let right = power(here, std::f32::consts::PI, false);
     assert!(right.y > 0.1 && right.y > right.x * 2. && left.x > left.y * 2.);
     assert_eq!(power(Vec2::ZERO, 0., false), Vec2::ZERO);
     assert_eq!(power(here, 0., true), Vec2::ZERO);
@@ -97,9 +97,18 @@ fn a_singing_bird_stays_in_its_tree_when_the_listener_moves() {
     m.wait = 0;
     m.stereo();
     let tree = m.perch;
-    assert_eq!(tree, perch(m.bird, walk.camera().translation));
-    walk.position = Vec2::new(2.65, -53.);
+    let terrace = walk.camera().translation;
+    assert_eq!(tree, perch(m.bird, terrace));
+    walk.position = Vec2::new(-2.50, -21.63);
     m.ears.update(&walk, true);
+    let pier = walk.camera().translation;
+    for (bird, spots) in PERCHES.iter().enumerate() {
+        let nearby = perch(bird, terrace);
+        assert_ne!(nearby, spots[3]);
+        assert_eq!(perch(bird, pier), spots[3]);
+        assert!(bird_field(nearby - terrace, 0.).2 > 0.9);
+        assert!(bird_field(spots[3] - pier, 0.).2 > 0.9);
+    }
     for _ in 0..240 {
         m.stereo();
     }

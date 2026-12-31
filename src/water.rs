@@ -24,12 +24,9 @@ pub const LAYER: usize = 2;
 
 // Rounded out from the shoreline in lake-shore.glb, including the two headlands.
 const SURFACE: Aabb = Aabb {
-    center: Vec3A::new(3., WATER_Y, -104.5),
+    center: Vec3A::new(-2.15, WATER_Y, -73.13),
     half_extents: Vec3A::new(64., 0., 55.5),
 };
-
-#[derive(Component)]
-pub(crate) struct ShoreProp;
 
 #[derive(Component)]
 pub struct Shore {
@@ -86,7 +83,7 @@ pub fn install(app: &mut App) {
     app.add_plugins(MaterialPlugin::<Water>::default())
         .add_systems(
             Update,
-            show_shore
+            prepare_reflections
                 .after(scene::daylight)
                 .before(scene::adapt_display),
         )
@@ -137,7 +134,7 @@ pub fn load(commands: &mut Commands, server: &AssetServer) {
     commands
         .spawn((
             Shore { warm_frame: 0 },
-            Visibility::Hidden,
+            Visibility::Inherited,
             WorldAssetRoot(
                 server
                     .load(GltfAssetLabel::Scene(0).from_asset("embedded://nature/lake-shore.glb")),
@@ -155,18 +152,16 @@ type ShoreStartup<'w> = (
     Option<Res<'w, crate::pacing::ShaderWarmup>>,
 );
 
-fn show_shore(
+fn prepare_reflections(
     mut commands: Commands,
     walk: Res<Walk>,
     (ready, room, startup): ShoreStartup,
-    mut shore: Single<(&mut Shore, &mut Visibility)>,
-    mut props: Query<&mut Visibility, (With<ShoreProp>, Without<Shore>)>,
+    mut state: Single<&mut Shore>,
     camera: Single<(Entity, Option<&ScreenSpaceReflections>), With<IsDefaultUiCamera>>,
     mut indoor: Local<Option<ScreenSpaceReflections>>,
 ) {
     // Make both lighting layouts ready even if Space skips the opening.
     // Portal culling is disabled for this short off-screen warmup.
-    let (state, visibility) = &mut *shore;
     if startup.is_some()
         && ready.is_some()
         && room.is_some()
@@ -174,22 +169,7 @@ fn show_shore(
     {
         state.warm_frame += 1;
     }
-    let warm = state.warming();
-    let z = walk.position.y;
-    let visible = warm
-        || z <= crate::garden::TRAILHEAD + 2.
-        || (z <= -10. && **visibility != Visibility::Hidden);
-    visibility.set_if_neq(if visible {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    });
-    if visibility.is_changed() {
-        for mut prop in &mut props {
-            prop.set_if_neq(**visibility);
-        }
-    }
-    if visible {
+    if state.warming() || !crate::garden::indoors(walk.position) {
         if let Some(ssr) = camera.1 {
             *indoor = Some(ssr.clone());
             commands.entity(camera.0).remove::<ScreenSpaceReflections>();
@@ -276,7 +256,7 @@ fn sees_water(eye: &Transform, lens: &PerspectiveProjection) -> bool {
 #[test]
 fn mirror_follows_turns_and_keeps_partial_views() {
     use std::f32::consts::PI;
-    for aspect_ratio in [1., 1.6, 5120. / 2160.] {
+    for aspect_ratio in [1., 1.6, 3440. / 1440.] {
         let lens = PerspectiveProjection {
             fov: 66_f32.to_radians(),
             aspect_ratio,
@@ -284,16 +264,16 @@ fn mirror_follows_turns_and_keeps_partial_views() {
         };
         let visible = |z, yaw, pitch| {
             let rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.);
-            let eye = Transform::from_xyz(2.65, -3.48, z).with_rotation(rotation);
+            let eye = Transform::from_xyz(-2.50, -3.48, z).with_rotation(rotation);
             sees_water(&eye, &lens)
         };
-        assert!(!visible(-26., PI, 0.));
-        assert!(!visible(-26., 0., -1.4));
-        assert!(visible(-47., PI / 2., -0.2));
-        assert!(visible(-55., PI, -0.2));
-        assert!(visible(-55., 0., -1.4));
-        assert!(!visible(-55., 0., 0.8));
-        assert!(!visible(-55., PI, 1.4));
+        assert!(!visible(5.37, PI, 0.));
+        assert!(!visible(5.37, 0., -1.4));
+        assert!(visible(-15.63, PI / 2., -0.2));
+        assert!(visible(-23.63, PI, -0.2));
+        assert!(visible(-23.63, 0., -1.4));
+        assert!(!visible(-23.63, 0., 0.8));
+        assert!(!visible(-23.63, PI, 1.4));
     }
 }
 
@@ -319,14 +299,14 @@ fn reflected_view(
 
 #[test]
 fn water_plane_separates_shore_and_lakebed() {
-    let eye = Transform::from_xyz(2.65, -3.48, -55.);
+    let eye = Transform::from_xyz(-2.50, -3.48, -23.63);
     for pitch in [-1.4, -0.5, -0.2, 0., 0.35] {
         let eye = eye.with_rotation(Quat::from_euler(EulerRot::YXZ, 0.82, pitch, 0.));
         let (mirror, lens) = reflected_view(eye, PerspectiveProjection::default());
         let forward = eye.forward().as_vec3();
         assert!((mirror.forward().as_vec3() - forward.reflect(Vec3::Y)).length() < 0.00001);
         for dy in [-0.01, 0., 1., 14.] {
-            let p = Vec3::new(4.5, WATER_Y + dy, -64.);
+            let p = Vec3::new(-0.65, WATER_Y + dy, -32.63);
             let local = mirror.to_matrix().inverse().transform_point3(p);
             assert!((lens.near_clip_plane.dot(local.extend(1.)) - dy).abs() < 0.0001);
         }
@@ -350,7 +330,7 @@ fn reflect(
         (&Camera, &Transform, &Projection, &Skybox, &DistanceFog),
         With<IsDefaultUiCamera>,
     >,
-    shore: Single<(&Visibility, &Shore)>,
+    shore: Single<&Shore>,
     time: Res<Time>,
     mut mirrors: Query<MirrorView, Without<IsDefaultUiCamera>>,
     mut images: ResMut<Assets<Image>>,
@@ -373,7 +353,7 @@ fn reflect(
     let (main, eye, Projection::Perspective(projection), clouds, haze) = *player else {
         return;
     };
-    let warming = shore.1.warming();
+    let warming = shore.warming();
     if warming && !unculled {
         commands.entity(id).insert(NoCpuCulling);
     } else if !warming && unculled {
@@ -381,14 +361,16 @@ fn reflect(
     }
     // Disabling a view for several frames retires its HDR, depth and deferred
     // attachments. Recreating the full set when the lake comes back into view
-    // stalls turns on the switchbacks. Keep an empty view without any lights,
+    // stalls turns on the stairs. Keep an empty view without any lights,
     // geometry or clouds until the water is actually visible.
     camera.is_active = main.is_active;
-    let resident = *shore.0 != Visibility::Hidden;
-    let visible = resident && (warming || sees_water(eye, projection));
+    // Both steam-room windows face inland. The stove wall and the high
+    // threshold behind the partition occlude the whole water surface.
+    let steam_room = crate::garden::banya(eye.translation.xz()) && eye.translation.z > -2.52;
+    let visible = warming || (!steam_room && sees_water(eye, projection));
     // Keep the last valid mirror frustum through a short bend in the path.
     // Rebuilding the shadow views twice within one turn can cost a full frame.
-    if !resident || warming {
+    if steam_room || warming {
         mirror.hold_seconds = 0.;
     } else if visible {
         mirror.hold_seconds = 2.;
@@ -408,7 +390,7 @@ fn reflect(
     *fog = haze.clone();
     let pose = if warming {
         // The reflection looks back at the shore here, including near materials.
-        Transform::from_xyz(2.65, -3.48, -55.32).looking_at(Vec3::new(0., -5., -44.), Vec3::Y)
+        Transform::from_xyz(-2.50, -3.48, -23.95).looking_at(Vec3::new(-5.15, -5., -12.63), Vec3::Y)
     } else {
         *eye
     };

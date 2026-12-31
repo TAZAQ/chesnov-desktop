@@ -598,7 +598,9 @@ def room_door(name,width):
         tube(black(),(side*.018,1.026,z),(side*.032,1.026,z),.039,n=12)
         line(trim(),.013,(side*.031,1.026,z),(side*.084,1.026,z),(side*.084,1.026,z+.128))
     for y in (.26,1.2,2.08):
-        tube(trim(),(0,y,half),(0,y+.105,half),.013)
+        tube(trim(),(-.043,y,half),(-.043,y+.105,half),.013)
+        box(trim(),(-.0285,y+.0525,half-.032),(.005,.097,.063))
+        box(trim(),(-.036,y+.0525,half-.008),(.017,.097,.012))
     finish("house/"+name)
 def bath():
     begin()

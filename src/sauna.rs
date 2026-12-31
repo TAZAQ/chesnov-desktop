@@ -7,17 +7,17 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 
-pub(crate) const STONES: Vec3 = Vec3::new(-6.06, 0.79, -13.51);
+pub(crate) const STONES: Vec3 = Vec3::new(7.26, 0.91, -1.69);
 pub(crate) const DURATION: f32 = 4.8;
 
 pub fn aimed(walk: &Walk) -> bool {
-    if !crate::garden::banya(walk.position) || walk.position.y >= -12.74 {
+    if !crate::garden::banya(walk.position) || walk.position.y <= -2.46 {
         return false;
     }
     let camera = walk.camera();
     let ray = Ray3d::new(camera.translation, camera.forward());
     Body::fixed([0.75, 1.12, 0.78])
-        .hit(Transform::from_xyz(-5.96, -0.10, STONES.z), ray)
+        .hit(Transform::from_xyz(7.16, 0.02, STONES.z), ray)
         .is_some_and(|distance| distance < 2.15)
 }
 
@@ -101,7 +101,7 @@ fn rise(
     let width = 0.42 + 0.62 * lift + t * 0.42;
     let height = 0.12 + 1.7 * lift;
     transform.translation =
-        STONES + Vec3::new(-t * 0.31, height * 0.42 + t * 0.059, 0.05 * (t * 3.).sin());
+        STONES + Vec3::new(t * 0.31, height * 0.42 + t * 0.059, 0.05 * (t * 3.).sin());
     transform.scale = Vec3::new(width, height, width.min(1.71));
     transform.rotation = Quat::from_rotation_y(0.93 * t);
     volume.density_factor = 3.4 * (t * 5.).min(1.) * (walk.steam / DURATION).powi(2);
@@ -112,9 +112,9 @@ fn rise(
 fn stove_can_only_be_used_from_inside_the_steam_room() {
     let mut w = Walk::default();
     for (x, z, ok) in [
-        (-7.19, -13.37, true),
-        (-7.15, -11.65, false),
-        (-9.07, -13.51, false),
+        (8.39, -1.83, true),
+        (8.35, -3.55, false),
+        (10.27, -1.69, false),
     ] {
         w.position = Vec2::new(x, z);
         let direction = STONES - w.camera().translation;

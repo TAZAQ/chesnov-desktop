@@ -105,7 +105,9 @@ def wall(axis, plane, a, b, y, top, openings, outside=0, thickness=.14):
         else:
             # Rebates on the side opposite the swing cover the daylight gap
             # around the 56 mm door leaves without clipping moving hinges.
-            stop = -.043*(outside or 1)
+            # The kitchen opens inwards and the sauna outwards. Both
+            # open towards the same side in the buildings' local space.
+            stop = -.043
             for l, r in [(lo,lo+.05),(hi-.05,hi)]:
                 panel(larch,l,r,y,y+head,stop,.024)
             panel(larch,lo+.05,hi-.05,y+head-.023,y+head,stop,.024)
