@@ -44,6 +44,10 @@ struct Place {
     marks: BTreeSet<usize>,
 }
 
+pub(super) fn page_count(path: &Path, format: &str) -> Option<usize> {
+    Some(flow::Book::open(path, format)?.pages.len())
+}
+
 pub(super) fn marked(manifest: &Path, book: &Path) -> bool {
     journal(&manifest.with_file_name("reading.json"))
         .is_ok_and(|j| j.get(book).is_some_and(|p| !p.marks.is_empty()))
@@ -83,6 +87,7 @@ enum Action {
 }
 
 struct Leaf {
+    viewport: UVec2,
     image: Handle<Image>,
     ratio: f32,
 }
@@ -99,6 +104,7 @@ pub(super) struct Reader {
     file: PathBuf,
     journal: PathBuf,
     source: Source,
+    viewport: UVec2,
     index: Option<Index>,
     place: Place,
     count: usize,
@@ -185,6 +191,7 @@ impl Reader {
             file: file.to_owned(),
             journal: journal_path,
             source: Source::open(file.to_owned()),
+            viewport: UVec2::ZERO,
             place,
             index: None,
             count: 0,
@@ -249,13 +256,18 @@ impl Reader {
                 continue;
             }
             for p in f.first(n)..=f.last(n) {
-                if !self.cache.contains_key(&p) && !batch.contains(&p) {
+                if self
+                    .cache
+                    .get(&p)
+                    .is_none_or(|leaf| leaf.viewport != self.viewport)
+                    && !batch.contains(&p)
+                {
                     batch.push(p);
                 }
             }
         }
         batch.reverse();
-        let _ = self.source.ask.send(batch);
+        let _ = self.source.ask.send((batch, self.viewport));
     }
     fn receive(&mut self, images: &mut Assets<Image>) {
         let replies: Vec<_> = self.source.replies.lock().unwrap().try_iter().collect();
@@ -281,19 +293,21 @@ impl Reader {
                     }
                     self.dirty = true;
                 }
-                Reply::Leaf(n, Some(image)) => {
+                Reply::Leaf(n, viewport, Some(image)) if viewport == self.viewport => {
                     if n.abs_diff(self.wanted) <= 3 {
                         let ratio = image.width() as f32 / image.height() as f32;
+                        self.dirty |= self.shown != 0 && f.first(n) == f.first(self.shown);
                         self.cache.insert(
                             n,
                             Leaf {
+                                viewport,
                                 image: images.add(image),
                                 ratio,
                             },
                         );
                     }
                 }
-                Reply::Leaf(n, None) => {
+                Reply::Leaf(n, viewport, None) if viewport == self.viewport => {
                     if f.first(n) == f.first(self.wanted) {
                         self.error = Some("Не удалось прочитать страницу");
                         self.dirty = true;
@@ -538,6 +552,16 @@ fn update(
     let Some(size) = camera.logical_viewport_size().map(|s| s / scale.0) else {
         return;
     };
+    // Retain the old spread until replacement textures arrive, including after F11.
+    if let Some(viewport) = camera.physical_viewport_size()
+        && viewport.min_element() > 0
+        && r.viewport != viewport
+    {
+        r.viewport = viewport;
+        if r.count > 0 {
+            r.request(r.wanted);
+        }
+    }
     let cursor = window.cursor_position().map(|p| p / scale.0);
     if !r.first_frame
         && window.focused

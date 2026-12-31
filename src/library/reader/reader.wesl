@@ -6,9 +6,23 @@
 @group(1) @binding(3) var right_page: texture_2d<f32>;
 @group(1) @binding(4) var front: texture_2d<f32>;
 @group(1) @binding(5) var reverse_page: texture_2d<f32>;
+@group(1) @binding(6) var<uniform> stacks: vec4<f32>;
 
 fn page_color(tex: texture_2d<f32>, uv: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(tex, paper_sampler, clamp(uv,vec2<f32>(0.0),vec2<f32>(1.0)),0.0).rgb;
+}
+
+// Match the native raster one pixel to one pixel in the text area. During
+// resizes and animations the old texture is still available for linear sampling.
+fn print_color(tex: texture_2d<f32>, uv: vec2<f32>, pixel: vec2<f32>) -> vec3<f32> {
+    let dim=vec2<f32>(textureDimensions(tex));
+    let span=1.0/pixel;
+    if(all(abs(span-dim)<vec2<f32>(1.5))) {
+        let at=floor((uv-0.5)*span+0.5*dim+0.01);
+        let coord=vec2<i32>(clamp(at,vec2<f32>(0.0),dim-1.0));
+        return textureLoad(tex,coord,0).rgb;
+    }
+    return page_color(tex,uv);
 }
 
 @fragment
@@ -28,12 +42,16 @@ fn fragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let side=select(-1.0,1.0,p.x>=0.0);
     let bow=0.007*sin(x*pi)+0.004*min(x*5.0,1.0);
     let h=0.5+bow;
-    let y=p.y/(2.0*h)+0.5;
+    // Only the outer five percent of each margin follows the curved edge.
+    // Keep this mapping in sync with Reader::link.
+    let bend=bow*smoothstep(0.45,h,abs(p.y));
+    let y=p.y/(1.0+2.0*bend)+0.5;
+    let pixel=max(fwidth(p),vec2<f32>(0.000001));
     let extent=c+flex*(0.085-0.28*p.y*p.y);
     let reach=max(0.0001,abs(extent));
     let local=x/reach;
     let arc=sin(clamp(local,0.0,1.0)*pi);
-    let sheet_h=h+flex*(0.019*arc+0.009*min(local,1.0));
+    let sheet_h=h+flex*(0.015*arc+0.006*min(local,1.0));
 
     // Measure coverage in screen pixels before branching. The printed texture
     // stays at its original resolution, including next to the gutter.
@@ -46,8 +64,11 @@ fn fragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let sheet=select(0.0,1.0-smoothstep(-sheet_aa,sheet_aa,sheet_distance),turning && side==wing);
     let left_limit=select(0.0,reach,wing<0.0);
     let under=select(1.0,smoothstep(-aa,aa,p.x+left_limit),opening);
-    let board=under*(1.0-smoothstep(0.018-aa,0.018+aa,outside));
-    let shadow_distance=max(x-1.018,(abs(p.y-0.012)-h)*1.45-0.018);
+    let pile=mix(stacks.xy,stacks.zw,phase);
+    let depth=mix(pile.x,pile.y,smoothstep(-0.2,0.2,p.x));
+    let rim=depth+0.006;
+    let board=under*(1.0-smoothstep(rim-aa,rim+aa,outside));
+    let shadow_distance=max(x-1.0,(abs(p.y-0.012)-h)*1.45)-rim;
     let shadow=under*0.55*exp(-max(shadow_distance,0.0)*115.0);
     var rgb=vec3<f32>(0.0);
     var alpha=board+(1.0-board)*shadow;
@@ -55,7 +76,11 @@ fn fragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         let paper=1.0-smoothstep(-aa,aa,outside);
         if(paper>0.0) {
             let st=vec2<f32>(select(1.0-x,x,side>0.0),y);
-            rgb=select(page_color(left_page,st),page_color(right_page,st),side>0.0);
+            if(side>0.0) {
+                rgb=print_color(right_page,st,pixel);
+            } else {
+                rgb=print_color(left_page,st,pixel);
+            }
             if((blank & select(1u,2u,side>0.0))!=0u) {
                 rgb=vec3<f32>(0.92,0.93,0.90);
             }
@@ -66,16 +91,17 @@ fn fragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         if(paper<1.0) {
             // Fade fine grooves as their pitch approaches two pixels.
             let grain=cos(2.0*pi*outside*380.0)*(1.0-smoothstep(0.20,0.50,px*380.0));
-            let edge=vec3<f32>(0.80,0.78,0.73)*(0.86-0.12*smoothstep(0.0,0.012,outside)+0.055*grain);
-            let cloth=vec3<f32>(0.026,0.094,0.088)*(0.73+0.37*smoothstep(0.0,0.0025,abs(outside-0.016)));
-            let layers=mix(edge,cloth,smoothstep(0.012-aa,0.012+aa,outside));
+            let edge=vec3<f32>(0.80,0.78,0.73)*(0.86-0.12*smoothstep(0.0,depth,outside)+0.055*grain);
+            let cloth=vec3<f32>(0.026,0.094,0.088)*(0.73+0.37*smoothstep(0.0,0.0025,abs(outside-rim+0.002)));
+            let layers=mix(edge,cloth,smoothstep(depth-aa,depth+aa,outside));
             rgb=mix(layers,rgb,paper);
         }
         rgb*=board;
     }
     if(sheet>0.0) {
         let u=clamp(local+flex*arc*0.042,0.0,1.0);
-        let st=vec2<f32>(select(1.0-u,u,wing>0.0),p.y/(2.0*sheet_h)+0.5);
+        let leaf_h=mix(0.5+bend,sheet_h,flex);
+        let st=vec2<f32>(select(1.0-u,u,wing>0.0),p.y/(2.0*leaf_h)+0.5);
         let first=extent>0.0;
         // Same front board as the physical volume, in its 1024 x 512 binding atlas.
         let face=select(st,vec2<f32>((112.5+399.0*st.x)/1024.0,st.y),opening);

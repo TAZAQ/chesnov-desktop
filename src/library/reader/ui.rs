@@ -8,6 +8,8 @@ use bevy::{
 pub(super) struct Spread {
     #[uniform(0)]
     motion: Vec4,
+    #[uniform(6)]
+    stacks: Vec4,
     #[texture(1)]
     #[sampler(2)]
     l: Handle<Image>,
@@ -40,9 +42,19 @@ fn reader_edge() {
                     ..default()
                 },
             ));
-            let white = w.resource_mut::<Assets<Image>>().add(Image::default());
+            // A one-pixel footnote rule must keep its baseline across the page.
+            let mut page = image::RgbaImage::from_pixel(1300, 1844, image::Rgba([255; 4]));
+            for x in 0..page.width() {
+                page.put_pixel(x, 1400, image::Rgba([0, 0, 0, 255]));
+            }
+            let white = w.resource_mut::<Assets<Image>>().add(Image::from_dynamic(
+                page.into(),
+                true,
+                default(),
+            ));
             let material = w.resource_mut::<Assets<Spread>>().add(Spread {
                 motion: Vec4::new(1., 1., 0., 0.),
+                stacks: Vec4::splat(0.012),
                 l: white.clone(),
                 r: white.clone(),
                 front: white.clone(),
@@ -72,6 +84,30 @@ fn reader_edge() {
         .count();
     println!("Blended columns: {blended}/2500");
     assert!(blended > 1250, "missing or aliased book outline");
+    assert!(
+        (1555..1562).any(|y| (1380..2440).all(|x| frame[(x, y)][0] < 35)),
+        "thin footnote rule broke up or curved through the text area"
+    );
+}
+
+#[test]
+fn spread_fits_the_side_buttons_and_conserves_paper() {
+    for size in [
+        Vec2::new(1280., 800.),
+        Vec2::new(5120., 2160.),
+        Vec2::new(1920., 1080.),
+    ] {
+        let p = page_size(size, 0.707);
+        assert!(p.y > size.y * 0.93 && p.y * 1.064 < size.y);
+        assert!(p.x * 1.031 + 48. < size.x * 0.5);
+        assert!((p.x / p.y - 0.707).abs() < 1e-5);
+    }
+    let first = paper_stacks(322, 1);
+    let mid = paper_stacks(322, 162);
+    let end = paper_stacks(322, 322);
+    assert!(first.x < mid.x && mid.x < end.x && end.y < mid.y && mid.y < first.y);
+    assert!(first.y > paper_stacks(150, 1).y);
+    assert!((first.element_sum() - mid.element_sum()).abs() < 1e-6);
 }
 
 #[derive(Default)]
@@ -138,19 +174,34 @@ fn trim(title: &str, limit: usize) -> String {
     }
 }
 
+// Use the same proportions for logical UI units and physical raster pixels.
+// Reserve room for the thickest binding and the compact side controls.
+pub(super) fn page_size(size: Vec2, ratio: f32) -> Vec2 {
+    let margin = (size.min_element() * 0.066).max(0.);
+    let height = (size.y * 0.938)
+        .min((size.x * 0.5 - margin) / (1.031 * ratio))
+        .max(1.);
+    Vec2::new(height * ratio, height)
+}
+
+// The first printed leaf starts on the right, the turned leaves collect on the left.
+fn paper_stacks(count: usize, first: usize) -> Vec2 {
+    let turned = first.saturating_sub(1).div_ceil(2) as f32 / count.div_ceil(2).max(1) as f32;
+    let depth = (crate::library::thickness(count) - 0.006) * 0.48;
+    Vec2::splat(0.002) + Vec2::new(turned, 1. - turned) * depth
+}
+
 impl Reader {
-    fn page_size(&self, ratio: f32) -> Vec2 {
-        let size = self.view.size;
-        let h = (size.y - 146.).min((size.x - 142.) / (2. * ratio)).max(1.);
-        Vec2::new(h * ratio, h)
-    }
     pub(in crate::library) fn height_fraction(&self) -> f32 {
         let ratio = crate::library::WIDTH / crate::library::HEIGHT;
-        self.page_size(ratio).y / self.view.size.y.max(1.)
+        page_size(self.view.size, ratio).y / self.view.size.y.max(1.)
     }
     fn cover_scale(&self, t: f32) -> UiTransform {
         // The printed board has a fixed format. Grow into the document aspect as it unfolds.
-        let board = self.page_size(crate::library::WIDTH / crate::library::HEIGHT);
+        let board = page_size(
+            self.view.size,
+            crate::library::WIDTH / crate::library::HEIGHT,
+        );
         let page = self.view.paper.size() * Vec2::new(0.5, 1.);
         UiTransform::from_scale((board / page).lerp(Vec2::ONE, t))
     }
@@ -166,10 +217,10 @@ impl Reader {
         let uv = (p - paper.min) / paper.size();
         let x = 2. * uv.x - 1.;
         let bow = 0.007 * (x.abs() * std::f32::consts::PI).sin() + 0.004 * (x.abs() * 5.).min(1.);
-        let xy = Vec2::new(
-            if x < 0. { 1. + x } else { x },
-            (uv.y - 0.5) / (1. + 2. * bow) + 0.5,
-        );
+        let v = uv.y - 0.5;
+        let margin = ((v.abs() - 0.45) / (0.05 + bow)).clamp(0., 1.);
+        let bend = bow * margin * margin * (3. - 2. * margin);
+        let xy = Vec2::new(if x < 0. { 1. + x } else { x }, v / (1. + 2. * bend) + 0.5);
         let page = self.folios().pair(self.shown)[usize::from(x >= 0.)];
         self.index
             .as_ref()?
@@ -215,6 +266,11 @@ impl Reader {
                 if opening { 1. + fade } else { 0. },
                 blank,
             ),
+            stacks: {
+                let before = paper_stacks(self.count, f.first(from));
+                let after = paper_stacks(self.count, f.first(self.shown));
+                Vec4::new(before.x, before.y, after.x, after.y)
+            },
             l: photo(&l),
             r: photo(&r),
             front: if opening {
@@ -293,7 +349,7 @@ impl Reader {
         let mid = center.x;
         if self.shown != 0 {
             let ratio = self.cache[&self.shown].ratio.clamp(0.28, 2.4);
-            let page = self.page_size(ratio);
+            let page = page_size(size, ratio);
             self.view.paper = Rect::from_center_size(center, page * Vec2::new(2., 1.));
             self.view.material = materials.add(self.spread(t, fade));
             let sheet = commands
@@ -332,7 +388,13 @@ impl Reader {
                 ))
                 .id();
             if !caption.is_empty() {
-                commands.spawn((ChildOf(id), label(font, caption, 14.)));
+                let len = caption.chars().count() as f32;
+                let size = if len == 1. && rect.height() >= 36. {
+                    21.
+                } else {
+                    14_f32.min((rect.width() - 8.) / (0.55 * len)).max(9.)
+                };
+                commands.spawn((ChildOf(id), label(font, caption, size)));
             }
         };
         use Action::*;
@@ -355,85 +417,140 @@ impl Reader {
             );
             return;
         }
-        let mut x = mid - if self.history.is_empty() { 184. } else { 231. };
-        for (text, width, action, active) in [
-            ("Назад".into(), 86., Back, false),
-            (
-                "Содержание".into(),
-                128.,
-                Menu(super::Menu::Chapters),
-                self.menu == Some(super::Menu::Chapters),
-            ),
-            (
-                format!("Закладки  ·  {}", self.place.marks.len()),
-                128.,
-                Menu(super::Menu::Marks),
-                self.menu == Some(super::Menu::Marks),
-            ),
-            ("Закрыть  ×".into(), 96., Close, false),
-        ] {
-            if action == Back && self.history.is_empty() {
-                continue;
-            }
-            button(
-                area(x, 14., width, 34.),
-                text,
-                Some(action),
-                if active { mint } else { white },
-                17.,
-            );
-            x += width + 8.;
-        }
-        let y = size.y - 49.;
-        let start = f.label(f.first(self.shown));
-        let end = f.label(f.last(self.shown));
-        let numbers = if let Some(str) = &self.number {
-            format!("Страница   {str}│")
-        } else if let Some(message) = self.error {
-            message.into()
-        } else if !self.saved {
-            "Ошибка записи".into()
-        } else if start == end {
-            format!("{start}   /   {}", f.number(self.count))
-        } else {
-            format!("{start} – {end}   /   {}", f.number(self.count))
-        };
-        button(
-            area(mid - 192., y, 40., 36.),
-            "←".into(),
-            Some(Prev),
-            white,
-            18.,
-        );
-        button(
-            area(mid - 146., y, 158., 36.),
-            numbers,
-            Some(Number),
-            white,
-            18.,
-        );
-        button(
-            area(mid + 18., y, 40., 36.),
-            "→".into(),
-            Some(Next),
-            white,
-            18.,
-        );
+        // Keep all persistent controls in the two gutters. On narrow windows
+        // collapse the labels before sacrificing page height.
+        let margin = paper.min.x - 0.031 * paper.width() * 0.5;
+        let width = (margin - 16.).clamp(34., 140.);
+        let slim = width < 110.;
+        let compact = width < 68.;
+        let left = (margin - width - 18.).clamp(4., width * 0.52);
+        let right = size.x - left - width;
+        let controls = |x: f32, y: f32| area(x, y, width, 36.);
+        let top = 24.;
+        let bottom = size.y - 60.;
         let marked = self.place.marks.contains(&self.shown);
+        let chapter = super::Menu::Chapters;
+        let marks = super::Menu::Marks;
+        for (i, (text, menu)) in [
+            (
+                if compact {
+                    "≡"
+                } else if slim {
+                    "Оглавл."
+                } else {
+                    "Содержание"
+                }
+                .into(),
+                chapter,
+            ),
+            (
+                if compact {
+                    "Закл.".into()
+                } else if slim {
+                    format!("Закл. · {}", self.place.marks.len())
+                } else {
+                    format!("Закладки · {}", self.place.marks.len())
+                },
+                marks,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            button(
+                controls(left, top + i as f32 * 45.),
+                text,
+                Some(Menu(menu)),
+                if self.menu == Some(menu) { mint } else { white },
+                18.,
+            );
+        }
         button(
-            area(mid + 66., y, 126., 36.),
-            if marked {
-                "Снять закладку"
+            controls(right, top),
+            if compact {
+                "×"
+            } else if slim {
+                "Закрыть"
             } else {
-                "+ Закладка"
+                "Закрыть  ×"
             }
             .into(),
+            Some(Close),
+            white,
+            18.,
+        );
+        let mark_label = match (slim, marked) {
+            (true, true) if !compact => "Снять",
+            (true, false) if !compact => "+ Закл.",
+            (true, true) => "−",
+            (true, false) => "+",
+            (false, true) if width < 127. => "Снять",
+            (false, true) => "Снять закладку",
+            (false, false) => "+ Закладка",
+        };
+        button(
+            controls(right, top + 45.),
+            mark_label.into(),
             Some(Mark(self.shown)),
             if marked { yellow } else { white },
             18.,
         );
+        for (x, text, action) in [(left, "←", Prev), (right, "→", Next)] {
+            let diameter = width.min(50.);
+            let center = Vec2::new(x + width * 0.5, center.y);
+            button(
+                Rect::from_center_size(center, Vec2::splat(diameter)),
+                text.into(),
+                Some(action),
+                white,
+                diameter * 0.5,
+            );
+        }
+        if !self.history.is_empty() {
+            button(
+                controls(left, bottom),
+                if compact { "←" } else { "Назад" }.into(),
+                Some(Back),
+                white,
+                18.,
+            );
+        }
+        let start = f.label(f.first(self.shown));
+        let end = f.label(f.last(self.shown));
+        let total = f.number(self.count);
+        let numbers = if let Some(value) = &self.number {
+            if slim {
+                format!("{value}│")
+            } else {
+                format!("Стр.  {value}│")
+            }
+        } else if compact {
+            f.number(self.shown).to_string()
+        } else if slim {
+            format!("{} / {total}", f.number(self.shown))
+        } else if start == end {
+            format!("{start}  /  {total}")
+        } else {
+            format!("{start}–{end}  /  {total}")
+        };
+        button(controls(right, bottom), numbers, Some(Number), white, 18.);
+        if let Some(msg) = self.error.or((!self.saved).then_some("Ошибка записи")) {
+            button(
+                area(mid - 165., bottom, 330., 36.),
+                msg.into(),
+                None,
+                white,
+                18.,
+            );
+        }
         if self.turn.is_none() {
-            let slots = ((paper.height() - 52.) / 35.).max(1.) as usize;
+            // Tabs stay on the paper but clear the side buttons even in a small window.
+            let first_y = (paper.min.y + 16.).max(top + 94.);
+            let last_y = (paper.max.y - 42.).min(bottom - 42.);
+            let rows = (0..=((last_y - first_y) / 35.) as usize)
+                .map(|i| first_y + i as f32 * 35.)
+                .filter(|&y| y <= last_y && (y + 14.5 - center.y).abs() > 49.);
+            let slots = rows.clone().count();
             let first = self
                 .place
                 .marks
@@ -441,15 +558,16 @@ impl Reader {
                 .count()
                 .saturating_sub(slots / 2)
                 .min(self.place.marks.len().saturating_sub(slots));
-            for (i, &n) in self.place.marks.iter().skip(first).take(slots).enumerate() {
+            for (y, &n) in rows.zip(self.place.marks.iter().skip(first)) {
                 let present = f.first(n) == f.first(self.shown);
                 let on_left = if present {
                     f.number(n).is_multiple_of(2)
                 } else {
                     n < self.shown
                 };
+                let w = 57_f32.min(paper.min.x + 5.);
                 let x = if on_left {
-                    paper.min.x - 48.
+                    paper.min.x + 9. - w
                 } else {
                     paper.max.x - 9.
                 };
@@ -459,7 +577,7 @@ impl Reader {
                     Color::srgb(0.88, 0.69, 0.37)
                 };
                 button(
-                    area(x, paper.min.y + 32. + i as f32 * 35., 57., 29.),
+                    area(x, y, w, 29.),
                     f.label(n),
                     Some(if self.shown == n { Mark(n) } else { Jump(n) }),
                     ink,
@@ -492,8 +610,8 @@ impl Reader {
             };
             let rows = (((size.y - 196.) / 36.) as usize).clamp(1, 17);
             self.offset = self.offset.min(total.saturating_sub(rows));
-            let x = (paper.min.x - 384.).max(14.);
-            let y = paper.min.y;
+            let x = (left + width + 10.).min((size.x - 376.).max(4.));
+            let y = top;
             let bg = Color::srgb(0.895, 0.91, 0.88);
             button(
                 area(x, y, 368., 70. + 36. * total.clamp(1, rows) as f32),

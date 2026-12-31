@@ -18,11 +18,11 @@ pub(super) enum Page {
 }
 pub(super) type Pages = (Option<Page>, Option<Page>);
 
-pub(super) fn load(path: &Path) -> Option<Pages> {
+pub(super) fn load(path: &Path) -> Option<(Pages, usize)> {
     let (_, ext) = super::details(path)?;
-    match ext {
+    let covers = match ext {
         #[cfg(windows)]
-        "pdf" => pdf(path),
+        "pdf" => return pdf(path),
         "epub" => epub(path),
         "fb2" | "txt" => {
             let source = decode(&bytes(File::open(path).ok()?)?);
@@ -33,7 +33,10 @@ pub(super) fn load(path: &Path) -> Option<Pages> {
             }
         }
         _ => None,
-    }
+    }?;
+    // Use the reader's fixed page layout, independent of the screen and file size.
+    let count = super::reader::page_count(path, ext).unwrap_or_default();
+    Some((covers, count))
 }
 
 pub(super) fn bytes(reader: impl Read) -> Option<Vec<u8>> {
@@ -64,29 +67,37 @@ pub(super) fn picture(data: Vec<u8>) -> Option<Page> {
 }
 
 #[cfg(windows)]
-fn pdf(path: &Path) -> Option<Pages> {
+fn pdf(path: &Path) -> Option<(Pages, usize)> {
     with_pdf(path, |doc| {
         let last = doc.PageCount().ok()?.checked_sub(1)?;
-        Some((Some(pdf_page(&doc, 0, 1024.)?), pdf_page(&doc, last, 1024.)))
+        let covers = (
+            Some(pdf_page(&doc, 0, |_| (1024., 1))?),
+            pdf_page(&doc, last, |_| (1024., 1)),
+        );
+        Some((covers, last as usize + 1))
     })
 }
 
 #[cfg(windows)]
-pub(super) fn pdf_page(doc: &windows::Data::Pdf::PdfDocument, i: u32, limit: f32) -> Option<Page> {
+pub(super) fn pdf_page(
+    doc: &windows::Data::Pdf::PdfDocument,
+    i: u32,
+    resolution: impl FnOnce(f32) -> (f32, u32),
+) -> Option<Page> {
     use windows::{
         Data::Pdf::PdfPageRenderOptions,
         Storage::Streams::{DataReader, InMemoryRandomAccessStream},
     };
     let page = doc.GetPage(i).ok()?;
     let size = page.Size().ok()?;
+    let (longest, samples) = resolution(size.Width / size.Height);
+    let limit = longest.round();
     let scale = limit / size.Width.max(size.Height);
+    let width = (size.Width * scale).round().clamp(1., limit) as u32;
+    let height = (size.Height * scale).round().clamp(1., limit) as u32;
     let options = PdfPageRenderOptions::new().ok()?;
-    options
-        .SetDestinationWidth((size.Width * scale).round().clamp(1., limit) as u32)
-        .ok()?;
-    options
-        .SetDestinationHeight((size.Height * scale).round().clamp(1., limit) as u32)
-        .ok()?;
+    options.SetDestinationWidth(width * samples).ok()?;
+    options.SetDestinationHeight(height * samples).ok()?;
     options.SetIsIgnoringHighContrast(true).ok()?;
     let stream = InMemoryRandomAccessStream::new().ok()?;
     page.RenderWithOptionsToStreamAsync(&stream, &options)
@@ -103,9 +114,13 @@ pub(super) fn pdf_page(doc: &windows::Data::Pdf::PdfDocument, i: u32, limit: f32
     let mut data = vec![0; count as usize];
     reader.ReadBytes(&mut data).ok()?;
     // WinRT paints onto opaque white paper. Skip a second per-pixel alpha pass.
-    Some(Page::Picture(
-        image::load_from_memory(&data).ok()?.into_rgb8(),
-    ))
+    let pixels = image::load_from_memory(&data).ok()?.into_rgb8();
+    Some(Page::Picture(if samples == 1 {
+        pixels
+    } else {
+        // Average small glyphs once on the worker, before uploading a native-size page.
+        image::imageops::thumbnail(&pixels, width, height)
+    }))
 }
 
 #[cfg(windows)]

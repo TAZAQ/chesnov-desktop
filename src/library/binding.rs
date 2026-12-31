@@ -1,7 +1,7 @@
 //! A cloth case around a recessed paper block. One printed atlas per file,
 //! for both boards, the spine and the exposed cloth edges.
 use super::{
-    Book, HEIGHT, THICK, WIDTH,
+    Book, HEIGHT, WIDTH,
     pages::{self, Page, Pages},
 };
 use bevy::{
@@ -44,7 +44,7 @@ pub(super) fn orient(
                     let target = if book.back { 1. } else { 0. };
                     flip.0 += (target - flip.0).clamp(-step, step);
                     let angle = std::f32::consts::PI * flip.0 * flip.0 * (3. - 2. * flip.0);
-                    let y = (THICK * angle.cos().abs() + WIDTH * angle.sin().abs()) * 0.5;
+                    let y = (book.thickness * angle.cos().abs() + WIDTH * angle.sin().abs()) * 0.5;
                     Transform::from_xyz(0., y, 0.)
                         .with_rotation(Quat::from_rotation_z(angle) * flat)
                 };
@@ -66,7 +66,7 @@ pub(super) fn orient(
                     let start = parent.mul_transform(pose).compute_transform();
                     let depth = HEIGHT / (2. * (lens.fov * 0.5).tan() * reader.height_fraction());
                     let end = view.translation
-                        + view.forward() * (depth.max(lens.near + 0.01) + THICK * 0.5);
+                        + view.forward() * (depth.max(lens.near + 0.01) + book.thickness * 0.5);
                     let pull = if book.shelved {
                         start.rotation * Vec3::Z * WIDTH
                     } else {
@@ -102,10 +102,10 @@ fn font() -> Option<FontRef<'static>> {
 
 // Prepare the final atlas before adding any meshes to the scene. The first
 // frame of a PDF must already contain the decoded cover, even on a cold load.
-pub(super) fn from_file(slot: usize, path: &Path) -> Option<Image> {
+pub(super) fn from_file(slot: usize, path: &Path) -> Option<(Image, usize)> {
     let (title, format) = super::details(path)?;
-    let pages = pages::load(path)?;
-    (!matches!(pages, (None, None))).then(|| jacket(slot, title, format, pages))
+    let (pages, count) = pages::load(path)?;
+    (!matches!(pages, (None, None))).then(|| (jacket(slot, title, format, pages), count))
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -123,6 +123,7 @@ impl Art<'_> {
         image: Image,
         file: &Path,
         marked: bool,
+        thickness: f32,
     ) {
         let jacket = self.images.add(image);
         commands.entity(book).insert(Jacket(jacket.clone()));
@@ -173,7 +174,7 @@ impl Art<'_> {
             ));
         };
         part(
-            [THICK - 0.006, HEIGHT - 0.007, WIDTH - 0.008],
+            [thickness - 0.006, HEIGHT - 0.007, WIDTH - 0.008],
             0.,
             0.,
             None,
@@ -182,14 +183,14 @@ impl Art<'_> {
         for side in [-1., 1.] {
             part(
                 [0.003, HEIGHT, WIDTH - 0.004],
-                side * (THICK - 0.003) * 0.5,
+                side * (thickness - 0.003) * 0.5,
                 -0.002,
                 Some(if side > 0. { 8 } else { 12 }),
                 ink.clone(),
             );
         }
         part(
-            [THICK, HEIGHT, 0.004],
+            [thickness, HEIGHT, 0.004],
             0.,
             (WIDTH - 0.004) * 0.5,
             Some(0),
@@ -205,7 +206,7 @@ impl Art<'_> {
                 perceptual_roughness: 0.83,
                 ..default()
             })),
-            Transform::from_xyz(0.004, HEIGHT * 0.5, 0.038)
+            Transform::from_xyz((thickness - 0.006) * 0.1, HEIGHT * 0.5, 0.038)
                 .with_rotation(Quat::from_rotation_z(-0.15)),
             if marked {
                 Visibility::Inherited

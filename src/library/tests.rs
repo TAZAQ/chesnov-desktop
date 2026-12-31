@@ -104,10 +104,14 @@ fn unreadable_pdfs_get_a_white_fallback_in_any_slot() {
 fn every_spine_fits_the_cabinet_and_leaves_room_for_the_vases() {
     let cabinet = Body::fixed([2.56, 0.715, 0.64]);
     let mut world = World::new();
-    let shelf = world.spawn_empty().id();
+    let shelf = world.spawn((Shelf, cabinet)).id();
+    let ids = (0..CAPACITY)
+        .map(|i| world.spawn(Book::home(i, thickness(2000), shelf)).id())
+        .collect::<Vec<_>>();
+    world.run_system_once(arrange).unwrap();
     let mut previous = None;
-    for i in 0..CAPACITY {
-        let entity = world.spawn(Book::home(i, shelf, &cabinet));
+    for id in ids {
+        let entity = world.entity(id);
         let pose = *entity.get::<Transform>().unwrap();
         let body = *entity.get::<Body>().unwrap();
         assert_eq!(pose.translation.y, cabinet.size[1]);
@@ -119,6 +123,29 @@ fn every_spine_fits_the_cabinet_and_leaves_room_for_the_vases() {
         }
         previous = Some(pose);
     }
+}
+
+#[test]
+fn thin_and_thick_volumes_share_a_row_and_keep_their_own_space() {
+    assert!(thickness(2) >= 0.008 && thickness(2) < thickness(150));
+    assert!(thickness(150) < thickness(322) && thickness(322) < thickness(640));
+    assert_eq!(thickness(321), thickness(322));
+    let mut world = World::new();
+    let shelf = world.spawn((Shelf, Body::fixed([2.56, 0.715, 0.64]))).id();
+    let last = world.spawn(Book::home(4, thickness(640), shelf)).id();
+    let first = world.spawn(Book::home(1, thickness(150), shelf)).id();
+    world.run_system_once(arrange).unwrap();
+    let x = |w: &World, id| w.get::<Transform>(id).unwrap().translation.x;
+    let home = x(&world, last);
+    assert!((home - x(&world, first) - (thickness(150) + thickness(640)) * 0.5 - GAP).abs() < 1e-6);
+    let mut book = world.get_mut::<Book>(first).unwrap();
+    book.shelved = false;
+    assert_eq!(book.body().size, [WIDTH, thickness(150), HEIGHT]);
+    world.run_system_once(arrange).unwrap();
+    assert_eq!(x(&world, last), home);
+    world.despawn(first);
+    world.run_system_once(arrange).unwrap();
+    assert!((home - x(&world, last) - thickness(150) - GAP).abs() < 1e-6);
 }
 
 #[test]
@@ -144,9 +171,11 @@ fn specimen() -> PathBuf {
 #[test]
 fn pdf_prints_both_ends_and_tints_the_spine() {
     use pages::Page::Picture;
-    let (Some(Picture(front)), Some(Picture(back))) = pages::load(&specimen()).unwrap() else {
+    let ((Some(Picture(front)), Some(Picture(back))), count) = pages::load(&specimen()).unwrap()
+    else {
         panic!("no PDF images");
     };
+    assert_eq!(count, 3);
     let [r, g, b] = front.get_pixel(55, 55).0;
     assert!(g > r && b > r);
     let [r, g, b] = back.get_pixel(55, 55).0;
@@ -178,9 +207,11 @@ fn ebook_uses_the_embedded_cover_and_last_section() {
     }
     drop(zip.finish().unwrap());
     let check = |p: &Path| {
-        let (Some(Picture(front)), Some(Text(last))) = pages::load(p).unwrap() else {
+        let ((Some(Picture(front)), Some(Text(last))), _count) = pages::load(p).unwrap() else {
             panic!("missing cover or passage");
         };
+        #[cfg(windows)]
+        assert_eq!(_count, 1);
         assert_eq!(front.get_pixel(0, 0).0, [41, 39, 155]);
         assert_eq!(last, "The end");
         fs::remove_file(p).unwrap();
@@ -317,21 +348,23 @@ fn borrow_and_return() {
     assert!(g > r && b > r);
     let [r, g, b] = pixel(550);
     assert!(r > g && r > b);
-    shot(&mut app, &handle, "shelf");
-    let w = app.world_mut();
-    let (id, _, home) = w
+    let (id, book, home) = w
         .query::<(Entity, &Book, &GlobalTransform)>()
         .iter(w)
         .find(|(_, b, _)| b.slot == 2)
         .unwrap();
+    let point = home.transform_point(Vec3::new(0., HEIGHT * 0.5, WIDTH * 0.5));
+    let thick = book.thickness;
     let home = home.translation();
-    assert_eq!(w.resource::<Hands>().book, Some(id));
+    aim(&mut app, from, point);
+    shot(&mut app, &handle, "shelf");
+    assert_eq!(app.world().resource::<Hands>().book, Some(id));
     mouse(&mut app, win, ButtonState::Pressed);
     assert!(app.world().resource::<Hands>().busy());
     assert!(!app.world().get::<Book>(id).unwrap().shelved);
     assert_eq!(
         app.world().get::<Body>(id).unwrap().size,
-        [WIDTH, THICK, HEIGHT]
+        [WIDTH, thick, HEIGHT]
     );
     let desk = Vec3::new(-1.87, 0.806, 0.32);
     aim(&mut app, Vec2::new(-1.87, 1.08), desk);

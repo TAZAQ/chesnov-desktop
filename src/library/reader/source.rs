@@ -1,4 +1,4 @@
-use super::{Index, flow, pdf};
+use super::{Index, flow, pdf, ui};
 use crate::library::{details, pages};
 use bevy::{
     asset::RenderAssetUsages,
@@ -16,12 +16,12 @@ use std::{
 pub(super) enum Reply {
     Open(usize),
     Navigation(Index),
-    Leaf(usize, Option<Image>),
+    Leaf(usize, UVec2, Option<Image>),
     Failed(&'static str),
 }
 
 pub(super) struct Source {
-    pub ask: Sender<Vec<usize>>,
+    pub ask: Sender<(Vec<usize>, UVec2)>,
     pub replies: Mutex<Receiver<Reply>>,
 }
 
@@ -43,19 +43,19 @@ fn texture(page: image::RgbImage) -> Image {
 }
 
 fn serve(
-    rx: &Receiver<Vec<usize>>,
+    rx: &Receiver<(Vec<usize>, UVec2)>,
     tx: &Sender<Reply>,
-    mut render: impl FnMut(usize) -> Option<image::RgbImage>,
+    mut render: impl FnMut(usize, Vec2) -> Option<image::RgbImage>,
 ) {
     // Decode on demand. A jump supersedes any queued speculative reads.
-    while let Ok(mut batch) = rx.recv() {
+    while let Ok((mut batch, mut viewport)) = rx.recv() {
         loop {
             if let Some(newer) = rx.try_iter().last() {
-                batch = newer;
+                (batch, viewport) = newer;
             }
             let Some(number) = batch.pop() else { break };
-            let page = render(number).map(texture);
-            if tx.send(Reply::Leaf(number, page)).is_err() {
+            let page = render(number, viewport.as_vec2()).map(texture);
+            if tx.send(Reply::Leaf(number, viewport, page)).is_err() {
                 return;
             }
         }
@@ -87,8 +87,13 @@ impl Source {
                         let index = pdf::index(&file).unwrap_or_default();
                         let _ = events.send(Reply::Navigation(index));
                     });
-                    serve(&rx, &tx, |n| {
-                        match pages::pdf_page(&doc, (n - 1) as u32, 2160.)? {
+                    serve(&rx, &tx, |n, viewport| {
+                        match pages::pdf_page(&doc, (n - 1) as u32, |ratio| {
+                            let longest = ui::page_size(viewport, ratio)
+                                .max_element()
+                                .clamp(128., 3072.);
+                            (longest, if longest <= 1440. { 2 } else { 1 })
+                        })? {
                             pages::Page::Picture(pic) => Some(pic),
                             _ => None,
                         }
@@ -109,7 +114,10 @@ impl Source {
             if let Some(mut book) = flow::Book::open(&path, format) {
                 let _ = tx.send(Reply::Open(book.pages.len()));
                 let _ = tx.send(Reply::Navigation(std::mem::take(&mut book.index)));
-                serve(&rx, &tx, |n| book.raster(n));
+                serve(&rx, &tx, |n, viewport| {
+                    let height = ui::page_size(viewport, 0.7).y.round().clamp(128., 3072.);
+                    book.raster(n, height as u32)
+                });
             } else {
                 let _ = tx.send(Reply::Failed("Не удалось прочитать текст книги"));
             }

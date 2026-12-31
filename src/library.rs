@@ -22,20 +22,29 @@ use std::{
 pub(crate) struct Shelf;
 
 const CAPACITY: usize = 25;
-const PITCH: f32 = 0.055;
-const THICK: f32 = 0.046;
+const GAP: f32 = 0.0025;
+const MAX_THICKNESS: f32 = 0.052;
 const HEIGHT: f32 = 0.239;
 const WIDTH: f32 = 0.168;
-const HALF_ROW: f32 = (CAPACITY - 1) as f32 * PITCH * 0.5;
+const HALF_ROW: f32 = (CAPACITY as f32 * (MAX_THICKNESS + GAP) - GAP) * 0.5;
+
+// Two 3 mm boards, endpapers and one 0.105 mm leaf per pair of pages.
+fn thickness(pages: usize) -> f32 {
+    if pages == 0 {
+        return 0.024; // No pagination for an unavailable or cover-only file.
+    }
+    (0.008 + pages.div_ceil(2) as f32 * 0.000105).min(MAX_THICKNESS)
+}
 
 // Local to the movable sideboard. Leave space on the right for the vases.
 fn row(cabinet: &Body) -> Vec3 {
-    Vec3::new(0.11 + HALF_ROW - cabinet.half().x, cabinet.size[1], 0.075)
+    Vec3::new(0.087 + HALF_ROW - cabinet.half().x, cabinet.size[1], 0.075)
 }
 
 #[derive(Component, Clone, Copy)]
 pub(crate) struct Book {
     slot: usize,
+    thickness: f32,
     pub shelved: bool,
     back: bool,
 }
@@ -43,9 +52,9 @@ pub(crate) struct Book {
 impl Book {
     fn body(self) -> Body {
         let size = if self.shelved {
-            [THICK, HEIGHT, WIDTH]
+            [self.thickness, HEIGHT, WIDTH]
         } else {
-            [WIDTH, THICK, HEIGHT]
+            [WIDTH, self.thickness, HEIGHT]
         };
         Body {
             mode: Mode::Carry,
@@ -54,15 +63,14 @@ impl Book {
         }
     }
 
-    fn home(slot: usize, shelf: Entity, cabinet: &Body) -> impl Bundle {
+    fn home(slot: usize, thickness: f32, shelf: Entity) -> impl Bundle {
         let book = Self {
             slot,
+            thickness,
             shelved: true,
             back: false,
         };
-        let local =
-            Transform::from_translation(row(cabinet) + Vec3::X * (slot as f32 * PITCH - HALF_ROW));
-        (book, book.body(), local, ChildOf(shelf))
+        (book, book.body(), Transform::default(), ChildOf(shelf))
     }
 
     pub(crate) fn take(mut self, commands: &mut Commands, id: Entity, ray: Ray3d, yaw: f32) {
@@ -74,6 +82,39 @@ impl Book {
             .entity(id)
             .remove::<ChildOf>()
             .insert((self, self.body(), pose));
+    }
+}
+
+// Reserve the width of a borrowed volume, even while it lies on a table.
+// Only an addition or deletion changes the neighbouring spines.
+fn arrange(
+    shelf: Single<&Body, With<Shelf>>,
+    mut books: Query<(&Book, &mut Transform)>,
+    changed: Query<(), Changed<Book>>,
+    mut removed: RemovedComponents<Book>,
+) {
+    if removed.read().count() == 0 && changed.is_empty() {
+        return;
+    }
+    let mut offsets = [0.; CAPACITY];
+    for (book, _) in &books {
+        offsets[book.slot] = book.thickness;
+    }
+    let mut x = -HALF_ROW;
+    for width in &mut offsets {
+        if *width > 0. {
+            let center = x + *width * 0.5;
+            x += *width + GAP;
+            *width = center;
+        }
+    }
+    let start = row(&shelf);
+    for (book, mut pose) in &mut books {
+        if book.shelved {
+            pose.set_if_neq(Transform::from_translation(
+                start + Vec3::X * offsets[book.slot],
+            ));
+        }
     }
 }
 
@@ -254,7 +295,9 @@ pub(super) fn install(app: &mut App) {
         .add_systems(Update, populate.after(update).before(crate::present))
         .add_systems(
             PostUpdate,
-            binding::orient.before(TransformSystems::Propagate),
+            (arrange, binding::orient)
+                .chain()
+                .before(TransformSystems::Propagate),
         );
 }
 
@@ -262,13 +305,13 @@ pub(super) fn install(app: &mut App) {
 struct PrintJob {
     slot: usize,
     path: PathBuf,
-    task: JoinHandle<Option<Image>>,
+    task: JoinHandle<Option<(Image, usize)>>,
 }
 
 // Reloading a mod may remove a support and its children. Rebuild only missing slots.
 fn populate(
     mut commands: Commands,
-    shelf: Single<(Entity, &Body), With<Shelf>>,
+    shelf: Single<Entity, With<Shelf>>,
     mut library: ResMut<Library>,
     books: Query<&Book>,
     mut art: binding::Art,
@@ -291,11 +334,11 @@ fn populate(
         }
         let (title, format) = details(path).unwrap();
         let fallback = || binding::jacket(slot, title, format, (None, None));
-        let (image, failed) =
+        let (image, count, failed) =
             if let Some(job) = ready.take_if(|job| job.slot == slot && job.path == path) {
                 match job.task.join().ok().flatten() {
-                    Some(image) => (image, false),
-                    None => (fallback(), format == "pdf"),
+                    Some((image, count)) => (image, count, false),
+                    None => (fallback(), 0, format == "pdf"),
                 }
             } else if path.is_absolute() && matches!(format, "pdf" | "epub" | "fb2" | "txt") {
                 if printing.is_none() {
@@ -308,12 +351,13 @@ fn populate(
                 }
                 continue;
             } else {
-                (fallback(), false)
+                (fallback(), 0, false)
             };
+        let thick = thickness(count);
         let id = commands
             .spawn((
                 Object(format!("library/{slot}")),
-                Book::home(slot, shelf.0, shelf.1),
+                Book::home(slot, thick, *shelf),
                 Name::new(title.to_owned()),
                 Visibility::Inherited,
             ))
@@ -322,7 +366,7 @@ fn populate(
             .manifest
             .as_deref()
             .is_some_and(|m| reader::marked(m, path));
-        art.bind(&mut commands, id, image, path, marked);
+        art.bind(&mut commands, id, image, path, marked, thick);
         if failed {
             library.notice = Some((
                 format!("Не удалось прочитать обложку PDF «{title}»"),
@@ -470,7 +514,7 @@ fn anchor(
     }
     let clip = camera.clip_from_view() * view.to_matrix().inverse();
     let end = |sign: f32| {
-        let local = center + Vec3::new((HALF_ROW + THICK * 0.5) * sign, 0., WIDTH * 0.5);
+        let local = center + Vec3::new(HALF_ROW * sign, 0., WIDTH * 0.5);
         clip * board.transform_point(local).extend(1.)
     };
     let [a, b] = visible_edge(end(-1.), end(1.))?.map(|p| p * size);
@@ -733,10 +777,11 @@ pub(crate) fn update(
             if book.shelved || selected.is_some_and(|(e, b)| !b.shelved && e != id) {
                 continue;
             }
-            commands
-                .entity(id)
-                .remove::<Motion>()
-                .insert(Book::home(book.slot, board, cabinet));
+            commands.entity(id).remove::<Motion>().insert(Book::home(
+                book.slot,
+                book.thickness,
+                board,
+            ));
             hands.put_back(id);
             lib.notice = Some(("Возвращено на тумбу".into(), now + Duration::from_secs(2)));
         }

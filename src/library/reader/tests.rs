@@ -68,7 +68,12 @@ fn text_and_fictionbook_notes_cross_real_pages() {
     assert_eq!(link.page, 1);
     assert_eq!(link.to, book.pages.len());
     assert!(link.to > 1 && link.rect.width() > 0.);
-    assert!(book.raster(link.to).unwrap().pixels().any(|p| p[0] < 100));
+    assert!(
+        book.raster(link.to, 1800)
+            .unwrap()
+            .pixels()
+            .any(|p| p[0] < 100)
+    );
     fs::write(&path, text).unwrap();
     assert!(flow::Book::open(&path, "txt").unwrap().pages.len() > 2);
     fs::remove_file(path).unwrap();
@@ -233,7 +238,15 @@ fn read_spread() {
         index.links.len()
     );
     assert_eq!(r.shown, 1);
-    let printed = 146.min(r.folios().number(r.count));
+    assert_eq!(
+        app.world().get::<Book>(id).unwrap().thickness,
+        crate::library::thickness(r.count)
+    );
+    let printed = std::env::var("CHESNOV_TEST_PAGE")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(146)
+        .clamp(1, r.folios().number(r.count));
     let page = printed + index.prefix;
     for c in printed.to_string().bytes() {
         let digits = [
@@ -299,6 +312,44 @@ fn read_spread() {
     assert_eq!(frame.dimensions(), (5120, 2160));
     fs::create_dir_all("target/preview").unwrap();
     frame.save("target/preview/reader-open.png").unwrap();
+    if std::env::var_os("CHESNOV_READER_RESIZE").is_some() {
+        for (width, height) in [(1280, 800), (2560, 1378), (5120, 2160)] {
+            let w = app.world_mut();
+            w.resource_mut::<Assets<Image>>()
+                .get_mut(&handle)
+                .unwrap()
+                .resize(bevy::render::render_resource::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                });
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                app.update();
+                let r = reader(&app);
+                assert_eq!(r.shown, page);
+                assert!(r.error.is_none());
+                let f = r.folios();
+                if (f.first(page)..=f.last(page))
+                    .all(|n| r.cache[&n].viewport == UVec2::new(width, height))
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "page raster did not match resized viewport"
+                );
+            }
+            let image = crate::preview::snapshot(&mut app, &handle)
+                .try_into_dynamic()
+                .unwrap();
+            assert_eq!(image.width(), width);
+            assert_eq!(image.height(), height);
+            image
+                .save(format!("target/preview/reader-{width}.png"))
+                .unwrap();
+        }
+    }
     if printed == 146 {
         key(&mut app, KeyCode::ArrowLeft);
         settle(&mut app);

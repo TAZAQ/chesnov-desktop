@@ -265,11 +265,14 @@ impl Book {
         (!book.pages.is_empty()).then_some(book)
     }
 
-    pub(super) fn raster(&self, n: usize) -> Option<RgbImage> {
+    pub(super) fn raster(&self, n: usize, height: u32) -> Option<RgbImage> {
         let page = self.pages.get(n.checked_sub(1)?)?;
         let font = typeface()?;
         let cmap = font.charmap();
-        let mut image = RgbImage::from_pixel(W, H, Rgb([255; 3]));
+        // Keep pagination in layout units, but draw the outlines at display resolution.
+        let scale = height as f32 / H as f32;
+        let width = (W as f32 * scale).round() as u32;
+        let mut image = RgbImage::from_pixel(width, height, Rgb([255; 3]));
         let mut ctx = ScaleContext::new();
         let folio = Run {
             text: n.to_string(),
@@ -283,9 +286,9 @@ impl Book {
             link: false,
         };
         for run in page.iter().chain([&folio]) {
-            let metrics = font.glyph_metrics(&[]).scale(run.size);
-            let mut scaler = ctx.builder(font).size(run.size).build();
-            let mut pen = run.x;
+            let metrics = font.glyph_metrics(&[]).scale(run.size * scale);
+            let mut scaler = ctx.builder(font).size(run.size * scale).build();
+            let mut pen = run.x * scale;
             let ink = if run.link {
                 [20, 112, 137]
             } else {
@@ -297,7 +300,7 @@ impl Book {
                     let w = g.placement.width as i32;
                     for (i, &alpha) in g.data.iter().enumerate() {
                         let x = pen.round() as i32 + g.placement.left + i as i32 % w;
-                        let y = run.y as i32 - g.placement.top + i as i32 / w;
+                        let y = (run.y * scale).round() as i32 - g.placement.top + i as i32 / w;
                         if let Some(px) = image.get_pixel_mut_checked(x as u32, y as u32) {
                             px.0 = ink
                                 .map(|c| 255 - ((255 - c as u16) * u16::from(alpha) / 255) as u8);
