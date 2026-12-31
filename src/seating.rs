@@ -88,6 +88,9 @@ impl Seat {
             solids: (0, 0),
         }
     }
+    pub fn is_sofa(self) -> bool {
+        self.kind == Kind::Sofa
+    }
     pub fn is_bench(self) -> bool {
         matches!(self.kind, Kind::Bench(_))
     }
@@ -230,12 +233,12 @@ impl Walk {
         let camera = self.camera();
         let eye = camera.translation;
         let ray = Ray3d::new(eye, camera.forward());
-        let mut closest = 2.28;
+        let mut closest = 2.80;
         let mut action = None;
         let bed = self.room.bed;
         if self.indoors()
             && let Some(t) = Body::fixed([1.52, 0.72, 2.2]).hit(bed, ray)
-            && t < closest
+            && t < 2.28
             && handling::within_reach(self.position, bed.translation.xz(), 0.05)
             && !self.room.solids.iter().any(|(b, p)| {
                 p.translation != bed.translation && b.hit(*p, ray).is_some_and(|d| d < t - 0.015)
@@ -255,11 +258,16 @@ impl Walk {
             let mut size = s.body.size;
             if s.is_bench() {
                 size[1] = 0.60
+            } else if s.is_sofa() {
+                size[1] = 1.01
             }
             let Some(t) = Body::fixed(size).hit(s.pose, ray) else {
                 continue;
             };
-            if t >= closest || !handling::within_reach(self.position, ray.get_point(t).xz(), 0.04) {
+            if t >= closest
+                || (!s.is_sofa() && t >= 2.28)
+                || !handling::within_reach(self.position, ray.get_point(t).xz(), 0.04)
+            {
                 continue;
             }
             if !s.is_bench()
@@ -280,22 +288,29 @@ impl Walk {
         action
     }
 
+    pub(crate) fn office_chair(&self) -> Option<Entity> {
+        let r = self.rest.as_ref()?;
+        r.chair
+            .filter(|s| matches!(r.phase, Phase::Seated) && s.kind == Kind::Office)
+            .map(|s| s.id)
+    }
+
     pub fn furniture_hint(&self) -> Option<&'static str> {
         if self.lift_blocked {
             return Some("Стол остановлен   ·   Убери препятствие");
         }
         if self.work_blocked && self.can_work_standing() {
-            return Some("Освободи место перед столом    ·    F   Повторить");
+            return Some("Освободи место перед столом    ·    E   Повторить");
         }
-        if self.can_work_standing() {
+        if self.rest.is_none() && self.can_work_standing() {
             return Some(
-                "F   Работать стоя    ·    PgUp / PgDn   Высота    ·    M + 1 / 2 / 3   Запомнить",
+                "E   Работать стоя    ·    Удерживай E, чтобы переместить    ·    PgUp / PgDn   Высота    ·    M + 1 / 2 / 3   Запомнить",
             );
         }
         if let Some(r) = &self.rest {
             return Some(match r.phase {
                 Phase::Standing(_) => {
-                    "Стоя    ·    ПКМ   Осмотр    ·    PgUp / PgDn   Высота    ·    F / WASD   Отойти"
+                    "Стоя    ·    ПКМ   Осмотр    ·    PgUp / PgDn   Высота    ·    E / WASD   Отойти"
                 }
                 Phase::StepAway => "Отходим от стола…",
                 Phase::Bed => "Ложимся спать    ·    R   Отменить",
@@ -311,13 +326,13 @@ impl Walk {
                     "Диван    ·    ПКМ   Осмотреться    ·    E   Встать"
                 }
                 Phase::Seated if r.ride.blocked => {
-                    "Проезд занят    ·    WASD   Маневрировать    ·    F   К столу    ·    E   Встать"
+                    "Проезд занят    ·    WASD   Маневрировать    ·    Удерживай E, чтобы подъехать    ·    E   Встать"
                 }
                 Phase::Seated if r.destination.is_some() => {
                     "W / S   Ехать    ·    A / D   Поворот    ·    PgUp / PgDn   Высота    ·    M + 1 / 2 / 3   Запомнить    ·    E   Встать"
                 }
                 Phase::Seated if r.chair.is_some_and(|s| s.kind == Kind::Office) => {
-                    "W / S   Ехать    ·    A / D   Поворот    ·    Shift + A / D   Вбок    ·    F   К монитору    ·    E   Встать"
+                    "W / S   Ехать    ·    A / D   Поворот    ·    Shift + A / D   Вбок    ·    Удерживай E, чтобы подъехать к столу    ·    E   Встать"
                 }
                 Phase::Seated => "A / D   Вращать кресло    ·    ПКМ   Осмотр    ·    E   Встать",
             });
@@ -328,13 +343,19 @@ impl Walk {
             } else {
                 "E   Лечь и закрыть демо"
             }),
-            Some(Action::Occupied) => Some("Сиденье занято    ·    F2   Убрать предмет"),
-            Some(Action::Sit(s)) if s.kind == Kind::Sofa => Some("E   Сесть на диван"),
+            Some(Action::Occupied) => {
+                Some("Сиденье занято    ·    Наведи на предмет и удерживай E")
+            }
+            Some(Action::Sit(s)) if s.kind == Kind::Sofa => {
+                Some("E   Сесть на диван    ·    Удерживай E, чтобы передвинуть")
+            }
             Some(Action::Sit(s)) if s.is_bench() => Some("E   Сесть на лавку"),
             Some(Action::Sit(s)) if s.kind == Kind::Office => {
-                Some("E   Сесть в рабочее кресло    ·    F2   Переставить")
+                Some("E   Сесть в рабочее кресло    ·    Удерживай E, чтобы переставить")
             }
-            Some(Action::Sit(_)) => Some("E   Сесть в кресло    ·    F2   Переставить"),
+            Some(Action::Sit(_)) => {
+                Some("E   Сесть в кресло    ·    Удерживай E, чтобы переставить")
+            }
             _ => None,
         }
     }
@@ -397,7 +418,7 @@ fn seated(s: Seat, at: Transform, head: Vec2, dock: bool, w: &Walk) -> View {
                 Kind::Office => 0.692 + 0.489 * s.scale,
             },
         heading: yaw(forward) + head.x,
-        pitch: -0.12 + head.y,
+        pitch: (if s.is_sofa() { 0.075 } else { -0.12 }) + head.y,
         zoom: 0.,
     };
     v.eye -= garden::level(v.pos);

@@ -351,7 +351,15 @@ fn press(app: &mut App, key: KeyCode) {
     let w = app.world_mut();
     w.resource_mut::<ButtonInput<KeyCode>>().press(key);
     w.run_system_once(crate::input).unwrap();
+    if key == KeyCode::KeyE {
+        w.run_system_once(crate::handling::drag).unwrap();
+        w.resource_mut::<ButtonInput<KeyCode>>()
+            .clear_just_pressed(key);
+    }
     w.resource_mut::<ButtonInput<KeyCode>>().release(key);
+    if key == KeyCode::KeyE {
+        w.run_system_once(crate::handling::drag).unwrap();
+    }
 }
 fn hold(app: &mut App, key: KeyCode, n: usize) {
     app.world_mut()
@@ -579,7 +587,16 @@ fn check_seating() {
                 if side < 0 { "bench-l" } else { "bench-r" },
             ),
         };
-        at(&mut app, from, center + Vec3::Y * 0.49);
+        if s.is_sofa() {
+            app.world_mut()
+                .resource_mut::<crate::handling::Hands>()
+                .enabled = true;
+        }
+        at(
+            &mut app,
+            from,
+            center + Vec3::Y * if s.is_sofa() { 0.91 } else { 0.49 },
+        );
         press(&mut app, KeyCode::KeyE);
         frames(&mut app, 52);
         assert!(walk(&app).rest.is_some(), "{name}");

@@ -4,9 +4,14 @@ use crate::{
     walk::{BACK, HALF_WIDTH, RADIUS, WINDOWS, Walk},
     world::{Body, Mode, Object},
 };
-use bevy::prelude::*;
+use bevy::{
+    input::mouse::{AccumulatedMouseScroll, MouseScrollUnit},
+    prelude::*,
+};
 
 pub(crate) mod ball;
+mod context;
+pub(crate) use context::Action;
 mod impact;
 mod supports;
 pub(crate) use impact::Target;
@@ -17,6 +22,10 @@ pub(crate) use ball::Ball;
 #[derive(Resource, Default)]
 pub struct Hands {
     pub enabled: bool,
+    pub(crate) focus: Option<Action>,
+    pub(crate) fired: Option<Action>,
+    pub(crate) keyboard: bool,
+    gesture: context::Gesture,
     pub can_recall: bool,
     pub book: Option<Entity>,
     book_yaw: f32,
@@ -27,7 +36,8 @@ pub struct Hands {
 struct Grip {
     entity: Entity,
     offset: Vec3,
-    spin: f32,
+    // Remaining angle requested by the wheel on heavy furniture.
+    turn_left: f32,
     ball: bool,
     // The preview and release share the same horizontal position.
     support: Option<Entity>,
@@ -81,7 +91,7 @@ pub fn install(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            supports::inertia.before(TransformSystems::Propagate),
+            supports::balance.before(TransformSystems::Propagate),
         )
         .add_systems(
             PostUpdate,
@@ -248,7 +258,7 @@ fn pick(ray: Ray3d, bodies: &Bodies, ball: Entity, center: Vec3) -> Option<Grip>
             entity: ball,
             ball: true,
             offset: Vec3::ZERO,
-            spin: 0.,
+            turn_left: 0.,
             support: None,
         });
     }
@@ -262,8 +272,7 @@ fn pick(ray: Ray3d, bodies: &Bodies, ball: Entity, center: Vec3) -> Option<Grip>
         // A lamp's shade and a chair's arm pads share their owner's grip.
         if let Some(owner) = parent
             && let Ok((_, seat, global, _)) = bodies.get(owner)
-            && (seat.mode == Mode::Carry
-                || seat.mode == Mode::Slide && seat.surface && seat.size[0] < 0.8)
+            && (seat.mode == Mode::Carry || seat.mode == Mode::Slide && seat.surface)
             && !board.surface
             && board.kg == 0.
         {
@@ -271,7 +280,7 @@ fn pick(ray: Ray3d, bodies: &Bodies, ball: Entity, center: Vec3) -> Option<Grip>
                 entity: owner,
                 ball: false,
                 offset: point - global.translation(),
-                spin: 0.,
+                turn_left: 0.,
                 support: None,
             });
         }
@@ -301,7 +310,7 @@ fn pick(ray: Ray3d, bodies: &Bodies, ball: Entity, center: Vec3) -> Option<Grip>
             entity: id,
             ball: false,
             offset: Vec3::ZERO,
-            spin: 0.,
+            turn_left: 0.,
             support: Some(entity),
         });
     }
@@ -309,7 +318,7 @@ fn pick(ray: Ray3d, bodies: &Bodies, ball: Entity, center: Vec3) -> Option<Grip>
         entity,
         ball: false,
         offset: point - pose.translation,
-        spin: 0.,
+        turn_left: 0.,
         support: parent,
     })
 }
@@ -471,7 +480,9 @@ fn landing(
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
-struct DragInput<'w, 's> {
+pub(crate) struct DragInput<'w, 's> {
+    objects: Query<'w, 's, &'static Object>,
+    wheel: Res<'w, AccumulatedMouseScroll>,
     window: Single<'w, 's, &'static Window>,
     keys: Res<'w, ButtonInput<KeyCode>>,
     buttons: Res<'w, ButtonInput<MouseButton>>,
@@ -489,16 +500,27 @@ struct DragInput<'w, 's> {
     >,
 }
 
-fn drag(
+fn wheel_angle(scroll: &AccumulatedMouseScroll, fine: bool) -> f32 {
+    // Scroll events already carry displacement, not a velocity.
+    let ticks = match scroll.unit {
+        MouseScrollUnit::Line => scroll.delta.y,
+        MouseScrollUnit::Pixel => scroll.delta.y / 40.,
+    };
+    (ticks * if fine { 3. } else { 15. }).to_radians()
+}
+
+pub(crate) fn drag(
     mut commands: Commands,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
     input: DragInput,
-    (mut hands, walk): (ResMut<Hands>, Res<Walk>),
+    (mut hands, mut walk): (ResMut<Hands>, ResMut<Walk>),
     bodies: Bodies,
     mut transforms: Query<&mut Transform, With<Object>>,
     mut ball: Single<(Entity, &mut Ball, &mut Transform), Without<Object>>,
 ) {
     let DragInput {
+        wheel,
+        objects,
         window,
         keys,
         buttons,
@@ -512,25 +534,70 @@ fn drag(
         && hands.held.is_none()
         && bt.translation.distance_squared(ball::HOME) > 0.001
         && stand::in_sight(&walk);
-    if window.focused && keys.just_pressed(KeyCode::F5)
-        || hands.can_recall && keys.just_pressed(KeyCode::KeyE)
-    {
+    let active = window.focused && !keys.any_just_pressed([KeyCode::KeyR, KeyCode::F5]);
+    let camera_pose = walk.camera();
+    let aim = Ray3d::new(camera_pose.translation, camera_pose.forward());
+    let aimed = (active
+        && !hands.busy()
+        && walk.opening.is_none()
+        && walk.rest.is_none()
+        && !walk.inspecting
+        && walk.focus <= 0.)
+        .then(|| pick(aim, &bodies, *ball_id, bt.translation))
+        .flatten();
+    let focus = active
+        .then(|| hands.resolve(&walk, aimed.as_ref(), &objects, &bodies, &books))
+        .flatten();
+    let secondary = match focus {
+        Some(Action::Leave) => walk.office_chair(),
+        _ => aimed.as_ref().map(|g| g.entity),
+    };
+    hands.focus = focus;
+    hands.fired = hands
+        .gesture
+        .poll(&keys, time.delta_secs(), focus, secondary);
+    if window.focused && keys.just_pressed(KeyCode::F5) || hands.fired == Some(Action::Recall) {
         **physics = default();
         **bt = ball::home_pose();
         hands.can_recall = false;
     }
-    let active = window.focused && !keys.any_just_pressed([KeyCode::KeyR, KeyCode::F5]);
+    match hands.fired {
+        Some(Action::Furniture) => {
+            if let Some(action) = walk.action() {
+                walk.take_seat(action);
+            }
+        }
+        Some(Action::Leave) => walk.seated_input(Vec2::ZERO, true),
+        Some(Action::Work) => walk.work_at_desk(),
+        Some(Action::Laptop) => walk.interact(),
+        Some(Action::Light) => walk.lit = !walk.lit,
+        _ => {}
+    }
+    let grab = hands.fired == Some(Action::Move);
+    if !hands.busy() {
+        hands.keyboard = grab;
+    }
     let looking = buttons.pressed(MouseButton::Right);
     let cursor = if looking {
         Some(window.resolution.size() * 0.5)
     } else {
         window.cursor_position()
     };
-    let ray = cursor.and_then(|p| camera.0.viewport_to_world(camera.1, p).ok());
-    let click = buttons.just_pressed(MouseButton::Left);
+    let ray = if hands.keyboard {
+        Some(aim)
+    } else {
+        cursor.and_then(|p| camera.0.viewport_to_world(camera.1, p).ok())
+    };
+    let click = grab
+        || !hands.keyboard
+            && buttons.just_pressed(MouseButton::Left)
+            && !hands.busy()
+            && hands.fired.is_none();
     let allow_books = !books.is_empty() && walk.opening.is_none() && walk.focus <= 0.;
-    let hit = ray
-        .filter(|_| {
+    let hit = if hands.keyboard {
+        aimed
+    } else {
+        ray.filter(|_| {
             active
                 && !hands.busy()
                 && (allow_books || hands.enabled && click)
@@ -542,17 +609,26 @@ fn drag(
                                 .is_some_and(|p| node.contains_point(*t, p))
                     }))
         })
-        .and_then(|r| pick(r, &bodies, *ball_id, bt.translation));
+        .and_then(|r| pick(r, &bodies, *ball_id, bt.translation))
+    };
     hands.book = hands
         .held
         .as_ref()
         .or(hit.as_ref())
         .map(|g| g.entity)
         .filter(|&id| books.contains(id));
-    if !active
-        || !buttons.pressed(MouseButton::Left)
-        || !(hands.enabled || allow_books && walk.rest.is_none() && hands.book.is_some())
-    {
+    if focus == Some(Action::Read) && !click {
+        hands.book = secondary;
+    }
+    let down = if hands.keyboard {
+        keys.pressed(KeyCode::KeyE)
+    } else {
+        buttons.pressed(MouseButton::Left)
+            && walk.rest.is_none()
+            && (hands.enabled || allow_books && hands.book.is_some())
+    };
+    if !active || !down {
+        hands.keyboard = false;
         if let Some(grip) = hands.held.take()
             && let Ok((_, body, _, _)) = bodies.get(grip.entity)
             && body.mode == Mode::Carry
@@ -595,7 +671,7 @@ fn drag(
             }
         }
     }
-    // Keep the title facing the reader through a turn, preserving manual Q/E rotation.
+    // Keep the title facing the reader through a turn, preserving wheel rotation.
     let follow = if hands.book.is_some() {
         walk.yaw - hands.book_yaw
     } else {
@@ -605,10 +681,13 @@ fn drag(
         return;
     };
     let dt = time.delta_secs().min(1. / 30.);
-    let turn = f32::from(keys.pressed(KeyCode::KeyQ)) - f32::from(keys.pressed(KeyCode::KeyE));
+    let turn = wheel_angle(
+        &wheel,
+        keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]),
+    );
     if grip.ball {
         physics.carry(&mut bt.translation, ray.get_point(0.85), dt, &walk.room);
-        bt.rotate_y(turn * 2.35 * dt);
+        bt.rotate_y(turn);
         if keys.just_pressed(KeyCode::KeyG) {
             physics.launch(*ray.direction);
             hands.held = None;
@@ -622,13 +701,26 @@ fn drag(
     let Ok(mut transform) = transforms.get_mut(id) else {
         return;
     };
-    let chair = walk.room.seats.iter().find(|s| s.id == id && !s.is_bench());
+    let chair = walk
+        .room
+        .seats
+        .iter()
+        .find(|s| s.id == id && !s.is_bench() && !s.is_sofa());
     let mass = chair.map_or(*b, |s| s.body);
-    let torque = if b.mode == Mode::Carry { 0.18 } else { 8. };
-    let accel = (torque / mass.yaw_inertia()).min(50.);
-    grip.spin += (turn * 2.35 - grip.spin).clamp(-accel * dt, accel * dt);
     let mut desired = global.compute_transform();
-    let rotation = grip.spin * dt + follow;
+    let rotation = if b.mode == Mode::Carry {
+        turn + follow
+    } else {
+        // A wheel notch has the same final angle at any frame rate. A
+        // massive piece takes longer to cover it and stops on release.
+        grip.turn_left += turn;
+        let rate = (16. * grip.turn_left.abs() / mass.yaw_inertia())
+            .sqrt()
+            .min(2.35);
+        let step = grip.turn_left.clamp(-rate * dt, rate * dt);
+        grip.turn_left -= step;
+        step
+    };
     desired.rotate_y(rotation);
     if b.mode == Mode::Carry {
         if old_parent.is_some() {
@@ -693,6 +785,29 @@ fn drag(
         || !free(id, mass, desired, &bodies)
     {
         return;
+    }
+    // The ball is simulated in world space. A resting ball follows the
+    // support's rigid motion, even on a stack. Never catch a passing throw.
+    if physics.velocity.length_squared() < 0.01
+        && bodies.iter().any(|(base, shape, frame, _)| {
+            if !shape.surface || !(base == id || carried_by(base, id, &bodies)) {
+                return false;
+            }
+            let local = frame.rotation().inverse() * (bt.translation - frame.translation());
+            let shape = walk.room.face(base, *shape);
+            let patch = Body {
+                round: true,
+                ..Body::fixed([0.11, 0.12, 0.11])
+            };
+            let top = walk.room.top(shape, frame.compute_transform(), patch, **bt);
+            shape.overhang(local.xz()) == Vec2::ZERO
+                && (bt.translation.y - ball::RADIUS - top).abs() < 0.004
+        })
+    {
+        let turn = desired.rotation * global.rotation().inverse();
+        bt.translation = desired.translation + turn * (bt.translation - global.translation());
+        bt.rotation = turn * bt.rotation;
+        **physics = default();
     }
     transform.set_if_neq(desired);
 }
@@ -787,6 +902,141 @@ mod tests {
                     .cmple(item.limits(place, table, base) + Vec2::splat(1e-5))
                     .all()
             );
+        }
+    }
+
+    #[test]
+    fn wheel_rotation_counts_ticks_in_both_directions() {
+        let mut wheel = AccumulatedMouseScroll {
+            unit: MouseScrollUnit::Line,
+            delta: Vec2::new(0., 2.),
+        };
+        assert!((wheel_angle(&wheel, false).to_degrees() - 30.).abs() < 0.001);
+        assert!((wheel_angle(&wheel, true).to_degrees() - 6.).abs() < 0.001);
+        wheel.unit = MouseScrollUnit::Pixel;
+        wheel.delta = Vec2::new(1., -40.);
+        assert!((wheel_angle(&wheel, false).to_degrees() + 15.).abs() < 0.001);
+        wheel.delta = Vec2::X;
+        assert_eq!(wheel_angle(&wheel, false), 0.);
+    }
+
+    #[test]
+    #[ignore = "reticle, loaded sofa, pillows and scroll wheel in the cottage"]
+    fn check_context() {
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut app, _) = crate::preview::loaded_offscreen();
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1. / 30.),
+        ));
+        app.world_mut().spawn(Window {
+            focused: true,
+            resolution: (5120, 2160).into(),
+            ..default()
+        });
+        for _ in 0..5 {
+            app.update();
+        }
+        let w = app.world_mut();
+        let ids = w
+            .query::<(Entity, &Object)>()
+            .iter(w)
+            .map(|(e, o)| (o.0.clone(), e))
+            .collect::<std::collections::HashMap<_, _>>();
+        let sofa = ids["sofa"];
+        let pillow = ids["pillow-rust"];
+        let local = *w.get::<Transform>(pillow).unwrap();
+        let other = ids["pillow-ivory"];
+        let start = *w.get::<Transform>(sofa).unwrap();
+        let ball = w.query_filtered::<Entity, With<Ball>>().single(w).unwrap();
+        let on_seat = Vec3::new(0.35, 0.463 + ball::RADIUS, 0.13);
+        *w.get_mut::<Transform>(ball).unwrap() =
+            Transform::from_translation(start.transform_point(on_seat));
+        *w.get_mut::<Ball>(ball).unwrap() = default();
+        fn aim(w: &mut World, from: Vec2, target: Vec3) {
+            let mut walk = w.resource_mut::<Walk>();
+            walk.position = from;
+            let d = target - walk.camera().translation;
+            walk.yaw = (-d.x).atan2(-d.z);
+            walk.pitch = d.y.atan2(d.xz().length());
+        }
+        let from = Vec2::new(0., 6.57);
+        aim(w, from, start.translation + Vec3::Y * 0.49);
+        w.resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyE);
+        w.run_system_once(drag).unwrap();
+        assert_eq!(w.resource::<Hands>().focus, Some(Action::Furniture));
+        for _ in 0..10 {
+            app.update();
+        }
+        let w = app.world_mut();
+        assert_eq!(
+            w.resource::<Hands>().held.as_ref().map(|g| g.entity),
+            Some(sofa)
+        );
+        aim(w, from, start.translation + Vec3::new(0.22, 0.49, 0.));
+        w.resource_mut::<AccumulatedMouseScroll>().delta.y = 1.;
+        w.run_system_once(drag).unwrap();
+        w.resource_mut::<AccumulatedMouseScroll>().delta.y = 0.;
+        for _ in 0..13 {
+            app.update();
+        }
+        let w = app.world_mut();
+        w.resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::KeyE);
+        w.run_system_once(drag).unwrap();
+        let end = *w.get::<Transform>(sofa).unwrap();
+        assert!(
+            start.translation.distance(end.translation) > 0.08
+                && end.rotation.angle_between(start.rotation) > 0.05,
+            "{start:?} -> {end:?}"
+        );
+        assert!(w.resource::<Walk>().rest.is_none() && !w.resource::<Hands>().busy());
+        assert_eq!(*w.get::<Transform>(pillow).unwrap(), local);
+        assert!(
+            w.get::<Transform>(ball)
+                .unwrap()
+                .translation
+                .distance(end.transform_point(on_seat))
+                < 0.01
+        );
+        assert_eq!(w.get::<ChildOf>(other).unwrap().parent(), sofa);
+        for (name, from) in [
+            ("pillow-rust", from),
+            ("pillow-ivory", from),
+            ("bed-pillow-left", Vec2::new(-1.99, 7.1)),
+            ("bed-pillow-right", Vec2::new(-3.92, 6.01)),
+        ] {
+            let w = app.world_mut();
+            let id = ids[name];
+            let t = w.get::<GlobalTransform>(id).unwrap().compute_transform();
+            let center = t.translation + Vec3::Y * w.get::<Body>(id).unwrap().half().y;
+            aim(w, from, center);
+            w.resource_mut::<ButtonInput<KeyCode>>()
+                .press(KeyCode::KeyE);
+            w.run_system_once(drag).unwrap();
+            let h = w.resource::<Hands>();
+            assert_eq!(
+                h.held.as_ref().map(|g| g.entity),
+                Some(id),
+                "{name} {:?}",
+                h.focus
+            );
+            assert!(w.get::<ChildOf>(id).is_none());
+            for _ in 0..2 {
+                app.update();
+            }
+            let w = app.world_mut();
+            let prev = w.get::<Transform>(id).unwrap().rotation;
+            w.resource_mut::<AccumulatedMouseScroll>().delta.y = -1.;
+            w.run_system_once(drag).unwrap();
+            let turn = w.get::<Transform>(id).unwrap().rotation.angle_between(prev);
+            assert!((turn.to_degrees() - 15.).abs() < 0.01, "{name} turn {turn}");
+            w.resource_mut::<AccumulatedMouseScroll>().delta.y = 0.;
+            w.resource_mut::<ButtonInput<KeyCode>>()
+                .release(KeyCode::KeyE);
+            w.run_system_once(drag).unwrap();
+            assert!(!w.resource::<Hands>().busy());
+            wait_for_rest(&mut app, id);
         }
     }
 
@@ -951,9 +1201,7 @@ mod tests {
         let w = app.world_mut();
         let phone = pose(w, "phone");
         let laptop = pose(w, "laptop");
-        let mut mode = w.resource_mut::<ButtonInput<KeyCode>>();
-        mode.press(KeyCode::F2);
-        mode.press(KeyCode::KeyQ);
+        w.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F2);
         w.run_system_once(toggle).unwrap();
         assert!(w.resource::<Hands>().enabled);
         let view = |w: &mut World, position: Vec3| {
@@ -973,21 +1221,31 @@ mod tests {
         let target = w.resource::<Hands>().held.as_ref().unwrap().entity;
         assert_eq!(w.get::<Object>(target).unwrap().0, "phone");
         view(w, phone.translation + Vec3::new(0.09, 0.01, -0.05));
+        w.write_message(bevy::input::mouse::MouseWheel {
+            x: 0.,
+            y: 1.,
+            unit: MouseScrollUnit::Line,
+            window: win,
+            phase: bevy::input::touch::TouchPhase::Moved,
+        });
         for _ in 0..26 {
             app.update();
         }
         let w = app.world_mut();
         let moved = pose(w, "phone");
-        assert!(moved.rotation.angle_between(phone.rotation) > 0.1);
+        let angle = moved.rotation.angle_between(phone.rotation).to_degrees();
+        assert!(
+            (angle - 15.).abs() < 0.01,
+            "phone rotated by {angle} degrees"
+        );
         assert!(moved.translation.distance(phone.translation) > 0.06);
         assert_eq!(pose(w, "laptop"), laptop);
         w.resource_mut::<ButtonInput<MouseButton>>()
             .release(MouseButton::Left);
-        w.resource_mut::<ButtonInput<KeyCode>>()
-            .release(KeyCode::KeyQ);
         app.update();
         let w = app.world_mut();
         assert!(w.resource::<Hands>().held.is_none());
+        assert!(pose(w, "phone").rotation.angle_between(moved.rotation) < 0.001);
         view(w, laptop.translation + Vec3::Y * 0.08);
         w.resource_mut::<ButtonInput<MouseButton>>()
             .press(MouseButton::Left);

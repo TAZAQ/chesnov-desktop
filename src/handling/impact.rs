@@ -780,7 +780,7 @@ mod tests {
             hands.held = Some(Grip {
                 entity: item,
                 offset: Vec3::ZERO,
-                spin: 0.,
+                turn_left: 0.,
                 ball: false,
                 support: None,
             });

@@ -565,7 +565,7 @@ fn borrow_and_return() {
         .query_filtered::<(Entity, &mut Transform), With<Shelf>>()
         .single_mut(w)
         .unwrap();
-    // Move the cabinet gradually. A sudden 45 cm jump now sheds the load.
+    // Move and rotate the cabinet gradually before testing a sudden change.
     let mut moved = *transform;
     moved.translation.z -= 0.18;
     moved.rotate_y(0.08);
@@ -608,11 +608,18 @@ fn borrow_and_return() {
             .distance(expected)
             < 0.001
     );
-    // A jerk with the same book on the shelf breaks the static contact.
+    // Even an abrupt movement keeps the book upright in its slot.
     w.get_mut::<Transform>(cabinet).unwrap().translation.z -= 0.1;
     app.update();
     let w = app.world_mut();
-    assert!(!w.get::<Book>(other).unwrap().shelved);
-    assert!(w.get::<ChildOf>(other).is_none());
+    assert!(w.get::<Book>(other).unwrap().shelved);
+    assert_eq!(w.get::<ChildOf>(other).unwrap().parent(), cabinet);
+    assert!(
+        w.get::<GlobalTransform>(other)
+            .unwrap()
+            .translation()
+            .distance(expected - Vec3::Z * 0.1)
+            < 0.001
+    );
     fs::remove_file(index).unwrap();
 }

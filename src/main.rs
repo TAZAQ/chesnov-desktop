@@ -154,7 +154,11 @@ fn input(
         cursor.grab_mode = CursorGrabMode::None;
         return;
     }
-    let looking = window.focused && !time.delta().is_zero() && buttons.pressed(MouseButton::Right);
+    let looking = window.focused
+        && !time.delta().is_zero()
+        && (buttons.pressed(MouseButton::Right)
+            || hands.as_ref().is_some_and(|h| h.keyboard && h.busy())
+                && keys.pressed(KeyCode::KeyE));
     cursor.visible = !looking;
     cursor.grab_mode = if looking {
         CursorGrabMode::Locked
@@ -227,8 +231,7 @@ fn input(
         walk.work_at_desk();
     }
     if walk.rest.is_some() {
-        let up = keys.any_just_pressed([KeyCode::KeyE, KeyCode::Space])
-            || (walk.working() && movement != Vec2::ZERO);
+        let up = keys.just_pressed(KeyCode::Space) || (walk.working() && movement != Vec2::ZERO);
         if up || turn != Vec2::ZERO {
             walk.seated_input(turn, up);
         }
@@ -243,15 +246,6 @@ fn input(
     if movement != Vec2::ZERO {
         let fast = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
         walk.walk(movement, dt * if fast { 1.8 } else { 1. });
-    }
-    if keys.just_pressed(KeyCode::KeyE)
-        && !hands.is_some_and(|h| h.enabled || h.can_recall || h.busy())
-    {
-        if let Some(action) = walk.action() {
-            walk.take_seat(action)
-        } else {
-            walk.interact()
-        }
     }
     if walk.inspecting && walk.focus < 1. || !walk.inspecting && walk.focus > 0. {
         walk.focus_step(dt);
@@ -355,30 +349,16 @@ fn present(
         && time.elapsed() < profile.until
     {
         profile.message.as_str()
+    } else if let Some(msg) = controls.notice() {
+        msg
+    } else if let Some(info) = hands.prompt(&walk) {
+        info
     } else if let Some(label) = house.as_ref().and_then(|h| h.hint) {
         label
     } else if let Some(label) = library.hint() {
         label
-    } else if hands.holding_ball() {
-        "Баскетбол    ·    G   Бросить    ·    Отпусти ЛКМ, чтобы уронить мяч"
-    } else if hands.can_recall {
-        "E    Вернуть мяч на стойку"
     } else if hands.enabled {
-        "Предметы    ·    Удерживай ЛКМ   Взять    ·    Q / E   Повернуть    ·    F2   Готово"
-    } else if walk.inspecting {
-        "E    Отойти от ноутбука"
-    } else if let Some(msg) = controls.notice() {
-        msg
-    } else if let Some(info) = walk.furniture_hint() {
-        info
-    } else if walk.can_read_screen() {
-        "E    Рассмотреть ноутбук"
-    } else if walk.can_reach_lamp() {
-        if walk.lit {
-            "E    Выключить лампу"
-        } else {
-            "E    Включить лампу"
-        }
+        "Предметы    ·    Удерживай E или ЛКМ, чтобы взять    ·    Колесо   Повернуть    ·    F2   Готово"
     } else if walk.near_desk() {
         "PgUp / PgDn   Высота    ·    M + 1 / 2 / 3   Запомнить    ·    1 / 2 / 3   Применить"
     } else if walk.indoors() && walk.position.x > 1.8 && walk.position.y > 6.62 {
@@ -396,7 +376,7 @@ fn present(
             "Терраса   ·   Лестница слева у стены      /      B   Включить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
         }
     } else {
-        "WASD   Ходить    ·    Shift   Быстрее    ·    ПКМ или стрелки   Осмотр    ·    E   Действие    ·    M   Звук    ·    T   Время суток    ·    F2   Предметы    ·    F11   Полный экран    ·    Esc   Выход"
+        "WASD   Ходить    ·    Shift   Быстрее    ·    ПКМ или стрелки   Осмотр    ·    E   Действие    ·    M   Звук    ·    T   Время суток    ·    Удерживай E   Взять    ·    F11   Полный экран    ·    Esc   Выход"
     };
     let (text, node) = &mut *hint;
     let display = if label.is_empty() {

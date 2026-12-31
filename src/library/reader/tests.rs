@@ -195,9 +195,13 @@ fn read_spread() {
         .unwrap();
     let point = app
         .world()
-        .get::<GlobalTransform>(pivot)
+        .get::<GlobalTransform>(id)
         .unwrap()
-        .translation();
+        .transform_point(Vec3::new(
+            0.,
+            crate::library::HEIGHT * 0.5,
+            crate::library::WIDTH * 0.5,
+        ));
     {
         let mut walk = app.world_mut().resource_mut::<crate::walk::Walk>();
         walk.position = Vec2::new(0.82, 2.67);
@@ -210,12 +214,21 @@ fn read_spread() {
     let support = *app.world().get::<Transform>(id).unwrap();
     let start_reading = |app: &mut App| {
         let w = app.world_mut();
-        w.resource_mut::<Hands>().book = Some(id);
         w.resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Enter);
+            .press(KeyCode::KeyE);
+        w.run_system_once(crate::handling::drag).unwrap();
+        assert_eq!(w.resource::<Hands>().book, Some(id));
+        let mut keys = w.resource_mut::<ButtonInput<KeyCode>>();
+        keys.clear_just_pressed(KeyCode::KeyE);
+        keys.release(KeyCode::KeyE);
+        w.run_system_once(crate::handling::drag).unwrap();
+        assert_eq!(
+            w.resource::<Hands>().fired,
+            Some(crate::handling::Action::Read)
+        );
         w.run_system_once(crate::library::update).unwrap();
         w.resource_mut::<ButtonInput<KeyCode>>()
-            .reset(KeyCode::Enter);
+            .reset(KeyCode::KeyE);
     };
     start_reading(&mut app);
     for _ in 0..7 {

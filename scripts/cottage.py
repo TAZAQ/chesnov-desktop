@@ -342,9 +342,11 @@ def interior():
         soft(sea,(x,.39,.069),(.642,.148,.824),.29,n=16)
         soft(sea,(x,.713,-.273),(.646,.58,.208),.32,-.17,n=16)
         line(stitch,.003,(x-.287,.415,.482),(x+.288,.415,.482))
-    for s,c in [(-1,"cb8146"),(1,"e5d7bc")]:
-        soft(mat("Twill"+str(s),c,0,.92),(.805*s,.67,.06),(.38,.435,.169),.54,-.27,14,7,-.46*s)
     finish('furniture/sofa')
+    for name,c in [('rust','cb8146'),('ivory','e5d7bc')]:
+        begin()
+        soft(mat("Twill "+name,c,0,.92),(0,.207,0),(.38,.435,.169),.54,-.27,14,7)
+        finish('props/pillow-'+name)
     begin()
     for x in (-.747,.747):box(black(),(x,1.27,0),(.044,2.54,.048))
     for y in (.043,2.495):box(black(),(0,y,0),(1.495,.069,.055))
@@ -758,6 +760,36 @@ def hearth():
     soft(stem,(-.053,.26,0),(.086,.016,.028),.69,n=7,rings=4)
     finish('props/daisy')
 
+def split_pillows():
+    # Keep the original linen and remove the two pillows from the bed's contact mesh.
+    doc,data=f.read('furniture/bed')
+    if len(doc['meshes'])==4:return
+    assert doc['meshes'][2]['name']=='Ortho pillow'
+    def extract(name,indices,frame):
+        from copy import deepcopy
+        f.doc=deepcopy(doc)
+        f.doc.update(meshes=[deepcopy(doc['meshes'][i]) for i in indices],nodes=[frame],
+                     scenes=[dict(nodes=[0])],scene=0,accessors=[],bufferViews=[])
+        f.blob=bytearray()
+        def copy_accessor(i):
+            a=doc['accessors'][i]
+            view=doc['bufferViews'][a['bufferView']]
+            start=view.get('byteOffset',0)
+            f.doc['accessors'].append(dict(a,bufferView=len(f.doc['bufferViews'])))
+            f.doc['bufferViews'].append(dict(view,byteOffset=len(f.blob)))
+            f.blob.extend(f.pad(data[start:start+view['byteLength']]))
+            return len(f.doc['accessors'])-1
+        for i,m in enumerate(f.doc['meshes']):
+            f.doc['nodes'].append(dict(mesh=i,name=m['name']))
+            for p in m['primitives']:
+                p['indices']=copy_accessor(p['indices'])
+                p['attributes']={k:copy_accessor(v) for k,v in p['attributes'].items()}
+        frame['children']=list(range(1,1+len(indices)))
+        f.save(name)
+    extract('props/pillow-bed',[2],dict(translation=rot((3.080,-.538,-4.789),-.029),
+                                      rotation=[0,-sin(.029/2),0,cos(.029/2)]))
+    extract('furniture/bed',[0,1,4,5],dict(doc['nodes'][-1]))
+
 def layout():
     sheet=root/'layout.json'
     parts={p['id']:p for p in json.loads(sheet.read_text(encoding="utf-8-sig"))}
@@ -786,6 +818,14 @@ def layout():
     add('kitchen','house/kitchen',[-4.105,0,2.96],90)
     add('clothes','house/wardrobe')
     add('sofa','furniture/sofa',[0,0,5.18],0,[2.3,.463,.962],flat=True)
+    parts['sofa']['body'].update(mode='slide',kg=83)
+    for s,name in [(-1,'rust'),(1,'ivory')]:
+        add('pillow-'+name,'props/pillow-'+name,[s*.775,.463,.069],
+            math.degrees(-.46*s),[.36,.42,.205],.54,'sofa')
+    parts['bed']['body']['surface']=True
+    for side,x,z,angle in [('right',-.345,.739,.029),('left',.345,.643,-.264)]:
+        add('bed-pillow-'+side,'props/pillow-bed',[x,.538,z],math.degrees(angle),
+            [.638,.113,.412],.9,'bed',flat=True)
     for s in [-1,1]:
         add('slider-left' if s<0 else 'slider-right','house/slider',[s*2.315,0,-1.876],0 if s<0 else 180,[1.539,2.54,.06])
     add('outlets','house/outlet')
@@ -821,5 +861,6 @@ if __name__ == "__main__":
     bath()
     kitchen()
     hearth()
+    split_pillows()
     layout()
     print(stats)

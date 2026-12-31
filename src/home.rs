@@ -2,7 +2,7 @@
 //! A blocked panel can always be reversed by a second key press.
 use crate::{
     garden,
-    handling::{Hands, ball},
+    handling::{Action, Hands, ball},
     library::Library,
     walk::{BACK, RADIUS, WINDOWS, Walk},
     world::{Body, Object},
@@ -20,9 +20,9 @@ impl Travel {
     }
     fn label(self) -> &'static str {
         if self.closing {
-            "O   Открыть"
+            "E   Открыть"
         } else {
-            "O   Закрыть"
+            "E   Закрыть"
         }
     }
 }
@@ -72,12 +72,12 @@ pub(crate) fn install(app: &mut App) {
             Update,
             (doors, paint)
                 .chain()
-                .after(crate::input)
+                .after(crate::handling::drag)
                 .before(crate::present),
         )
         .add_systems(PostUpdate, cable.before(TransformSystems::Propagate));
 }
-fn near(w: &Walk) -> Option<usize> {
+pub(crate) fn near(w: &Walk) -> Option<usize> {
     if w.position.distance(Vec2::new(garden::DOOR, BACK)) < 1.86 {
         Some(0)
     } else if (w.position.y - WINDOWS).abs() < 1.77 && w.position.x.abs() < 2.45 {
@@ -109,11 +109,11 @@ fn doors(
     {
         return;
     }
-    let current = near(&walk);
+    let current = near(&walk).filter(|_| hands.focus == Some(Action::Door));
     if let Some(i) = current
         && !hands.busy()
     {
-        if keys.just_pressed(KeyCode::KeyO) {
+        if hands.fired == Some(Action::Door) {
             home.doors[i].closing = !home.doors[i].closing;
         }
         home.hint = Some(home.doors[i].label());
@@ -144,7 +144,7 @@ fn doors(
             });
         if stopped {
             if current == Some(i) {
-                home.hint = Some("Проход занят    ·    O   Изменить направление");
+                home.hint = Some("Проход занят    ·    E   Изменить направление");
             }
             continue;
         }
@@ -241,7 +241,7 @@ impl Pictures {
         }
     }
 }
-fn frame(w: &Walk) -> Option<usize> {
+pub(crate) fn frame(w: &Walk) -> Option<usize> {
     let cam = w.camera();
     let ray = Ray3d::new(cam.translation, cam.forward());
     [
@@ -269,7 +269,7 @@ fn paint(
     w: Res<Walk>,
     mut home: ResMut<Home>,
     mut pictures: ResMut<Pictures>,
-    (window, keys): (Single<&Window>, Res<ButtonInput<KeyCode>>),
+    (window, hands): (Single<&Window>, Res<Hands>),
     lib: Res<Library>,
     time: Res<Time>,
     (mut images, mut materials): (ResMut<Assets<Image>>, ResMut<Assets<StandardMaterial>>),
@@ -311,11 +311,12 @@ fn paint(
     if let Some((msg, remain)) = pictures.error {
         pictures.error = (remain > 0.).then_some((msg, remain - time.delta_secs()));
         home.hint = Some(msg);
-    } else if let Some(i) = frame(&w)
+    } else if hands.focus == Some(Action::Picture)
+        && let Some(i) = frame(&w)
         && pictures.jobs.iter().all(Option::is_none)
     {
-        home.hint = Some("P   Установить фото в рамку");
-        if keys.just_pressed(KeyCode::KeyP) {
+        home.hint = Some("E   Установить фото в рамку");
+        if hands.fired == Some(Action::Picture) {
             pictures.jobs[i] = Some(std::thread::spawn(move || {
                 let Some(path) = crate::library::pick_file(true)? else {
                     return Ok(None);
@@ -379,10 +380,12 @@ mod tests {
     fn toggle(app: &mut App) {
         let w = app.world_mut();
         w.resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::KeyO);
+            .press(KeyCode::KeyE);
+        w.run_system_once(crate::handling::drag).unwrap();
+        assert_eq!(w.resource::<Hands>().fired, Some(Action::Door));
         w.run_system_once(doors).unwrap();
         w.resource_mut::<ButtonInput<KeyCode>>()
-            .reset(KeyCode::KeyO);
+            .reset(KeyCode::KeyE);
         frames(app, 23);
     }
     fn object(app: &mut App, name: &str) -> Entity {
@@ -515,20 +518,26 @@ mod tests {
             "on rail {landed}"
         );
         let dresser = object(&mut app, "cabinet");
-        let vase = object(&mut app, "vase-a");
-        for _ in 0..12 {
-            app.world_mut()
-                .get_mut::<Transform>(dresser)
-                .unwrap()
-                .translation
-                .z -= 0.026;
-            app.update();
+        let loads = ["vase-a", "vase-b", "flowers"].map(|name| {
+            let id = object(&mut app, name);
+            (id, *app.world().get::<Transform>(id).unwrap())
+        });
+        for direction in [-1., 1., -1.] {
+            {
+                let mut pose = app.world_mut().get_mut::<Transform>(dresser).unwrap();
+                pose.translation.z += direction * 0.18;
+                pose.rotate_y(direction * 0.11);
+            }
+            frames(&mut app, 4);
+            for (id, local) in loads {
+                assert_eq!(app.world().get::<ChildOf>(id).unwrap().parent(), dresser);
+                assert_eq!(*app.world().get::<Transform>(id).unwrap(), local);
+                let world = app.world().get::<GlobalTransform>(dresser).unwrap();
+                assert!(
+                    position(&app, id).distance(world.transform_point(local.translation)) < 0.001
+                );
+            }
         }
-        frames(&mut app, 3);
-        assert!(app.world().get::<ChildOf>(vase).is_none());
-        frames(&mut app, 45);
-        let dropped = position(&app, vase);
-        assert!(dropped.y < 0.001, "on dresser {dropped:?}");
         let pics = app.world().resource::<Pictures>();
         assert!(pics.frames.iter().all(Option::is_some));
         shot(

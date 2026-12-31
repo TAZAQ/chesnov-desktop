@@ -37,7 +37,7 @@ fn thickness(pages: usize) -> f32 {
 }
 
 // Local to the movable sideboard. Leave space on the right for the vases.
-fn row(cabinet: &Body) -> Vec3 {
+pub(crate) fn row(cabinet: &Body) -> Vec3 {
     Vec3::new(0.087 + HALF_ROW - cabinet.half().x, cabinet.size[1], 0.075)
 }
 
@@ -62,11 +62,6 @@ impl Book {
             surface: !self.shelved,
             ..Body::fixed(size)
         }
-    }
-
-    pub(crate) fn spilled(mut self) -> (Self, Body, f32) {
-        self.shelved = false;
-        (self, self.body(), (self.slot % 10) as f32 * 0.055)
     }
 
     fn home(slot: usize, thickness: f32, shelf: Entity) -> impl Bundle {
@@ -544,7 +539,7 @@ fn anchor(
     (y + BUTTON_HEIGHT + 8. <= size.y).then_some(Vec2::new(x, y))
 }
 
-fn nearby(walk: &Walk, board: Vec3) -> bool {
+pub(crate) fn nearby(walk: &Walk, board: Vec3) -> bool {
     let to = board.xz() - walk.position;
     walk.indoors()
         && walk.rest.is_none()
@@ -660,7 +655,8 @@ pub(crate) fn update(
         && !was_confirming
         && lib.picker.is_none()
         && !hands.busy()
-        && keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::KeyO])
+        && (hands.fired == Some(crate::handling::Action::Read)
+            || keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]))
         && let Some((id, book)) = selected
         && let Ok(jacket) = ui.jackets.get(id)
         && let (Some(file), Some(index)) = (lib.file(book.slot), lib.manifest.as_deref())
@@ -739,7 +735,9 @@ pub(crate) fn update(
         ui.panel.0.set_if_neq(Visibility::Hidden);
         return;
     }
-    let add = keys.just_pressed(KeyCode::KeyL) || click == Some(Action::Add);
+    let add = hands.fired == Some(crate::handling::Action::Add)
+        || keys.just_pressed(KeyCode::KeyL)
+        || click == Some(Action::Add);
     let recall = keys.just_pressed(KeyCode::KeyH) || click == Some(Action::Return);
 
     if window.focused && near && add && !hands.busy() && lib.picker.is_none() {
@@ -813,8 +811,12 @@ pub(crate) fn update(
         msg.clone()
     } else if let Some((_, book)) = selected.filter(|_| !recall) {
         let (title, format) = details(lib.file(book.slot).unwrap()).unwrap();
-        let action = if hands.busy() {
-            "Отпусти ЛКМ, чтобы положить    ·    V   Перевернуть    ·    Q / E   Повернуть"
+        let action = if hands.busy() && hands.keyboard {
+            "Отпусти E, чтобы положить    ·    V   Перевернуть    ·    Колесо   Повернуть"
+        } else if hands.busy() {
+            "Отпусти ЛКМ, чтобы положить    ·    V   Перевернуть    ·    Колесо   Повернуть"
+        } else if hands.focus == Some(crate::handling::Action::Read) {
+            "E   Читать    ·    Удерживай E, чтобы взять"
         } else {
             "Enter   Читать    ·    ЛКМ   Взять"
         };
