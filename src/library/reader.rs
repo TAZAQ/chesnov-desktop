@@ -100,6 +100,7 @@ const HANDOFF_SECONDS: f32 = 0.12;
 pub(super) struct Reader {
     pub(super) book: Entity,
     jacket: Handle<Image>,
+    covers: super::binding::Covers,
     raised: f32,
     file: PathBuf,
     journal: PathBuf,
@@ -128,9 +129,19 @@ pub(super) struct Reader {
 #[derive(Clone, Copy, Default)]
 struct Folios {
     prefix: usize,
-    count: usize,
+    // PDF ids are never renumbered, including after covers are excluded.
+    start: usize,
+    end: usize,
 }
 impl Folios {
+    fn bounds(count: usize, prefix: usize, covers: super::binding::Covers) -> Self {
+        let start = 1 + usize::from(count >= 4 && covers.front);
+        let end = count - usize::from(count >= 4 && covers.back);
+        Self { start, end, prefix }
+    }
+    fn inside(self, n: usize) -> usize {
+        n.clamp(self.start, self.end)
+    }
     fn number(self, n: usize) -> usize {
         if n <= self.prefix { n } else { n - self.prefix }
     }
@@ -146,7 +157,7 @@ impl Folios {
     fn first(self, n: usize) -> usize {
         if n == 0 {
             0
-        } else if self.number(n) > 1 && self.number(n) % 2 == 1 {
+        } else if n > self.start && self.number(n) > 1 && self.number(n) % 2 == 1 {
             n - 1
         } else {
             n
@@ -157,7 +168,7 @@ impl Folios {
         if first == 0 || self.number(first) == 1 || first == self.prefix {
             first
         } else {
-            (first + 1).min(self.count)
+            (first + 1).min(self.end)
         }
     }
     fn pair(self, n: usize) -> [usize; 2] {
@@ -171,14 +182,20 @@ impl Folios {
         }
     }
     fn prev(self, n: usize) -> usize {
-        self.first(self.first(n).saturating_sub(1)).max(1)
+        self.first(self.first(n).saturating_sub(1).max(self.start))
     }
     fn next(self, n: usize) -> usize {
         self.last(n) + 1
     }
 }
 impl Reader {
-    pub(super) fn open(file: &Path, manifest: &Path, book: Entity, jacket: Handle<Image>) -> Self {
+    pub(super) fn open(
+        file: &Path,
+        manifest: &Path,
+        book: Entity,
+        jacket: &super::binding::Jacket,
+        original: bool,
+    ) -> Self {
         let journal_path = manifest.with_file_name("reading.json");
         let place = journal(&journal_path)
             .unwrap_or_default()
@@ -186,7 +203,8 @@ impl Reader {
             .unwrap_or_default();
         Self {
             book,
-            jacket,
+            jacket: jacket.image.clone(),
+            covers: if original { default() } else { jacket.covers },
             raised: 0.,
             file: file.to_owned(),
             journal: journal_path,
@@ -229,18 +247,19 @@ impl Reader {
         self.dirty = true;
     }
     fn folios(&self) -> Folios {
-        Folios {
-            prefix: self.index.as_ref().map_or(0, |idx| idx.prefix),
-            count: self.count,
-        }
+        Folios::bounds(
+            self.count,
+            self.index.as_ref().map_or(0, |idx| idx.prefix),
+            self.covers,
+        )
     }
     fn request(&mut self, n: usize) {
-        self.wanted = n.clamp(1, self.count);
+        self.wanted = self.folios().inside(n);
         self.error = None;
         self.dirty = true;
         let f = self.folios();
         let base = f.first(self.wanted);
-        let range = f.prev(base)..=f.last(f.next(base).min(self.count));
+        let range = f.prev(base)..=f.last(f.next(base).min(f.end));
         self.cache.retain(|p, _| {
             range.contains(p)
                 || f.first(*p) == f.first(self.shown)
@@ -252,7 +271,7 @@ impl Reader {
         let mut batch = Vec::new();
         // The jacket is already on the GPU. Decode the requested spread first.
         for n in [base, f.next(base), f.prev(base)] {
-            if n > self.count {
+            if n > f.end {
                 continue;
             }
             for p in f.first(n)..=f.last(n) {
@@ -276,13 +295,21 @@ impl Reader {
             match reply {
                 Reply::Open(n) if n > 0 => {
                     self.count = n;
-                    self.place.marks.retain(|m| (1..=n).contains(m));
+                    let bounds = self.folios();
+                    self.place.marks = self
+                        .place
+                        .marks
+                        .iter()
+                        .copied()
+                        .filter(|m| (1..=n).contains(m))
+                        .map(|m| bounds.inside(m))
+                        .collect();
                     self.request(self.place.page);
                 }
                 Reply::Navigation(mut index) => {
-                    index
-                        .chapters
-                        .retain(|(title, n)| !title.trim().is_empty() && *n > 0);
+                    index.chapters.retain(|(title, n)| {
+                        !title.trim().is_empty() && (f.start..=f.end).contains(n)
+                    });
                     if index.prefix >= self.count {
                         index.prefix = 0;
                     }
@@ -365,19 +392,21 @@ impl Reader {
             }
             _ if self.count == 0 => {}
             _ => {
+                let f = self.folios();
                 let n = match a {
-                    Action::Prev => self.folios().prev(self.wanted),
-                    Action::Next => self.folios().next(self.wanted),
+                    Action::Prev => f.prev(self.wanted),
+                    Action::Next => f.next(self.wanted),
                     Action::Back => self.history.pop().unwrap_or(self.shown),
                     Action::Jump(n) => {
-                        if n != self.shown && self.shown > 0 && n <= self.count {
+                        let n = f.inside(n);
+                        if n != self.shown && self.shown > 0 {
                             self.history.push(self.shown);
                         }
                         n
                     }
                     _ => return,
                 };
-                if n > 0 && n <= self.count {
+                if (f.start..=f.end).contains(&n) {
                     self.menu = None;
                     self.request(n);
                 }
@@ -487,10 +516,10 @@ impl Reader {
             return Some(Next);
         }
         if keys.just_pressed(Home) {
-            return Some(Jump(1));
+            return Some(Jump(self.folios().start));
         }
         if keys.just_pressed(End) {
-            return Some(Jump(self.count));
+            return Some(Jump(self.folios().end));
         }
         None
     }

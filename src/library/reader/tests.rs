@@ -6,27 +6,35 @@ use std::time::{Duration, Instant};
 fn numbered_body_starts_on_the_right_and_every_leaf_is_reachable() {
     for count in 1..36 {
         for prefix in 0..count {
-            let f = Folios { count, prefix };
-            let mut visited = Vec::new();
-            let mut n = 1;
-            while n <= count {
-                let [a, b] = f.pair(n);
-                if a > 0 {
-                    assert_eq!(f.number(a) % 2, 0);
-                    visited.push(a);
+            for (front, back) in [(false, false), (true, false), (true, true)] {
+                let f = Folios::bounds(
+                    count,
+                    prefix,
+                    crate::library::binding::Covers { front, back },
+                );
+                assert_eq!(f.inside(1), f.start);
+                assert_eq!(f.inside(count), f.end);
+                let mut visited = Vec::new();
+                let mut n = f.start;
+                while n <= f.end {
+                    let [a, b] = f.pair(n);
+                    if a > 0 {
+                        assert_eq!(f.number(a) % 2, 0);
+                        visited.push(a);
+                    }
+                    if b > 0 {
+                        assert_eq!(f.number(b) % 2, 1);
+                        visited.push(b);
+                    }
+                    let next = f.next(n);
+                    assert!(next > n);
+                    if next <= f.end {
+                        assert_eq!(f.prev(next), n);
+                    }
+                    n = next;
                 }
-                if b > 0 {
-                    assert_eq!(f.number(b) % 2, 1);
-                    visited.push(b);
-                }
-                let next = f.next(n);
-                assert!(next > n);
-                if next <= count {
-                    assert_eq!(f.prev(next), n);
-                }
-                n = next;
+                assert_eq!(visited, (f.start..=f.end).collect::<Vec<_>>());
             }
-            assert_eq!(visited, (1..=count).collect::<Vec<_>>());
         }
     }
 }
@@ -237,7 +245,7 @@ fn read_spread() {
         index.chapters.len(),
         index.links.len()
     );
-    assert_eq!(r.shown, 1);
+    assert_eq!(r.shown, r.folios().start);
     assert_eq!(
         app.world().get::<Book>(id).unwrap().thickness,
         crate::library::thickness(r.count)
@@ -246,8 +254,32 @@ fn read_spread() {
         .ok()
         .and_then(|n| n.parse::<usize>().ok())
         .unwrap_or(146)
-        .clamp(1, r.folios().number(r.count));
-    let page = printed + index.prefix;
+        .clamp(1, r.folios().number(r.folios().end));
+    let page = r.folios().inside(printed + index.prefix);
+    let f = r.folios();
+    println!("Inner leaves {}-{}, prefix {}", f.start, f.end, f.prefix);
+    if let Ok(expected) = std::env::var("CHESNOV_TEST_BOUNDS") {
+        assert_eq!(format!("{}-{}", f.start, f.end), expected);
+        fs::create_dir_all("target/preview").unwrap();
+        for (name, jump, outward, n) in [
+            ("end", KeyCode::End, KeyCode::ArrowRight, f.end),
+            ("start", KeyCode::Home, KeyCode::ArrowLeft, f.start),
+        ] {
+            key(&mut app, jump);
+            settle(&mut app);
+            key(&mut app, outward);
+            settle(&mut app);
+            let r = reader(&app);
+            assert_eq!(r.shown, n);
+            assert!(r.cache.keys().all(|p| (f.start..=f.end).contains(p)));
+            crate::preview::snapshot(&mut app, &handle)
+                .try_into_dynamic()
+                .unwrap()
+                .into_rgb8()
+                .save(format!("target/preview/reader-{name}.png"))
+                .unwrap();
+        }
+    }
     for c in printed.to_string().bytes() {
         let digits = [
             KeyCode::Digit0,
@@ -381,6 +413,35 @@ fn read_spread() {
     assert!(reader(&app).place.marks.is_empty());
     key(&mut app, KeyCode::Escape);
     assert_eq!(tab(&mut app), Visibility::Hidden);
+    if std::env::var_os("CHESNOV_TEST_BOUNDS").is_some() {
+        // Recreate a position and a bookmark on a cover in the old full-file mode.
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ControlLeft);
+        start_reading(&mut app);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset(KeyCode::ControlLeft);
+        settle(&mut app);
+        let full = reader(&app);
+        assert_eq!((full.folios().start, full.folios().end), (1, full.count));
+        let (jump, expected) = if f.end < full.count {
+            (KeyCode::End, f.end)
+        } else {
+            (KeyCode::Home, f.start)
+        };
+        key(&mut app, jump);
+        settle(&mut app);
+        key(&mut app, KeyCode::KeyB);
+        key(&mut app, KeyCode::Escape);
+        app.update();
+        start_reading(&mut app);
+        settle(&mut app);
+        assert_eq!(reader(&app).shown, expected);
+        assert_eq!(reader(&app).place.marks, BTreeSet::from([expected]));
+        key(&mut app, KeyCode::Escape);
+    }
     fs::remove_file(manifest).unwrap();
     fs::remove_file(tmp.join("reading.json")).unwrap();
     fs::remove_dir(tmp).unwrap();

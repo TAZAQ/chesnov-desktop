@@ -19,8 +19,86 @@ use swash::{
 #[derive(Component, Default)]
 pub(super) struct Cover(f32);
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(super) struct Covers {
+    pub front: bool,
+    pub back: bool,
+}
+
+impl Covers {
+    // Look at the already decoded ends of the PDF on the binding worker.
+    // A final text page is common, even in books with a printed front cover.
+    pub fn detect(pages: &Pages, count: usize) -> Self {
+        let (Some(Page::Picture(first)), last) = pages else {
+            return Self::default();
+        };
+        if count < 4 || first.width() >= first.height() {
+            return Self::default();
+        }
+        let illustrated = |image: &image::RgbImage| {
+            let samples = image.pixels().step_by(37);
+            let total = samples.len();
+            let colour = samples
+                .filter(|p| {
+                    let [r, g, b] = p.0;
+                    r.max(g).max(b) - r.min(g).min(b) > 40
+                })
+                .count();
+            colour * 40 > total
+        };
+        let printed_edge = |image: &image::RgbImage, right: bool| {
+            let x = image.width() / 25;
+            let x = if right { image.width() - 1 - x } else { x };
+            (1..20)
+                .filter(|i| {
+                    image
+                        .get_pixel(x, image.height() * i / 20)
+                        .0
+                        .iter()
+                        .all(|&v| v < 185)
+                })
+                .count()
+                >= 17
+        };
+        let front = illustrated(first) || printed_edge(first, false);
+        let back = front
+            && matches!(last, Some(Page::Picture(p)) if p.width()<p.height()
+            && (printed_edge(p, true) || barcode(p)));
+        Self { front, back }
+    }
+}
+
+// Repeated vertical dark bars near the foot of the back board. Require
+// persistence across rows so a line of small type is not a barcode.
+fn barcode(p: &image::RgbImage) -> bool {
+    let (w, h) = p.dimensions();
+    let step = (h / 100).max(1);
+    (75..98).any(|i| {
+        let y = h * i / 100;
+        let mut runs = 0;
+        let mut inside = false;
+        for x in 0..w {
+            let black = (0..=2).all(|j| p.get_pixel(x, (y + step * j).min(h - 1))[1] < 145);
+            if black && !inside {
+                runs += 1;
+            }
+            inside = black;
+        }
+        runs >= 22
+    })
+}
+
+pub(super) struct Print {
+    pub image: Image,
+    pub count: usize,
+    pub covers: Covers,
+}
+
 #[derive(Component)]
-pub(super) struct Jacket(pub Handle<Image>);
+pub(super) struct Jacket {
+    pub image: Handle<Image>,
+    pub covers: Covers,
+}
 
 #[derive(Component)]
 pub(super) struct Tab(pub std::path::PathBuf);
@@ -102,10 +180,22 @@ fn font() -> Option<FontRef<'static>> {
 
 // Prepare the final atlas before adding any meshes to the scene. The first
 // frame of a PDF must already contain the decoded cover, even on a cold load.
-pub(super) fn from_file(slot: usize, path: &Path) -> Option<(Image, usize)> {
+pub(super) fn from_file(slot: usize, path: &Path) -> Option<Print> {
     let (title, format) = super::details(path)?;
     let (pages, count) = pages::load(path)?;
-    (!matches!(pages, (None, None))).then(|| (jacket(slot, title, format, pages), count))
+    if matches!(pages, (None, None)) {
+        return None;
+    }
+    let covers = if format == "pdf" {
+        Covers::detect(&pages, count)
+    } else {
+        Covers::default()
+    };
+    Some(Print {
+        image: jacket(slot, title, format, pages),
+        count,
+        covers,
+    })
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -120,13 +210,16 @@ impl Art<'_> {
         &mut self,
         commands: &mut Commands,
         book: Entity,
-        image: Image,
+        print: Print,
         file: &Path,
         marked: bool,
         thickness: f32,
     ) {
-        let jacket = self.images.add(image);
-        commands.entity(book).insert(Jacket(jacket.clone()));
+        let jacket = self.images.add(print.image);
+        commands.entity(book).insert(Jacket {
+            image: jacket.clone(),
+            covers: print.covers,
+        });
         let ink = self.materials.add(StandardMaterial {
             base_color_texture: Some(jacket),
             perceptual_roughness: 0.62,

@@ -25,6 +25,11 @@ fn print_color(tex: texture_2d<f32>, uv: vec2<f32>, pixel: vec2<f32>) -> vec3<f3
     return page_color(tex,uv);
 }
 
+// A single real leaf rests in the centre of the frame.
+fn offset(missing: u32) -> f32 {
+    return select(0.0,0.5,(missing & 1u)!=0u)-select(0.0,0.5,(missing & 2u)!=0u);
+}
+
 @fragment
 fn fragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let pi=3.14159265;
@@ -36,7 +41,8 @@ fn fragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let flex=sin(phase*pi);
     let angle=phase*pi;
     let c=cos(angle);
-    let shift=select(0.0,0.5*(1.0-smoothstep(0.2,1.0,phase)),opening);
+    let start=select(offset(blank>>4u),0.5,opening);
+    let shift=mix(start,offset(blank>>6u),select(phase,smoothstep(0.2,1.0,phase),opening));
     let p=vec2<f32>((uv.x-0.5)*2.088+shift,(uv.y-0.5)*1.08);
     let x=abs(p.x);
     let side=select(-1.0,1.0,p.x>=0.0);
@@ -61,9 +67,12 @@ fn fragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let wing=select(-1.0,1.0,extent*motion.y>=0.0);
     let sheet_distance=max(x-reach,(abs(p.y)-sheet_h)*1.45);
     let sheet_aa=max(0.000001,0.90*fwidth(sheet_distance));
-    let sheet=select(0.0,1.0-smoothstep(-sheet_aa,sheet_aa,sheet_distance),turning && side==wing);
+    let face_present=(blank & select(4u,8u,extent<=0.0))==0u;
+    let sheet=select(0.0,1.0-smoothstep(-sheet_aa,sheet_aa,sheet_distance),turning && side==wing && face_present);
     let left_limit=select(0.0,reach,wing<0.0);
-    let under=select(1.0,smoothstep(-aa,aa,p.x+left_limit),opening);
+    let lo=select(select(-2.0,-left_limit,opening),0.0,(blank & 1u)!=0u);
+    let hi=select(2.0,0.0,(blank & 2u)!=0u);
+    let under=smoothstep(lo-aa,lo+aa,p.x)*(1.0-smoothstep(hi-aa,hi+aa,p.x));
     let pile=mix(stacks.xy,stacks.zw,phase);
     let depth=mix(pile.x,pile.y,smoothstep(-0.2,0.2,p.x));
     let rim=depth+0.006;
@@ -81,10 +90,7 @@ fn fragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
             } else {
                 rgb=print_color(left_page,st,pixel);
             }
-            if((blank & select(1u,2u,side>0.0))!=0u) {
-                rgb=vec3<f32>(0.92,0.93,0.90);
-            }
-            let crease=0.37*exp(-x*34.0)+0.13*exp(-x*8.0);
+            let crease=select(0.37*exp(-x*34.0)+0.13*exp(-x*8.0),0.08*exp(-x*34.0),(blank & 3u)!=0u);
             let shade=select(0.0,0.33*flex*exp(-abs(x-reach)*11.0),side==wing);
             rgb*=(1.0-crease-shade)*(1.0-0.026*x+0.018*sin(pi*x));
         }
@@ -106,7 +112,6 @@ fn fragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         // Same front board as the physical volume, in its 1024 x 512 binding atlas.
         let face=select(st,vec2<f32>((112.5+399.0*st.x)/1024.0,st.y),opening);
         var leaf=select(page_color(reverse_page,st),page_color(front,face),first);
-        if((blank & select(8u,4u,first))!=0u) {leaf=vec3<f32>(0.92,0.93,0.90);}
         let sheen=0.86+0.13*arc+0.10*cos(pi*local+angle);
         leaf*=mix(1.0,sheen,flex)*(1.0-0.24*exp(-x*16.0));
         rgb=mix(rgb,leaf,sheet);

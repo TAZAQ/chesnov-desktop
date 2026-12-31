@@ -6,6 +6,38 @@ use bevy::{
 };
 
 #[test]
+fn keep_text_pages_when_only_the_front_is_illustrated() {
+    use binding::Covers;
+    use pages::Page::Picture;
+    let art = image::RgbImage::from_pixel(300, 400, image::Rgb([153, 29, 60]));
+    let mut last = image::RgbImage::from_pixel(300, 400, image::Rgb([255; 3]));
+    for x in (10..290).step_by(4) {
+        last.put_pixel(x, 360, image::Rgb([0; 3]));
+    }
+    let pages = (Some(Picture(art.clone())), Some(Picture(last.clone())));
+    assert_eq!(Covers::detect(&pages, 3), Covers::default());
+    assert_eq!(
+        Covers::detect(&pages, 80),
+        Covers {
+            front: true,
+            back: false
+        }
+    );
+    for x in (20..104).step_by(3) {
+        for y in 340..375 {
+            last.put_pixel(x, y, image::Rgb([0; 3]));
+        }
+    }
+    assert_eq!(
+        Covers::detect(&(Some(Picture(art)), Some(Picture(last))), 80),
+        Covers {
+            front: true,
+            back: true
+        }
+    );
+}
+
+#[test]
 fn imports_reopen_and_never_overwrite_an_unreadable_index() {
     let dir = std::env::temp_dir().join(format!("chesnov-books-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

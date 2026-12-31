@@ -305,7 +305,7 @@ pub(super) fn install(app: &mut App) {
 struct PrintJob {
     slot: usize,
     path: PathBuf,
-    task: JoinHandle<Option<(Image, usize)>>,
+    task: JoinHandle<Option<binding::Print>>,
 }
 
 // Reloading a mod may remove a support and its children. Rebuild only missing slots.
@@ -333,12 +333,16 @@ fn populate(
             continue;
         }
         let (title, format) = details(path).unwrap();
-        let fallback = || binding::jacket(slot, title, format, (None, None));
-        let (image, count, failed) =
+        let fallback = || binding::Print {
+            image: binding::jacket(slot, title, format, (None, None)),
+            count: 0,
+            covers: default(),
+        };
+        let (print, failed) =
             if let Some(job) = ready.take_if(|job| job.slot == slot && job.path == path) {
                 match job.task.join().ok().flatten() {
-                    Some((image, count)) => (image, count, false),
-                    None => (fallback(), 0, format == "pdf"),
+                    Some(print) => (print, false),
+                    None => (fallback(), format == "pdf"),
                 }
             } else if path.is_absolute() && matches!(format, "pdf" | "epub" | "fb2" | "txt") {
                 if printing.is_none() {
@@ -351,9 +355,9 @@ fn populate(
                 }
                 continue;
             } else {
-                (fallback(), 0, false)
+                (fallback(), false)
             };
-        let thick = thickness(count);
+        let thick = thickness(print.count);
         let id = commands
             .spawn((
                 Object(format!("library/{slot}")),
@@ -366,7 +370,7 @@ fn populate(
             .manifest
             .as_deref()
             .is_some_and(|m| reader::marked(m, path));
-        art.bind(&mut commands, id, image, path, marked, thick);
+        art.bind(&mut commands, id, print, path, marked, thick);
         if failed {
             library.notice = Some((
                 format!("Не удалось прочитать обложку PDF «{title}»"),
@@ -650,7 +654,8 @@ pub(crate) fn update(
         && let Ok(jacket) = ui.jackets.get(id)
         && let (Some(file), Some(index)) = (lib.file(book.slot), lib.manifest.as_deref())
     {
-        lib.reader = Some(reader::Reader::open(file, index, id, jacket.0.clone()));
+        let original = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+        lib.reader = Some(reader::Reader::open(file, index, id, jacket, original));
         lib.hint.clear();
         lib.near_shelf = false;
         ui.panel.0.set_if_neq(Visibility::Hidden);

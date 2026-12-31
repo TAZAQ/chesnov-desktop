@@ -215,13 +215,22 @@ impl Reader {
         }
         // Inverse of the resting page warp in reader.wesl.
         let uv = (p - paper.min) / paper.size();
-        let x = 2. * uv.x - 1.;
+        let pair = self.folios().pair(self.shown);
+        let x = 2. * uv.x - 1.
+            + match pair {
+                [0, _] => 0.5,
+                [_, 0] => -0.5,
+                _ => 0.,
+            };
+        if x.abs() > 1. {
+            return None;
+        }
         let bow = 0.007 * (x.abs() * std::f32::consts::PI).sin() + 0.004 * (x.abs() * 5.).min(1.);
         let v = uv.y - 0.5;
         let margin = ((v.abs() - 0.45) / (0.05 + bow)).clamp(0., 1.);
         let bend = bow * margin * margin * (3. - 2. * margin);
         let xy = Vec2::new(if x < 0. { 1. + x } else { x }, v / (1. + 2. * bend) + 0.5);
-        let page = self.folios().pair(self.shown)[usize::from(x >= 0.)];
+        let page = pair[usize::from(x >= 0.)];
         self.index
             .as_ref()?
             .links
@@ -254,7 +263,8 @@ impl Reader {
         } else {
             (c, b, d, a)
         };
-        let blank = [l, r, front, back]
+        // Missing stationary and turning faces, then the starting and ending pairs.
+        let blank = [l, r, front, back, c, d, a, b]
             .into_iter()
             .enumerate()
             .map(|(i, n)| if n == 0 { 1 << i } else { 0 })
@@ -371,6 +381,11 @@ impl Reader {
         let paper = self.view.paper;
         let target = cursor.and_then(|p| self.link(p));
         let f = self.folios();
+        let paper = if f.first(self.shown) == f.last(self.shown) {
+            Rect::from_center_size(paper.center(), paper.size() * Vec2::new(0.5, 1.))
+        } else {
+            paper
+        };
         let mut button = |rect: Rect, caption: String, act: Option<Action>, bg: Color, rad: f32| {
             let highlight = act.is_some() && hover == act;
             if let Some(a) = act {
@@ -496,6 +511,11 @@ impl Reader {
             18.,
         );
         for (x, text, action) in [(left, "←", Prev), (right, "→", Next)] {
+            if (action == Prev && f.first(self.shown) == f.start)
+                || (action == Next && f.last(self.shown) == f.end)
+            {
+                continue;
+            }
             let diameter = width.min(50.);
             let center = Vec2::new(x + width * 0.5, center.y);
             button(
@@ -517,7 +537,7 @@ impl Reader {
         }
         let start = f.label(f.first(self.shown));
         let end = f.label(f.last(self.shown));
-        let total = f.number(self.count);
+        let total = f.number(f.end);
         let numbers = if let Some(value) = &self.number {
             if slim {
                 format!("{value}│")
