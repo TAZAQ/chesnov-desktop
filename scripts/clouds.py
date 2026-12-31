@@ -5,7 +5,7 @@ from PIL import Image
 
 # Channels RG are low cumulus cover and light, BA are high wisps and light.
 # Periodic noise avoids popping or fading as clouds cross a tile boundary.
-size = 512
+size = 1024
 rng = np.random.default_rng(9521)
 y,x = np.mgrid[:size,:size]/size
 
@@ -36,12 +36,12 @@ def layer(low):
     # Cells with small cauliflower edges, and a second elongated, thinner sheet.
     base = field(9,11,.58) if low else field(5,14,.60)
     density = base + .17*field(33,31,.56)
-    alpha = ramp((density-.32)/.64) if low else .72*ramp((density-.04)/1.56)
+    alpha = ramp((density-.08)/1.39) if low else .72*ramp((density-.04)/1.56)
     # Integrate towards the lit edge at several scales to shade the billows.
     occlusion = sum(ramp(np.roll(density, (i,-i), (0,1))*.62)
-                    for i in (2,5,10,19,30)) / 5
+                    for i in (4,10,20,38,60)) / 5
     light = np.clip(.92 - .76*occlusion + .12*noise(17,19)
-                    + .23*(density-np.roll(density, (3,-3), (0,1))), .08, 1)
+                    + .23*(density-np.roll(density, (6,-6), (0,1))), .08, 1)
     return alpha, light
 
 

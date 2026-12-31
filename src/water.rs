@@ -1,4 +1,4 @@
-//! Keep the bank ready behind the garden. A low-resolution HDR view mirrors
+//! Keep the bank ready behind the garden. A second HDR view mirrors
 //! the eye in the lake. Its near plane cuts away everything below the surface.
 use crate::{lake::WATER_Y, scene, walk::Walk};
 use bevy::{
@@ -48,6 +48,7 @@ impl Shore {
 struct Mirror {
     material: Handle<Water>,
     size: UVec2,
+    hold_seconds: f32,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -56,7 +57,7 @@ struct Water {
     #[sampler(1)]
     reflection: Handle<Image>,
     #[uniform(2)]
-    brightness: f32,
+    sun: Vec4,
     #[texture(3)]
     #[sampler(4)]
     bathymetry: Handle<Image>,
@@ -100,7 +101,7 @@ fn resolution(camera: &Camera) -> UVec2 {
     let size = camera
         .physical_viewport_size()
         .unwrap_or(UVec2::new(1280, 800));
-    let scale = (1920. / size.max_element().max(1) as f32).min(0.55);
+    let scale = (3440. / size.max_element().max(1) as f32).min(1.0);
     (size.as_vec2() * scale).round().as_uvec2().max(UVec2::ONE)
 }
 
@@ -227,7 +228,7 @@ fn fill(
     let water = materials.add(Water {
         bathymetry: depths,
         reflection: reflection.clone(),
-        brightness: sky.brightness,
+        sun: (sky.rotation.inverse() * Vec3::Y).extend(sky.brightness),
     });
     commands.spawn((
         ChildOf(root),
@@ -242,6 +243,7 @@ fn fill(
         Mirror {
             material: water,
             size,
+            hold_seconds: 0.,
         },
         Camera3d::default(),
         Camera {
@@ -249,6 +251,7 @@ fn fill(
             ..default()
         },
         RenderTarget::from(reflection),
+        RenderLayers::none(),
         Hdr,
         bevy::core_pipeline::prepass::DepthPrepass,
         bevy::core_pipeline::prepass::DeferredPrepass,
@@ -339,6 +342,7 @@ type MirrorView<'a> = (
     &'a mut Skybox,
     &'a mut DistanceFog,
     &'a mut Camera,
+    &'a mut RenderLayers,
 );
 fn reflect(
     mut commands: Commands,
@@ -347,12 +351,22 @@ fn reflect(
         With<IsDefaultUiCamera>,
     >,
     shore: Single<(&Visibility, &Shore)>,
+    time: Res<Time>,
     mut mirrors: Query<MirrorView, Without<IsDefaultUiCamera>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<Water>>,
 ) {
-    let Ok((id, unculled, mut mirror, mut view, mut lens, mut sky, mut fog, mut camera)) =
-        mirrors.single_mut()
+    let Ok((
+        id,
+        unculled,
+        mut mirror,
+        mut view,
+        mut lens,
+        mut sky,
+        mut fog,
+        mut camera,
+        mut layers,
+    )) = mirrors.single_mut()
     else {
         return;
     };
@@ -365,14 +379,33 @@ fn reflect(
     } else if !warming && unculled {
         commands.entity(id).remove::<NoCpuCulling>();
     }
-    camera.is_active = main.is_active
-        && *shore.0 != Visibility::Hidden
-        && (warming || sees_water(eye, projection));
-    *sky = clouds.clone();
-    *fog = haze.clone();
-    if !camera.is_active {
+    // Disabling a view for several frames retires its HDR, depth and deferred
+    // attachments. Recreating the full set when the lake comes back into view
+    // stalls turns on the switchbacks. Keep an empty view without any lights,
+    // geometry or clouds until the water is actually visible.
+    camera.is_active = main.is_active;
+    let resident = *shore.0 != Visibility::Hidden;
+    let visible = resident && (warming || sees_water(eye, projection));
+    // Keep the last valid mirror frustum through a short bend in the path.
+    // Rebuilding the shadow views twice within one turn can cost a full frame.
+    if !resident || warming {
+        mirror.hold_seconds = 0.;
+    } else if visible {
+        mirror.hold_seconds = 2.;
+    } else if mirror.hold_seconds > 0. {
+        mirror.hold_seconds -= time.delta_secs();
         return;
     }
+    if !visible {
+        layers.set_if_neq(RenderLayers::none());
+        if sky.brightness != 0. {
+            sky.brightness = 0.;
+        }
+        return;
+    }
+    layers.set_if_neq(RenderLayers::default());
+    *sky = clouds.clone();
+    *fog = haze.clone();
     let pose = if warming {
         // The reflection looks back at the shore here, including near materials.
         Transform::from_xyz(2.65, -3.48, -55.32).looking_at(Vec3::new(0., -5., -44.), Vec3::Y)
@@ -386,7 +419,8 @@ fn reflect(
     let Some(mut water) = materials.get_mut(&mirror.material) else {
         return;
     };
-    if size == mirror.size && water.brightness == clouds.brightness {
+    let sun = (clouds.rotation.inverse() * Vec3::Y).extend(clouds.brightness);
+    if size == mirror.size && water.sun.abs_diff_eq(sun, 0.00001) {
         return;
     }
     if size != mirror.size {
@@ -398,5 +432,5 @@ fn reflect(
     }
     // A resize replaces the GPU texture view behind the same image handle.
     // Mark the material changed even at constant light so Bevy rebinds it.
-    water.brightness = clouds.brightness;
+    water.sun = sun;
 }

@@ -8,6 +8,7 @@ from math import sin,cos,pi,tau,sqrt
 import numpy as np
 from PIL import Image,ImageDraw,ImageFont
 import furniture as f
+import interior_detail as detail
 
 root=f.ROOT.parent
 f.ROOT=root
@@ -46,6 +47,7 @@ def trim():return mat("Champagne brass","d6a467",.73,.3)
 def steel():return mat("Brushed steel","c0c6c7",.72,.26)
 def glass():return mat("Glass panes","d5e8ed",0,.1,alpha=.09)
 def finish(name):
+    detail.finishes()
     stats[name]=sum(len(g[2])//3 for g in f.batches.values())
     f.save(name)
 def xyz(p):return tuple(float(v) for v in p)
@@ -62,8 +64,15 @@ def rot(p,yaw=0,tilt=0,roll=0):
     x,y=x*cos(roll)-y*sin(roll),x*sin(roll)+y*cos(roll)
     y,z=y*cos(tilt)-z*sin(tilt),z*cos(tilt)+y*sin(tilt)
     return x*cos(yaw)+z*sin(yaw),y,z*cos(yaw)-x*sin(yaw)
-def box(m,p,s,yaw=0,tilt=0,roll=0):
+def rotation(yaw=0,tilt=0,roll=0):
+    return np.array([rot(a,yaw,tilt,roll) for a in (X,Y,Z)])
+def box(m,p,s,yaw=0,tilt=0,roll=0,radius=None):
     w,h,d=s
+    name=f.doc['materials'][m]['name']
+    if radius or (min(s)>.004 and name not in (
+            'Lime plaster','Plinth','Glass panes','Shower panel','Panel','OLED','Standby',
+            'Reclaimed brick','Cut stone','Fire brick','Joint') and not name.startswith('Paving')):
+        return detail.box(m,p,s,rotation(yaw,tilt,roll),radius,2 if min(s)>.012 else 1)
     def at(x,y,z):
         return f.add(p,rot((x*w*.5,y*h*.5,z*d*.5),yaw,tilt,roll))
     for sign in (-1,1):
@@ -78,35 +87,25 @@ def tube(m,a,b,r,end=None,n=9):
     axis=f.unit(delta)
     x=f.unit(f.cross(axis,X if abs(axis[0])<.9 else Z))
     y=f.cross(axis,x)
+    n=max(n,48 if r>.04 else 24 if r>.008 else 12)
+    end=r if end is None else end
+    t=np.linspace(0,tau,n+1)[:,None]
+    circle=np.cos(t)*x+np.sin(t)*y
+    normals=detail.unit(circle+np.array(axis)*((r-end)/np.linalg.norm(delta)))
+    shell=np.array([a+r*circle,b+end*circle])
+    detail.grid(m,shell,normal=np.array([normals,normals]))
+    # Hard cap normals, separate from the turned wall.
     v,norm,idx=f.batches[f.node,m]
-    k=len(v)
-    for i in range(n):
-        rad=i*tau/n
-        unit=f.add(tuple(cos(rad)*t for t in x),y,sin(rad))
-        v.extend((f.add(a,unit,r),f.add(b,unit,end if end!=None else r)))
-        norm.extend((unit,unit))
-        f.texcoords[f.node,m].extend(((i/n,0),(i/n,1)))
-        j=k+2*i
-        e=k+2*((i+1)%n)
-        idx.extend((t,) for t in (j,e,e+1,j,e+1,j+1))
-        if i and i<n-1:idx.extend((t,) for t in (k,e,j,k+1,j+1,e+1))
+    for sign,ring in zip((-1,1),shell):
+        k=len(v)
+        v.extend(ring[:-1][::sign].tolist())
+        norm.extend([tuple(sign*t for t in axis)]*n)
+        f.texcoords[f.node,m].extend((r*cos(u),r*sin(u)) for u in t[:-1,0][::sign])
+        for i in range(1,n-1):idx.extend([(k,),(k+i,),(k+i+1,)])
 def line(m,r,*pts,n=7):
     for a,b in zip(pts,pts[1:]): tube(m,a,b,r,n=n)
 def soft(m,p,s,e=.36,tilt=0,n=12,rings=6,yaw=0):
-    v,normal,idx=f.batches[f.node,m]
-    def power(x,a): return math.copysign(abs(x)**a,x)
-    for j in range(rings+1):
-        a=pi*(j/rings-.5)
-        for i in range(n+1):
-            t=-tau*i/n
-            u=(cos(t)*cos(a),sin(a),sin(t)*cos(a))
-            pos=rot(tuple(power(x,e)*r*.5 for x,r in zip(u,s)),yaw,tilt)
-            norm=f.unit(tuple(power(x,2-e)/r for x,r in zip(u,s)))
-            normal.append(rot(norm,yaw,tilt))
-            k=len(v)
-            v.append(f.add(p,pos))
-            f.texcoords[f.node,m].append((i/n,j/rings))
-            if i and j:idx.extend((t,) for t in (k-n-2,k-n-1,k,k-n-2,k,k-1))
+    detail.soft(m,p,s,e,rotation(yaw,tilt),max(n,2*rings))
 def label(m,x,y,z,w,h,uv=(0,0,1,1),yaw=0,tilt=0):
     pts=[f.add((x,y,z),rot((a*w*.5,b*h*.5,0),yaw,tilt)) for a,b in ((-1,-1),(1,-1),(1,1),(-1,1))]
     quad(m,*pts,uv)
@@ -461,10 +460,7 @@ def interior():
         if sign==-1:
             line(trim(),.015,(-4.135,2.535,5.81),(-4.135,2.535,7.61))
             for side in (-1,1):
-                for i in range(24):
-                    def drape(t,h):
-                        return -4.137+.048*cos(t*pi*.6)-.065*h*h,2.53-h*(1.63+.013*cos(t)),win+side*(.045+t*.034)
-                    quad(cloth,drape(i,0),drape(i+1,0),drape(i+1,1),drape(i,1))
+                detail.drape(cloth,cloth,trim(),win,side)
         else:
             sash(steel(),.535,0,(.095,.023,.128))
     def partition(x,z,w,d):
@@ -530,23 +526,25 @@ def interior():
         tube(trim(),(-3.988,y,5.66),(-3.988,y+.012,5.66),r,n=20)
     finish('house/rooms')
     begin()
-    sea=mat("Lagoon velvet","447069",0,.91)
-    stitch=mat("Sea piping","689087",0,.86)
+    sea=mat("Lagoon velvet","47716b",0,.91)
+    stitch=mat("Sea piping","567b73",0,.86)
     for x in [-1,1]:
         for z in [-.33,.33]: tube(wood(),(x,0,z),(x*.976,.17,z*.91),.033,.043)
-        soft(sea,(x*1.058,.416,0),(.185,.48,.95),.27)
+        box(sea,(x*1.058,.416,0),(.185,.48,.95),radius=.059)
+        detail.cord(stitch,detail.outline(.17,.936,.052)+(x*1.058,.626,0),.003,Y)
     box(wood(),(0,.167,0),(2.224,.117,.88))
-    soft(sea,(0,.268,0),(2.26,.205,.924),.22)
-    soft(sea,(0,.578,-.401),(2.222,.69,.19),.25,-.094)
+    box(sea,(0,.247,0),(2.26,.162,.924),radius=.032)
+    box(sea,(0,.578,-.401),(2.222,.69,.19),tilt=-.094,radius=.052)
+    detail.cord(stitch,detail.outline(2.256,.92,.032)+(0,.305,0),.003,Y)
     for i in [-1,0,1]:
         x=i*.636
-        soft(sea,(x,.39,.069),(.642,.148,.824),.29,n=16)
-        soft(sea,(x,.713,-.273),(.646,.58,.208),.32,-.17,n=16)
-        line(stitch,.003,(x-.287,.415,.482),(x+.288,.415,.482))
+        detail.cushion(sea,stitch,(x,.39,.069),(.632,.148,.824),0)
+        detail.cushion(sea,stitch,(x,.713,-.273),(.631,.208,.58),pi/2-.17)
     finish('furniture/sofa')
     for name,c in [('rust','cb8146'),('ivory','e5d7bc')]:
         begin()
-        soft(mat("Twill "+name,c,0,.92),(0,.207,0),(.38,.435,.169),.54,-.27,14,7)
+        fabric=mat("Twill "+name,c,0,.92)
+        detail.cushion(fabric,fabric,(0,.207,0),(.38,.169,.435),pi/2-.27,True)
         finish('props/pillow-'+name)
     begin()
     for x in (-.747,.747):box(black(),(x,1.27,0),(.044,2.54,.048))
@@ -623,8 +621,22 @@ def bath():
     line(steel(),.016,(4.73,.987,6.094),(4.73,2.157,6.094),(4.73,2.157,6.384))
     tube(steel(),(4.73,2.125,6.384),(4.73,2.16,6.384),.137,n=16)
     tube(black(),(4.73,2.12,6.384),(4.73,2.127,6.384),.122,n=16)
+    for ring in range(1,6):
+        for i in range(6*ring):
+            a=tau*i/(6*ring)+.12*ring
+            x,z=4.73+.021*ring*cos(a),6.384+.021*ring*sin(a)
+            tube(steel(),(x,2.117,z),(x,2.121,z),.0029,.0038)
+    for x in (4.62,4.84):
+        tube(steel(),(x,1.04,6.024),(x,1.04,6.099),.021)
+        tube(steel(),(x,1.04,6.027),(x,1.04,6.043),.038)
     tube(steel(),(4.566,1.04,6.1),(4.895,1.04,6.1),.033)
-    line(steel(),.009,(4.68,1.017,6.1),(4.627,.695,6.214),(4.465,.591,6.162),(4.351,.705,6.1),(4.39,1.43,6.113))
+    for x in (4.61,4.851):
+        tube(black(),(x,1.04,6.1),(x+.005,1.04,6.1),.034)
+    tube(steel(),(4.39,1.433,6.028),(4.39,1.433,6.119),.031)
+    t=np.linspace(0,1,65)[:,None]
+    weights=np.hstack(((1-t)**3,3*t*(1-t)**2,3*t**2*(1-t),t**3))
+    hose=weights @ [(4.68,1.017,6.1),(4.65,.24,6.243),(4.285,.205,6.2),(4.39,1.43,6.113)]
+    line(steel(),.008,*hose)
     tube(steel(),(4.39,1.428,6.102),(4.4,1.577,6.136),.024,.047)
     # Concealed cistern, oval seat, small basin and lit mirror.
     box(tile,(3.87,.583,8.57),(.866,1.13,.185))
@@ -636,9 +648,15 @@ def bath():
     for y in [.365,.611]:
         box(oak(),(4.884,y,7.966),(.032,.221,.76))
         box(trim(),(4.86,y+.074,7.966),(.042,.013,.124))
-    soft(white(),(5.096,.803,7.966),(.511,.137,.794),.21)
-    soft(tile,(5.065,.87,7.96),(.313,.011,.559),.52)
-    line(steel(),.018,(5.257,.851,7.96),(5.257,1.064,7.96),(5.09,1.064,7.96),(5.09,1.029,7.96))
+    detail.profile(white(),5.096,7.966,[(.734,.42,.702,.067),(.749,.488,.766,.047),
+                                      (.77,.502,.782,.035),(.856,.509,.792,.022)])
+    detail.basin(white(),steel(),black(),5.096,7.966,.511,.794,.872,.105)
+    tube(steel(),(5.329,.865,7.96),(5.329,.882,7.96),.022)
+    tube(steel(),(5.329,.88,7.96),(5.329,1.06,7.96),.019)
+    box(steel(),(5.217,1.045,7.96),(.25,.023,.039))
+    tube(black(),(5.112,1.028,7.96),(5.112,1.035,7.96),.013)
+    tube(black(),(5.329,1.055,7.96),(5.329,1.069,7.96),.018)
+    box(steel(),(5.298,1.071,7.96),(.093,.01,.03))
     box(trim(),(5.317,1.575,7.966),(.048,.89,.592))
     box(mat("Silver mirror","d4e5e8",.86,.098),(5.288,1.576,7.966),(.012,.868,.569))
     box(mat("Frosted mirror","fff9ea",emit=[2.,1.8,1.39]),(5.273,1.975,7.966),(.018,.021,.496))
@@ -651,16 +669,30 @@ def kitchen():
     dark=mat("Induction","11161d",.37,.19)
     def front(x,y,w,h,z):
         box(sage,(x,y,z),(w,h,.036))
-        box(trim(),(x,y+.5*h-.06,z+.034),(min(w*.39,.27),.016,.031))
+        # Narrow raised stiles and rails with a reveal around the field.
+        for side in (-1,1):
+            box(sage,(x+side*(w/2-.022),y,z+.021),(.039,h-.004,.013),radius=.0026)
+            box(sage,(x,y+side*(h/2-.022),z+.021),(w-.084,.039,.013),radius=.0026)
+        length=min(w*.39,.27)
+        y+=h*.5-.067
+        tube(trim(),(x-length*.5,y,z+.056),(x+length*.5,y,z+.056),.0075)
+        for a in (x-length*.38,x+length*.38):
+            tube(trim(),(a,y,z+.016),(a,y,z+.023),.012)
+            tube(trim(),(a,y,z+.019),(a,y,z+.056),.006)
     # Fridge, oven, drawers and open work surface.
     box(black(),(-1.715,1.066,-.037),(.694,2.088,.596))
     for y,h in [(.352,.62),(1.42,1.471)]:
-        soft(steel(),(-1.715,y,.288),(.678,h,.113),.11)
-        box(black(),(-1.456,y,.363),(.027,h*.61,.043))
-    box(wood(),(.354,.477,-.048),(3.377,.802,.592))
+        box(steel(),(-1.715,y,.288),(.678,h,.113),radius=.019)
+        line(black(),.013,(-1.456,y-.28*h,.337),(-1.456,y-.28*h,.384),
+             (-1.456,y+.28*h,.384),(-1.456,y+.28*h,.337))
+    for a,b in [(-1.3345,.48),(1.1,2.0425)]:
+        box(wood(),((a+b)*.5,.477,-.048),(b-a,.802,.592))
+    box(wood(),(.79,.358,-.048),(.62,.564,.592))
     box(black(),(.354,.057,-.08),(3.33,.107,.52))
-    box(quartz,(.354,.89,-.023),(3.412,.06,.697))
-    box(quartz,(.354,1.326,-.353),(3.456,.818,.039))
+    # Cut the counter through to the cabinet. Keep the four inner edges below the lip.
+    for x,z,w,d in [(-.436,-.023,1.832,.697),(1.58,-.023,.96,.697),
+                    (.79,-.28925,.62,.1645),(.79,.28025,.62,.0905)]:
+        box(quartz,(x,.89,z),(w,.06,d),radius=.0017)
     for i in range(5):
         x=-1.011+.68*i
         if not i:
@@ -668,6 +700,12 @@ def kitchen():
             box(steel(),(x,.759,.307),(.651,.137,.013))
             print_at(6,x,.756,.316,.242,.077)
             for s in [-1,1]:tube(black(),(x+s*.231,.76,.313),(x+s*.231,.76,.342),.036)
+            for dx in (-.231,.231):
+                tube(steel(),(x+dx,.76,.341),(x+dx,.76,.344),.032)
+                for j in range(13):
+                    a=(j-6)*.37
+                    box(black(),(x+dx+.05*sin(a),.76+.05*cos(a),.314),(.0015,.008,.0018),roll=-a)
+                box(black(),(x+dx,.781,.345),(.002,.016,.002))
             box(steel(),(x,.637,.334),(.55,.029,.052))
             box(mat("Oven door","30343b",.48,.117),(x,.407,.308),(.517,.318,.017))
             for y in (.32,.358):box(black(),(x,y,.318),(.492,.01,.007))
@@ -678,12 +716,12 @@ def kitchen():
             w=.545 if i<2 else .674
             box(wood(),(a,1.983,-.187),(w,.63,.325))
             front(a,1.983,w-.009,.619,-.011)
-    # Slim grout lines are material-batched. The shelf crosses the gap
-    # between cupboards and remains accessible above the plate rack.
-    for j in range(5):box(steel(),(.354,.997+j*.145,-.332),(3.451,.002,.003))
-    for j in range(4):
-        for i in range(11):
-            box(steel(),(-1.238+i*.303+(j%2)*.151,1.07+j*.145,-.332),(.002,.144,.003))
+    for j in range(6):
+        for i in range(-1,12):
+            a=-1.374+(i+.5*(j%2))*.288
+            lo,hi=max(a,-1.374),min(a+.288,2.082)
+            if hi-lo>.01:
+                box(quartz,((lo+hi)/2,.9875+j*.135,-.342),(hi-lo-.003,.132,.019),radius=.0028)
     # 30 cm domino panel. Keep the two rings front-to-back, touch keys near the cook.
     x=-.719
     box(dark,(x,.93,-.016),(.30,.019,.52))
@@ -694,18 +732,25 @@ def kitchen():
             quad(steel(),rim(i,r),rim(i,r-.002),rim(i+1,r-.002),rim(i+1,r))
     for i in range(6):
         box(steel(),(x-.0875+i*.035,.941,.201),(.012,.002,.008))
-    box(steel(),(.79,.924,.014),(.665,.018,.491))
-    soft(mat("Basin","515d62",.39,.38),(.79,.934,.014),(.578,.012,.418),.28)
-    tube(steel(),(.787,.939,-.041),(.787,.944,-.041),.045)
-    line(steel(),.018,(.77,.919,-.284),(.77,1.224,-.284),(.77,1.277,-.213),(.77,1.277,-.038),(.77,1.208,-.038))
+    detail.basin(mat("Basin","9ba5a9",.81,.32),steel(),black(),.79,.014,.665,.491,.929,.196)
+    tube(steel(),(.77,.919,-.284),(.77,.935,-.284),.038)
+    tube(steel(),(.77,.93,-.284),(.77,1.062,-.284),.028)
+    line(steel(),.012,(.77,1.03,-.284),(.825,1.03,-.284),(.825,1.086,-.27))
+    arc=[(.77,1.144+.124*sin(a),-.16-.124*cos(a)) for a in np.linspace(0,pi,31)]
+    line(steel(),.014,(.77,1.04,-.284),*arc)
+    tube(steel(),arc[-1],(.77,1.106,-.036),.021)
+    tube(black(),(.77,1.107,-.036),(.77,1.102,-.036),.017)
     box(wood(),(.669,1.541,-.217),(.935,.043,.284))
     for i in range(7):
         x=.273+i*.049
         line(steel(),.004,(x,1.558,-.26),(x,1.643,-.269),(x,1.643,-.102),(x,1.559,-.101),n=5)
-        if i in (1,3,5):tube(white(),(x+.016,1.679,-.18),(x+.032,1.679,-.18),.118,n=16)
+        if i in (1,3,5):
+            for dx,r,end in [(.012,.065,.078),(.016,.078,.115),(.028,.115,.118)]:
+                tube(white(),(x+dx,1.68,-.18),(x+dx+(.012 if dx==.016 else .004),1.68,-.18),r,end)
     for x in (.788,.989):
-        tube(white(),(x,1.563,-.17),(x,1.687,-.17),.041,.051,12)
-        tube(dark,(x,1.687,-.17),(x,1.69,-.17),.045)
+        def cup(y,r):return y,r*2,r*2,r*.999
+        detail.profile(white(),x,-.17,[cup(1.562,.036),cup(1.567,.041),cup(1.684,.051),
+                        cup(1.687,.049),cup(1.684,.046),cup(1.57,.036),cup(1.569,.0001)])
         line(white(),.01,(x+.035,1.581,-.17),(x+.085,1.598,-.17),(x+.082,1.654,-.17),(x+.036,1.661,-.17))
     # Air fryer, kettle and supplies.
     soft(black(),(-1.132,1.103,.008),(.322,.366,.334),.31)
@@ -734,24 +779,37 @@ def kitchen():
         elif i==1:
             for k in [-1,0,1]:box(steel(),(x+k*.008,h+.026,.1),(.004,.058,.005))
         else:soft(steel(),(x,h+.015,.097),(.032,.049,.015),1,n=7,rings=4)
+    grout=mat("Limestone joints","827e72",0,.89)
+    box(grout,(.354,1.326,-.36),(3.456,.818,.027))
     finish("house/kitchen")
 
-def work():
+def work(write_atlas=True):
     begin()
     # 34" CH89, 1800R, chord just under 80 cm. UVs follow the arc.
     screen=mat('Desktop display','ffffff')
     def at(x,h,d=0):return x,.396+h,1.8-sqrt(1.8**2-x*x)+d
-    for i in range(20):
-        u,v=i/20,(i+1)/20
-        a,b=[(t-.5)*.79722 for t in (u,v)]
-        quad(screen,at(a,-.16686),at(b,-.16686),at(b,.16686),at(a,.16686),(u,0,v,1))
-        x=(a+b)*.509
-        box(black(),at(x,0,-.024),(.042,.364,.038),yaw=-x/1.8)
-        box(steel(),at(x,-.176,-.002),(.041,.011,.006),yaw=-x/1.8)
+    u,v=np.meshgrid(np.linspace(0,1,145),[0,1])
+    x=(u-.5)*.79722
+    panel=np.stack((x,.396+(v-.5)*.33372,1.8-np.sqrt(1.8**2-x*x)),axis=-1)
+    detail.grid(screen,panel,np.stack((u,1-v),axis=-1))
+    def arc(material,profile):
+        bands=np.array([[at(x,y,d) for x in np.linspace(-.405,.405,145)] for y,d in profile])
+        detail.grid(material,bands)
+    arc(black(),[(-.186,-.017),(-.184,-.003),(-.182,.001),(-.167,.001),
+                 (-.166,-.0005),(.166,-.0005),(.167,.001),(.173,.001),(.175,-.002),
+                 (.175,-.034),(.172,-.04),(.168,-.042),(-.178,-.042),(-.184,-.038),(-.186,-.017)])
+    arc(steel(),[(-.182,.0013),(-.169,.0013)])
+    for sign in (-1,1):
+        x=sign*.402
+        box(black(),at(x,-.005,-.02),(.007,.359,.043),yaw=-x/1.8,radius=.0017)
+    for x in np.linspace(-.331,.331,72):
+        box(black(),at(x,.139,-.043),(.004,.028,.002),yaw=-x/1.8)
     box(black(),(0,.387,-.057),(.213,.135,.064))
     tube(black(),(0,.026,-.074),(0,.394,-.074),.029,n=16)
     tube(steel(),(0,.045,-.074),(0,.057,-.074),.031,n=16)
-    soft(black(),(0,.013,-.012),(.378,.026,.228),.19)
+    box(black(),(0,.013,-.012),(.378,.026,.228),radius=.009)
+    box(steel(),(0,.004,-.012),(.374,.003,.224),radius=.001)
+    tube(mat("Monitor standby","8ac8ed",emit=[.085,.42,.71]),(.359,.22,.038),(.359,.22,.039),.0014)
     finish('props/monitor')
     begin()
     # One atlas covers the entire key set including the number pad.
@@ -785,14 +843,14 @@ def work():
             z=(i-2.25+(depth-1)/2)*.019-(.008 if i==0 else 0)
             c=int((w>1 and t!="SPACE") or t in ["Esc","F5","F6","F7","F8","Prt","Scr","Pause","Ins","Home","PgUp","Del","End","PgDn","↑","←","↓","→","Ent","+","-","*","/"])
             if t in ["W","A","S","D"] or (t=="Shift" and j==0):c=2
-            box(caps[c],(x,.025,z),(w*.019-.001,.014,depth*.019-.001))
+            detail.keycap(caps[c],x,z,w*.019-.001,depth*.019-.001)
             u,v=j*44,i*80
             dr.rectangle((u,v,u+43,v+79),colors[c])
             ink="white" if c else "#224044"
             dr.text((u+21,v+32),t if t!='SPACE' else '',fill=ink,font=font(min(23,67//len(t)),True),anchor="mm")
             if t in letters:dr.text((u+32,v+58),letters[t],fill=ink,font=font(15),anchor="mm")
-            label(keys,x,.03235,z,w*.019-.0025,depth*.019-.0025,((u+1)/1024,(v+1)/512,(u+43)/1024,(v+79)/512),tilt=-pi/2)
-    im.save(root/'textures/keycaps.jpg',quality=97,subsampling=0)
+            label(keys,x,.0323,z,w*.019-.0075,depth*.019-.0075,((u+1)/1024,(v+1)/512,(u+43)/1024,(v+79)/512),tilt=-pi/2)
+    if write_atlas:im.save(root/'textures/keycaps.jpg',quality=97,subsampling=0)
     tube(steel(),(.168,.027,-.058),(.214,.027,-.058),.009,n=12)
     finish('props/keyboard')
     begin()
@@ -810,20 +868,31 @@ def work():
     # G435 resting flat, ear cushions towards the ceiling.
     blue=mat("Cloud blue","77cbe3",0,.66)
     pad=mat("White jersey","fffefa",0,.96)
-    for i in range(16):
-        t=pi*(i+.5)/16
-        box(blue,(.082*cos(t),.037,-.011-.084*sin(t)),(.017,.039,.011),yaw=t-pi*.5)
-        box(pad,(.079*cos(t),.035,-.011-.079*sin(t)),(.016,.03,.008),yaw=t-pi*.5)
+    a,b=np.meshgrid(np.linspace(0,pi,87),np.linspace(0,tau,33))
+    for m,r,h in [(blue,.084,.019),(pad,.078,.0155)]:
+        radius=r+.0042*np.cos(b)
+        detail.grid(m,np.stack((radius*np.cos(a),.037+h*np.sin(b),-.011-radius*np.sin(a)),-1))
     for s in [-1,1]:
         x=.066*s
         line(white(),.005,(.082*s,.047,-.012),(.086*s,.043,.039),(.075*s,.022,.061))
         soft(blue,(x,.018,.045),(.073,.035,.092),.66)
         soft(white(),(x,.035,.045),(.073,.013,.092),.58)
-        soft(pad,(x,.049,.045),(.072,.028,.09),.82)
-        soft(blue,(x,.058,.045),(.041,.011,.057),.9)
+        t,a=np.meshgrid(np.linspace(0,tau,97),np.linspace(0,tau,33))
+        puff=.0087*np.cos(a)+.00031*np.sin(29*t+np.sin(9*t))
+        detail.grid(pad,np.stack((x+(.0265+puff)*np.cos(t),.05+.0135*np.sin(a),
+                                  .045+(.036+puff)*np.sin(t)),-1)[:,::-1])
+        soft(blue,(x,.041,.045),(.043,.008,.063),.72)
+        for i in range(-2,3):
+            for j in range(-3,4):
+                if i*i+j*j*.55<6:
+                    tube(white(),(x+i*.005,.044,.045+j*.005),(x+i*.005,.0452,.045+j*.005),.00082)
     finish('props/headset')
     begin()
-    box(mat("Felt","38434b",0,.96),(0,.002,0),(.837,.004,.357))
+    box(mat("Felt","38434b",0,.96),(0,.002,0),(.837,.004,.357),radius=.0015)
+    welt=mat("Bound felt","4f5c64",0,.85)
+    for dy in (.001,.0029):
+        detail.cord(welt,detail.outline(.835,.355,.004)+(0,dy,0),.0011,Y)
+    detail.cord(welt,detail.outline(.83,.35,.004)+(0,.0039,0),.00042,Y)
     finish("props/mat")
     begin()
     # Pop Air envelope and a compact parts tray behind the clear side.
@@ -835,8 +904,13 @@ def work():
     box(mat("Panel","7fa7ab",0,.1,alpha=.19),(x+.104,.49,-.006),(.005,.416,.445))
     for y in (.369,.546):
         tube(black(),(x,y,.235),(x,y,.239),.084,n=16)
-        tube(steel(),(x,y,.238),(x,y,.241),.069,n=16)
-        tube(black(),(x,y,.241),(x,y,.244),.054,n=16)
+        t=np.linspace(0,tau,72)[:-1]
+        detail.cord(steel(),np.stack((x+.073*np.cos(t),y+.073*np.sin(t),0*t+.242),-1),.0025,Z)
+        u,v=np.meshgrid(np.linspace(0,1,8),np.linspace(0,1,12))
+        for i in range(9):
+            a=tau*i/9+.45*v+.49*u
+            r=.017+.053*v
+            detail.grid(steel(),np.stack((x+r*np.cos(a),y+r*np.sin(a),.241+.003*u),-1))
         tube(white(),(x,y,.244),(x,y,.247),.02)
     for i in range(-9,10):box(white(),(x+i*.01,.47,.248),(.003,.394,.004))
     box(black(),(x-.08,.49,-.043),(.022,.362,.309))
@@ -845,6 +919,14 @@ def work():
     print_at(7,x+.08,.43,-.049,.229,.057,pi/2)
     box(steel(),(x-.029,.566,-.094),(.085,.112,.111))
     tube(black(),(x+.016,.566,-.094),(x+.04,.566,-.094),.047,n=14)
+    for i in range(22):
+        box(steel(),(x-.026,.515+i*.005,-.094),(.093,.002,.117))
+    for side in (-1,1):
+        for y in (.308,.675):
+            tube(black(),(x+.099,y,side*.198),(x+.111,y,side*.198),.006)
+    for i in range(8):
+        line(black(),.0026,(x-.064,.55,.105+i*.006),(x+.068,.522,.105+i*.006),
+             (x+.076,.467,.19+i*.002),(x+.041,.362,.207+i*.002))
     for i in range(4):box(white(),(x-.051,.561,.021+i*.017),(.036,.131,.009))
     # SSD on the PSU shroud, adjacent to the expansion card.
     box(steel(),(x+.032,.37,.17),(.093,.014,.069))
@@ -1085,6 +1167,8 @@ def layout():
 
 
 if __name__ == "__main__":
+    import sys
+    detail.swatches()
     retrofit()
     remodel()
     expand_garden()
@@ -1102,5 +1186,6 @@ if __name__ == "__main__":
     kitchen()
     hearth()
     split_pillows()
+    detail.originals(sys.modules[__name__])
     layout()
     print(stats)

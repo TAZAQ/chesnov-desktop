@@ -45,6 +45,8 @@ use bevy::{
 };
 use walk::Walk;
 
+const EXPERIMENT_SIZE: UVec2 = UVec2::new(3440, 1440);
+
 fn main() -> AppExit {
     let mut args = std::env::args_os().skip(1);
     let mut app = App::new();
@@ -89,7 +91,7 @@ fn main() -> AppExit {
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {
             title: "Chesnov Desktop  /  Лесная мастерская".into(),
-            resolution: (1280, 800).into(),
+            resolution: (EXPERIMENT_SIZE.x, EXPERIMENT_SIZE.y).into(),
             ..default()
         }),
         ..default()
@@ -98,6 +100,12 @@ fn main() -> AppExit {
     setup(&mut app);
     pacing::install(&mut app);
     app.add_plugins(ambience::ForestSound)
+        // Winit interprets the initial request as logical pixels on a scaled
+        // desktop. Cap the opening size once, leaving UI scaling and F11 intact.
+        .add_systems(Startup, |mut window: Single<&mut Window>| {
+            let size = window.physical_size().min(EXPERIMENT_SIZE);
+            window.resolution.set_physical_resolution(size.x, size.y);
+        })
         .add_systems(Update, walk::opening.before(input))
         .add_systems(Update, (input, pacing::adapt).chain().before(present))
         .run()

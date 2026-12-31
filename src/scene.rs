@@ -63,16 +63,31 @@ fn cloud_map() -> Image {
     image
 }
 
+#[derive(Component, Default)]
+pub struct CloudPhase(pub f32);
+
 #[derive(Component)]
-pub struct Fixture(f32);
+pub enum Fixture {
+    Lamp(f32),
+    Skylight(f32),
+}
+
+impl Fixture {
+    fn intensity(&self, interior: f32, sky: f32) -> f32 {
+        match self {
+            Self::Lamp(lumens) => lumens * interior,
+            Self::Skylight(lumens) => lumens * sky,
+        }
+    }
+}
 
 const DAY_SKY: f32 = 1930.;
 const DAY_REFLECTIONS: f32 = 3020.;
-const SUNLIGHT: f32 = 12100.;
+const SUNLIGHT: f32 = 17600.;
 const DAY_HAZE: Color = Color::srgba(0.36, 0.46, 0.45, 0.32);
-// Both lights are above and behind the cottage. The sky has no solar disk.
-const DAY_POSITION: Vec3 = Vec3::new(-5.65, 7.8, 1.98);
-const SUNSET_POSITION: Vec3 = Vec3::new(-4.9, 1.65, 1.8);
+// The sky, the lake and the shadow maps use the same direction to the sun.
+const DAY_POSITION: Vec3 = Vec3::new(-5.65, 7.8, -3.18);
+const SUNSET_POSITION: Vec3 = Vec3::new(-3.2, 1.82, -8.);
 
 fn sunset(mut cube: Image) -> Image {
     for pixel in cube.data.as_mut().unwrap().as_chunks_mut::<4>().0 {
@@ -248,26 +263,31 @@ pub fn furnish(
             ShadowFilteringMethod::Temporal,
             ScreenSpaceAmbientOcclusion {
                 quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Ultra,
-                radius: 0.56,
+                radius: 0.76,
                 ..default()
             },
             ScreenSpaceReflections {
-                linear_steps: 28,
+                linear_steps: 48,
                 thickness: 0.13,
                 edge_fadeout: 0.02..0.14,
                 ..default()
             },
             VolumetricFog {
                 ambient_intensity: 0.0,
-                step_count: 40,
+                step_count: 64,
                 jitter: 0.7,
                 ..default()
             },
-            ContactShadows::default(),
+            ContactShadows {
+                linear_steps: 28,
+                thickness: 0.088,
+                length: 0.38,
+            },
             Tonemapping::AcesFitted,
+            CloudPhase::default(),
         ),
         Bloom {
-            intensity: 0.085,
+            intensity: 0.11,
             ..default()
         },
         Skybox {
@@ -294,7 +314,8 @@ pub fn furnish(
     ));
     // The local light covers a four-metre sitting area. Limit its six
     // cube faces independently of the large outdoor cascade maps.
-    commands.insert_resource(bevy::light::PointLightShadowMap { size: 768 });
+    commands.insert_resource(bevy::light::DirectionalLightShadowMap { size: 4096 });
+    commands.insert_resource(bevy::light::PointLightShadowMap { size: 1024 });
     commands.insert_resource(GlobalAmbientLight {
         color: Color::srgb(1., 0.945, 0.872),
         brightness: 765.,
@@ -304,21 +325,42 @@ pub fn furnish(
         VolumetricLight,
         crate::silhouette::lights(),
         DirectionalLight {
-            color: Color::srgb(1.0, 0.953, 0.91),
+            color: Color::srgb(1.0, 0.945, 0.854),
             illuminance: SUNLIGHT,
             shadow_maps_enabled: true,
             contact_shadows_enabled: true,
-            soft_shadow_size: Some(0.055),
+            soft_shadow_size: Some(0.025),
             ..default()
         },
         CascadeShadowConfig {
-            bounds: vec![3., 6.8, 14., 58.],
+            bounds: vec![4., 10., 27., 100.],
             minimum_distance: 0.1,
             overlap_proportion: 0.32,
         },
         Transform::from_translation(DAY_POSITION).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
+    // Broad, unshadowed pools approximate diffuse bounce just inside the
+    // terrace doors and side windows. The directional sun still casts the
+    // distinct mullion shadows. Keep the radii clear of the partitions.
+    for (x, y, z, lumens, range) in [
+        (-2.67, 1.94, -1.42, 27700., 4.82),
+        (2.24, 1.85, -1.39, 23300., 4.45),
+        (2.77, 2.35, 3.93, 5600., 3.65),
+        (-3.82, 2.03, 7.12, 13200., 3.2),
+    ] {
+        commands.spawn((
+            Fixture::Skylight(lumens),
+            PointLight {
+                color: Color::srgb(0.82, 0.91, 1.),
+                radius: 0.91,
+                range,
+                intensity: 0.,
+                ..default()
+            },
+            Transform::from_xyz(x, y, z),
+        ));
+    }
     // Keep wall lights local. The trim already glows in the material.
     for (x, y, z, lumens, range) in [
         (2.46, 2.16, 10.26, 1820., 3.12),
@@ -329,7 +371,7 @@ pub fn furnish(
         (2.22, 2.54, 7.63, 1240., 2.64),
     ] {
         commands.spawn((
-            Fixture(lumens),
+            Fixture::Lamp(lumens),
             crate::silhouette::lights(),
             PointLight {
                 color: Color::srgb(1., 0.74, 0.47),
@@ -359,7 +401,7 @@ pub fn attach_lights(commands: &mut Commands, owner: Entity, id: &str) {
     if let Some((x, y, z, lumens, range)) = fill {
         commands.spawn((
             ChildOf(owner),
-            Fixture(lumens),
+            Fixture::Lamp(lumens),
             crate::silhouette::lights(),
             PointLight {
                 color: Color::srgb(1., 0.74, 0.47),
@@ -428,11 +470,15 @@ pub fn adapt_display(
     let (quality, steps, rays, shadow_steps) = match physical.x * physical.y {
         9_500_000.. => (Medium, 10, 7, 6),
         6_000_000.. => (High, 16, 12, 10),
-        _ => (Ultra, 28, 40, 16),
+        _ => (Ultra, 48, 64, 28),
     };
     if ao.quality_level != quality {
         ao.quality_level = quality;
+    }
+    if fog.step_count != rays {
         fog.step_count = rays;
+    }
+    if contact.linear_steps != shadow_steps {
         contact.linear_steps = shadow_steps;
     }
     // The window may have changed size while SSR was off at the lake.
@@ -445,7 +491,15 @@ pub fn adapt_display(
 
 pub fn daylight(
     (walk, skies, time): (Res<Walk>, Res<Skies>, Res<Time>),
-    mut sky: Single<(&mut Skybox, &mut DistanceFog, &mut ColorGrading), With<IsDefaultUiCamera>>,
+    mut sky: Single<
+        (
+            &mut Skybox,
+            &mut DistanceFog,
+            &mut ColorGrading,
+            &mut CloudPhase,
+        ),
+        With<IsDefaultUiCamera>,
+    >,
     mut probe: Single<&mut GeneratedEnvironmentMapLight>,
     mut reflections: Single<&mut EnvironmentMapLight>,
     mut sunlight: Single<(&mut DirectionalLight, &mut Transform)>,
@@ -458,7 +512,7 @@ pub fn daylight(
             DAY_SKY,
             DAY_REFLECTIONS,
             SUNLIGHT,
-            Color::srgb(1., 0.953, 0.91),
+            Color::srgb(1., 0.945, 0.854),
             DAY_POSITION,
             0.,
         ),
@@ -477,24 +531,27 @@ pub fn daylight(
             1270.,
             4530.,
             Color::srgb(1., 0.817, 0.772),
-            Vec3::new(5.14, 1.26, -1.62),
+            Vec3::new(3.75, 1.74, -8.6),
             2.1,
         ),
         Light::Dusk => (
             &skies.dusk,
             194.,
             139.,
-            181.,
+            280.,
             Color::srgb(0.55, 0.73, 1.),
-            DAY_POSITION,
+            Vec3::new(2.4, 3.55, -9.6),
             8.,
         ),
     };
-    let (sky, fog, grade) = &mut *sky;
-    // Use Skybox's shared transform as a wrapping clock (one turn = one tile).
-    // Only the phase reaches the cloud planes, never a rotated viewing ray.
+    let (sky, fog, grade, phase) = &mut *sky;
     let speed = if walk.wind { 0.00375 } else { 0.0015 };
-    sky.rotation = (Quat::from_rotation_y(speed * time.delta_secs()) * sky.rotation).normalize();
+    phase.0 = (phase.0 + speed * time.delta_secs()) % std::f32::consts::TAU;
+    // SkyboxPlugin uploads the inverse. Column Y carries the solar direction,
+    // the roll around it carries a wrapping clock common to both views.
+    sky.rotation = (Quat::from_rotation_arc(Vec3::Y, position.normalize())
+        * Quat::from_rotation_y(-phase.0))
+    .inverse();
     // Open the view onto the opposite bank gradually during the descent.
     let open = ((-walk.position.y - 27.) / 20.).clamp(0., 1.);
     // Grade the finished HDR scene once, including the lake's reflection.
@@ -502,34 +559,41 @@ pub fn daylight(
     // Fade back to the neutral cottage settings at the top of the path.
     let (ev, temperature, tint) = match walk.light {
         Light::Day => (0., 0., 0.),
-        Light::Dawn => (0.06, 0.023, 0.013),
-        Light::Sunset => (-0.23, 0.041, -0.020),
-        Light::Dusk => (1.25, 0.006, -0.003),
+        Light::Dawn => (0.12, 0.014, 0.006),
+        Light::Sunset => (-0.19, 0.032, -0.016),
+        Light::Dusk => (1.48, 0.006, -0.003),
     };
     grade.global.exposure = ev * open;
     grade.global.temperature = temperature * open;
     grade.global.tint = tint * open;
     grade.global.post_saturation = if walk.light == Light::Dusk {
-        1. - 0.14 * open
+        0.96 - 0.12 * open
     } else {
-        1.
+        0.93
     };
+    grade.shadows.saturation = 0.89;
     fog.falloff = FogFalloff::Linear {
         start: 6.5 + open * 13.5,
         end: 38. + open * 135.,
+    };
+    let bounce = match walk.light {
+        Light::Day => 1.,
+        Light::Dawn => 0.36,
+        Light::Sunset => 0.49,
+        Light::Dusk => 0.045,
     };
     if probe.environment_map == *image
         && sky.brightness == brightness
         && !lamps
             .iter()
-            .any(|(l, bulb)| bulb.intensity != l.0 * interior)
+            .any(|(l, bulb)| bulb.intensity != l.intensity(interior, bounce))
     {
         return;
     }
     ambient.brightness = match walk.light {
-        Light::Day => 765.,
+        Light::Day => 610.,
         Light::Sunset => 546.,
-        Light::Dusk => 129.,
+        Light::Dusk => 158.,
         Light::Dawn => 431.,
     };
     fog.color = match walk.light {
@@ -547,30 +611,47 @@ pub fn daylight(
     sun.color = color;
     **transform = Transform::from_translation(position).looking_at(Vec3::ZERO, Vec3::Y);
     for (fixture, mut lamp) in &mut lamps {
-        lamp.intensity = fixture.0 * interior;
-        lamp.shadow_maps_enabled = interior > 0. && fixture.0 > 8000.;
+        lamp.intensity = fixture.intensity(interior, bounce);
+        lamp.shadow_maps_enabled =
+            interior > 0. && matches!(fixture, Fixture::Lamp(lumens) if *lumens > 8000.);
+        if let Fixture::Skylight(_) = fixture {
+            lamp.color = match walk.light {
+                Light::Sunset => Color::srgb(1., 0.77, 0.57),
+                Light::Dawn => Color::srgb(1., 0.85, 0.8),
+                Light::Day | Light::Dusk => Color::srgb(0.82, 0.91, 1.),
+            };
+        }
     }
 }
 
-// Near cascades follow the eye for the room and railing. Keep both woodland
-// projections stable as the camera crosses the threshold. In reverse Z the
-// plane closest to the light is 1. The depth extent includes tall casters.
+// The first two cascades follow the eye. Snap the third to whole light-space
+// texels along the descent and keep the last fixed over both banks. This also
+// keeps the mirror and the eye in the same patch of shade.
 pub fn anchor_shadows(
     mut sun: Single<(&GlobalTransform, &mut bevy::light::Cascades), With<DirectionalLight>>,
     map: Res<bevy::light::DirectionalLightShadowMap>,
+    walk: Res<Walk>,
 ) {
     let (tf, layers) = &mut *sun;
     let rotation = tf.rotation();
-    let center = Vec3::new(0., 6., -5.);
-    let world = Mat4::from_rotation_translation(rotation, center + rotation * Vec3::Z * 48.);
-    let view = world.inverse();
+    let woodland = Vec3::new(0., 4., walk.position.y.clamp(-55., 0.));
+    let banks = Vec3::new(2., 7., -66.);
     for layers in layers.cascades.values_mut() {
-        for (c, extent) in layers.iter_mut().skip(2).zip([33., 55.]) {
-            let clip = bevy::math::proj::orthographic(-extent, extent, -extent, extent, 96., 0.);
+        for (c, (center, extent)) in layers
+            .iter_mut()
+            .skip(2)
+            .zip([(woodland, 46.), (banks, 109.)])
+        {
+            let texel = extent * 2. / map.size as f32;
+            let origin = (rotation.inverse() * center / texel).round() * texel;
+            let world =
+                Mat4::from_rotation_translation(rotation, rotation * (origin + Vec3::Z * 135.));
+            let view = world.inverse();
+            let clip = bevy::math::proj::orthographic(-extent, extent, -extent, extent, 270., 0.);
             c.world_from_cascade = world;
             c.clip_from_cascade = clip;
             c.clip_from_world = clip * view;
-            c.texel_size = extent * 2. / map.size as f32;
+            c.texel_size = texel;
         }
     }
 }
@@ -594,7 +675,7 @@ impl Loading {
     }
 }
 
-// Young trees dapple the path. Skip high crowns and small plants in shadow maps.
+// Fine fronds cast contact patterns on the path. Skip distant billboard crowns.
 pub fn prepare_forest(
     event: On<WorldInstanceReady>,
     walk: Res<Walk>,
@@ -621,7 +702,7 @@ pub fn prepare_forest(
         {
             commands.entity(entity).insert(Visibility::Visible);
         }
-        let skip_shadow = matches!(
+        let understory = matches!(
             name.0.as_str(),
             "Woodland earth"
                 | "Meadow grasses"
@@ -632,10 +713,10 @@ pub fn prepare_forest(
                 | "grass_medium_01"
                 | "fern_02"
         );
-        if skip_shadow {
+        if matches!(name.0.as_str(), "Woodland earth" | "Distant needles") {
             commands.entity(entity).insert(NotShadowCaster);
         }
-        let foliage = skip_shadow || matches!(name.0.as_str(), "Needle clusters" | "Leaf sprays");
+        let foliage = understory || matches!(name.0.as_str(), "Needle clusters" | "Leaf sprays");
         let ground = name.0 == "Woodland earth";
         if !foliage && !matches!(name.0.as_str(), "Dark bark" | "Scots pine") {
             continue;
@@ -767,14 +848,14 @@ pub fn loaded(
                 }
             }
             "Glass panes" => {
-                // A thin absorptive pane. Light from the wall sconces previously
-                // added an opaque-looking second wash over the outdoor view.
+                // Keep a low-opacity coating with a soft specular response.
                 if let Some(mut glass) = materials.get_mut(&mat.0) {
-                    glass.unlit = true;
+                    glass.unlit = false;
+                    glass.perceptual_roughness = 0.105;
                     glass.fog_enabled = false;
                     glass.base_color = Color::linear_rgba(0.00015, 0.00034, 0.0005, 0.034);
                     glass.metallic = 0.;
-                    glass.reflectance = 0.;
+                    glass.reflectance = 0.43;
                 }
                 commands.entity(entity).insert(NotShadowCaster);
             }

@@ -190,16 +190,16 @@ fn input_only_moves_and_grabs_the_cursor_when_focused() {
     );
 }
 
-// The POC uses one native 21:9 target for rendering, timing and capture.
+// Keep the original ultrawide resolution for pixel checks and video capture.
 const SIZE: UVec2 = UVec2::new(5120, 2160);
 const PILOT: UVec2 = UVec2::new(1920, 810);
 
-// Only scouting shots can run smaller. Measurements always use SIZE.
+// Scouting never changes the resolution used for timing measurements.
 fn preview_size() -> UVec2 {
     if std::env::var("CHESNOV_PILOT").as_deref() == Ok("1") {
         PILOT
     } else {
-        SIZE
+        EXPERIMENT_SIZE
     }
 }
 
@@ -294,7 +294,7 @@ fn watch_views() {
             app.world_mut().remove_resource::<world::Live>();
             applied = Some(scene.clone());
         }
-        let target = if full { SIZE } else { PILOT };
+        let target = if full { EXPERIMENT_SIZE } else { PILOT };
         if target != size {
             size = target;
             app.world_mut()
@@ -363,15 +363,19 @@ fn cloud_layers() {
         .enumerate()
     {
         let w = app.world_mut();
-        let angle = Quat::from_rotation_y(phase);
-        w.query_filtered::<&mut bevy::light::Skybox, With<IsDefaultUiCamera>>()
+        w.query::<&mut crate::scene::CloudPhase>()
             .single_mut(w)
             .unwrap()
-            .rotation = angle;
+            .0 = phase;
         for _ in 0..18 {
             app.update();
         }
         let w = app.world_mut();
+        let angle = w
+            .query_filtered::<&bevy::light::Skybox, With<IsDefaultUiCamera>>()
+            .single(w)
+            .unwrap()
+            .rotation;
         let mirror = w
             .query_filtered::<&bevy::light::Skybox, Without<IsDefaultUiCamera>>()
             .single(w)
@@ -418,7 +422,7 @@ fn lake_tilt() {
     let dir = "target/lake-tilt";
     std::fs::create_dir_all(dir).unwrap();
     // Resize first in the garden, then again with the reflection camera active.
-    for size in [PILOT, SIZE] {
+    for size in [PILOT, EXPERIMENT_SIZE] {
         app.world_mut()
             .resource_mut::<Assets<Image>>()
             .get_mut(&handle)
@@ -488,11 +492,11 @@ fn lake_tilt() {
 
 // No settling at the lake. Include the first activation, turns and return crossing.
 #[test]
-#[ignore = "first approach from the garden at native resolution"]
+#[ignore = "first approach from the garden at 3440 x 1440"]
 fn first_descent() {
     use std::fmt::Write;
     let skip = std::env::var_os("CHESNOV_SKIP_OPENING").is_some();
-    let (mut app, _target) = start_game(skip);
+    let (mut app, _target) = start_game_at(skip, EXPERIMENT_SIZE);
     app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
         Duration::from_secs_f64(1. / 60.),
     ));
@@ -556,27 +560,66 @@ fn first_descent() {
 #[ignore = "lake comparison at native resolution"]
 fn measure_lake() {
     use crate::walk::Light::*;
-    use std::fmt::Write;
+    let (app, handle) = after_opening();
+    measure_sweeps(
+        app,
+        handle,
+        "target/lake",
+        &[
+            ("uphill", -4.92, -26.14, 2.92, 0.02, Day),
+            ("trail", -4.92, -26.14, -1.02, -0.21, Day),
+            ("bay", -3.93, -39.89, -0.56, -0.21, Day),
+            ("along", 7.3, -47., 1.36, -0.21, Day),
+            ("beach", 2.65, -55.32, std::f32::consts::PI, -0.2, Day),
+            ("dawn", 2.65, -52.7, 0.17, -0.15, Dawn),
+            ("day", 2.65, -52.7, 0.17, -0.15, Day),
+            ("sunset", 2.65, -52.7, 0.17, -0.15, Sunset),
+            ("night", 2.65, -52.7, 0.17, -0.15, Dusk),
+        ],
+    );
+}
 
-    let (mut app, handle) = after_opening();
+#[test]
+#[ignore = "3440 x 1440 graphics comparison across the whole property"]
+fn measure_realism() {
+    use crate::walk::Light::*;
+    let (app, handle) = loaded_profile(None, EXPERIMENT_SIZE);
+    measure_sweeps(
+        app,
+        handle,
+        "target/realism",
+        &[
+            ("desk", -1.02, 2.26, 1.16, -0.37, Day),
+            ("loft", 0.1, -0.84, -2.97, -0.14, Sunset),
+            ("sleep", -2.93, 5.59, -2.85, -0.4, Day),
+            ("kitchen", -1.8, 1.55, 2.21, -0.19, Day),
+            ("porch", 0., -5.46, 0.4, -0.16, Day),
+            ("house", -5.7, 11., -0.85, 0.10, Day),
+            ("garden", -3.4, -8.97, -0.81, -0.1, Day),
+            ("pines", -4.92, -26.14, -1.02, -0.21, Day),
+            ("descent", -3.93, -39.89, -0.56, -0.21, Day),
+            ("boats", -2.66, -44.86, 0.75, -0.15, Day),
+            ("lounger", 5.35, -45.65, -1.03, -0.34, Day),
+            ("pier", 2.5, -46.40, 0.15, -0.10, Day),
+            ("near", 2.65, -53.1, 1.49, -0.30, Day),
+            ("bay", 2.65, -52.7, 0.17, -0.15, Dawn),
+            ("evening", 2.65, -52.7, 0.17, -0.15, Sunset),
+            ("night", -1.95, -40.63, -0.56, -0.18, Dusk),
+        ],
+    );
+}
+
+type ViewSample = (&'static str, f32, f32, f32, f32, crate::walk::Light);
+
+fn measure_sweeps(mut app: App, handle: Handle<Image>, dir: &str, views: &[ViewSample]) {
+    use std::fmt::Write;
     app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
         Duration::from_secs_f64(1. / 60.),
     ));
-    let dir = "target/lake";
     std::fs::create_dir_all(dir).unwrap();
     let mut csv = String::from("view,frame,milliseconds\n");
     let mut all = Vec::new();
-    for (name, x, z, yaw, pitch, light) in [
-        ("uphill", -4.92, -26.14, 2.92, 0.02, Day),
-        ("trail", -4.92, -26.14, -1.02, -0.21, Day),
-        ("bay", -3.93, -39.89, -0.56, -0.21, Day),
-        ("along", 7.3, -47., 1.36, -0.21, Day),
-        ("beach", 2.65, -55.32, std::f32::consts::PI, -0.2, Day),
-        ("dawn", 2.65, -52.7, 0.17, -0.15, Dawn),
-        ("day", 2.65, -52.7, 0.17, -0.15, Day),
-        ("sunset", 2.65, -52.7, 0.17, -0.15, Sunset),
-        ("night", 2.65, -52.7, 0.17, -0.15, Dusk),
-    ] {
+    for &(name, x, z, yaw, pitch, light) in views {
         *app.world_mut().resource_mut::<Walk>() = Walk {
             position: Vec2::new(x, z),
             yaw,
@@ -605,7 +648,7 @@ fn measure_lake() {
             writeln!(csv, "{name},{i},{:.4}", dt.as_secs_f64() * 1000.).unwrap();
         }
         all.extend(&frames);
-        println!("Lake {name}");
+        println!("View {name}");
         report_intervals(&mut frames);
         app.world_mut().resource_mut::<Walk>().yaw = yaw;
         for _ in 0..10 {
@@ -618,7 +661,7 @@ fn measure_lake() {
             .save(format!("{dir}/{name}.png"))
             .unwrap();
     }
-    println!("Lake TOTAL");
+    println!("Views TOTAL");
     report_intervals(&mut all);
     std::fs::write(format!("{dir}/frames.csv"), csv).unwrap();
 }
@@ -880,7 +923,11 @@ fn lake_round_trip() {
     }
     // Resize on the return walk. The cottage should restore SSR with the
     // step count for the new viewport, not the one used before the descent.
-    let other = if preview_size() == SIZE { PILOT } else { SIZE };
+    let other = if preview_size() == EXPERIMENT_SIZE {
+        PILOT
+    } else {
+        EXPERIMENT_SIZE
+    };
     app.world_mut()
         .resource_mut::<Assets<Image>>()
         .get_mut(&handle)
@@ -898,10 +945,7 @@ fn lake_round_trip() {
     assert!(ssr_steps(&mut app).is_none());
     app.world_mut().resource_mut::<Walk>().position.y = -9.99;
     app.update();
-    assert_eq!(
-        ssr_steps(&mut app),
-        Some(if other == SIZE { 10 } else { 28 })
-    );
+    assert_eq!(ssr_steps(&mut app), Some(48));
     app.world_mut().resource_mut::<Walk>().position = Vec2::new(0., -3.);
     for _ in 0..12 {
         app.update();
@@ -915,11 +959,37 @@ fn lake_round_trip() {
     assert!(visible(&mut app));
     assert_eq!(resident(&mut app), Some(mesh));
     let w = app.world_mut();
-    let mirror = w
-        .query_filtered::<&Camera, (With<Camera3d>, Without<IsDefaultUiCamera>)>()
+    use bevy::camera::visibility::RenderLayers;
+    let (mirror, layers, sky) = w
+        .query_filtered::<(&Camera, &RenderLayers, &bevy::light::Skybox), (With<Camera3d>, Without<IsDefaultUiCamera>)>()
         .single(w)
         .unwrap();
-    assert!(!mirror.is_active, "first frame faces uphill");
+    assert!(mirror.is_active, "keep reflection buffers resident");
+    assert_eq!(*layers, RenderLayers::none(), "uphill view skips geometry");
+    assert_eq!(sky.brightness, 0., "uphill view skips clouds");
+
+    // A quick look away keeps the shadow passes warm, but remaining uphill
+    // must eventually release their work without retiring the camera.
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_millis(100),
+    ));
+    let reflecting = |app: &mut App| {
+        let w = app.world_mut();
+        *w.query_filtered::<&RenderLayers, (With<Camera3d>, Without<IsDefaultUiCamera>)>()
+            .single(w)
+            .unwrap()
+            == RenderLayers::default()
+    };
+    app.world_mut().resource_mut::<Walk>().yaw = 0.;
+    app.update();
+    assert!(reflecting(&mut app));
+    app.world_mut().resource_mut::<Walk>().yaw = std::f32::consts::PI;
+    app.update();
+    assert!(reflecting(&mut app));
+    for _ in 0..22 {
+        app.update();
+    }
+    assert!(!reflecting(&mut app));
 }
 
 #[test]
@@ -1965,9 +2035,11 @@ fn render_walkthrough() {
             let w = app.world_mut();
             let lit = name == "evening";
             let points = w
-                .query::<&PointLight>()
+                .query::<(&PointLight, Option<&scene::Fixture>)>()
                 .iter(w)
-                .filter(|lamp| lamp.intensity > 0.)
+                .filter(|(lamp, fixture)| {
+                    lamp.intensity > 0. && !matches!(fixture, Some(scene::Fixture::Skylight(_)))
+                })
                 .count();
             // Eight indoor/deck fixtures, one porch spill and the desk lamp.
             assert_eq!(points, if lit { 10 } else { 0 });
@@ -2223,17 +2295,17 @@ fn film_visits_both_surfaces() {
 }
 
 fn after_opening() -> (App, Handle<Image>) {
-    start_game(false)
+    start_game_at(false, EXPERIMENT_SIZE)
 }
 
-fn start_game(skip: bool) -> (App, Handle<Image>) {
+fn start_game_at(skip: bool, size: UVec2) -> (App, Handle<Image>) {
     // Match startup, GPU warmup and asynchronous pipeline creation in the EXE.
-    let (mut app, handle) = render_target(false, false, SIZE);
+    let (mut app, handle) = render_target(false, false, size);
     app.insert_resource(walk::begin());
     app.world_mut().spawn(Window {
         focused: true,
         visible: false,
-        resolution: (SIZE.x, SIZE.y).into(),
+        resolution: (size.x, size.y).into(),
         ..default()
     });
     app.add_systems(Update, walk::opening.before(present));
@@ -2259,7 +2331,7 @@ fn start_game(skip: bool) -> (App, Handle<Image>) {
 }
 
 #[test]
-#[ignore = "measure walking at native resolution"]
+#[ignore = "measure walking at 3440 x 1440"]
 fn measure_hike() {
     let (mut app, handle) = after_opening();
     let shots = excursion(false);
@@ -2306,7 +2378,7 @@ fn measure_hike() {
         );
         report_intervals(&mut intervals);
     }
-    assert_eq!(snapshot(&mut app, &handle).size(), SIZE);
+    assert_eq!(snapshot(&mut app, &handle).size(), EXPERIMENT_SIZE);
     println!(
         "Hike TOTAL {:.2} fps",
         full.len() as f64 / full.iter().sum::<Duration>().as_secs_f64()
