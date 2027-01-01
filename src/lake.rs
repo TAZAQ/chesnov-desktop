@@ -29,9 +29,33 @@ pub fn pier(p: Vec2) -> bool {
     pier_offset(p).max_element() <= 1e-5
 }
 
+// The inland walking limit runs through the grass above the sand. The
+// survey stores ground heights here too, but its surface flag marks sand only.
+fn beach_grass(p: Vec2) -> bool {
+    if !(-9.85..=9.1).contains(&p.x) || !(-13.5..=-6.35).contains(&p.y) {
+        return false;
+    }
+    // Quarter ellipse from the terrace towards the stair rail.
+    if p.x < -7. && p.y > -8. {
+        let corner = (p - Vec2::new(-7., -8.)) / Vec2::new(2.85, 1.65);
+        return corner.length_squared() <= 1.;
+    }
+    if p.x > 8.4 {
+        // Round both ends of the forest edge, meeting the sand at Z = -13.5.
+        let edge = Vec2::new(8.4, p.y.clamp(-12.8, -7.05));
+        if p.distance_squared(edge) > (9.1_f32 - 8.4).powi(2) {
+            return false;
+        }
+        // Allow headroom beside the two low pine crowns in flora.csv.
+        return p.distance_squared(Vec2::new(10.08, -8.)) > 1.56_f32.powi(2)
+            && p.distance_squared(Vec2::new(9.86, -9.98)) > 1.04_f32.powi(2);
+    }
+    true
+}
+
 pub fn clear(p: Vec2) -> bool {
     // Leave room for the player's feet along both sides and at the far end.
-    surface(p) != 0 || pier_offset(p).max_element() <= -0.14
+    surface(p) != 0 || pier_offset(p).max_element() <= -0.14 || beach_grass(p)
 }
 
 pub fn soft_ground(p: Vec2) -> bool {
@@ -55,6 +79,21 @@ pub fn level(p: Vec2) -> f32 {
     // Let a stride bridge the lip at the foot of the pier, also from the sides.
     let t = (1. - pier_offset(p).max(Vec2::ZERO).length() / 0.38).max(0.);
     ground(p).lerp(WATER_Y + 0.30, t * t * (3. - 2. * t))
+}
+
+#[test]
+fn grass_uses_the_same_height_grid_as_the_beach() {
+    for iz in 0..72 {
+        for ix in 0..190 {
+            let p = Vec2::new(-9.8 + ix as f32 * 0.1, -6.35 - iz as f32 * 0.1);
+            if beach_grass(p) {
+                for step in [Vec2::X, Vec2::NEG_Y] {
+                    let q = p + step * 0.02;
+                    assert!((level(p) - level(q)).abs() < 0.04, "step at {p}");
+                }
+            }
+        }
+    }
 }
 
 // From the last step, across the beach past the gazebo, then along the pier.

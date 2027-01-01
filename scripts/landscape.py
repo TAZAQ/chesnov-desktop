@@ -1,7 +1,7 @@
 """Bake World 2 from the survey. Usage: python scripts/landscape.py [Chesnov-World-2/data].
 
-The three plant libraries store reusable local meshes. Only flora.csv supplies their
-world transforms. Run with NumPy and Pillow. No source map is loaded by the game.
+The three plant libraries store reusable local meshes. The survey in flora.csv is supplemented
+by ferns beneath the deck and dog roses along the beach. Run with NumPy and Pillow. No source map is loaded by the game.
 """
 import csv
 import math
@@ -21,6 +21,17 @@ WATER = -5.40
 PIER_X, PIER_Z = -2.50, -17.23
 RNG = random.Random(12020)
 rand = RNG.uniform
+
+# Crown centres and radii in metres. The bank narrows to a shallow shelf
+# between the two rocks. Keep the low trailing plants above the waterline.
+ROSEHIPS = (
+    (10.51,-14.06,.61), (9.74,-14.61,.74), (11.28,-14.63,.69),
+    (10.48,-14.97,.83), (9.95,-15.62,.76), (11.31,-15.49,.72),
+    (10.83,-16.09,.86), (9.87,-16.49,.76), (11.32,-16.94,.72),
+    (10.27,-17.02,.92), (10.53,-17.81,.70), (9.81,-17.74,.57),
+    (9.70,-18.35,.72), (9.18,-18.41,.49), (8.65,-18.77,.49),
+    (8.65,-19.33,.45),
+)
 
 
 def smooth(a, b, x):
@@ -350,6 +361,84 @@ def broadleaf(name, templates):
         yield params,idx,a
 
 
+def dogrose(variant, leaf, flower):
+    # Share a few complete bushes. Each arching cane bears alternate sprays
+    # of five serrated leaflets and occasionally a single open rose at its tip.
+    rng = random.Random(6031+variant)
+    pick = rng.uniform
+    up = np.array([0.,1.,0.])
+    leaves, twigs = [], []
+    bark = (.124,.076,.029)
+    # Largest green leaf on the shared shrub_03 atlas, petiole to tip.
+    uv = [(.025,.69),(.33,.69),(.33,.303),(.025,.303)]
+    for i in range(24):
+        a = i*2.4+pick(-.23,.23)
+        axis = np.array([math.cos(a),0,math.sin(a)])
+        side = np.array([-axis[2],0,axis[0]])
+        reach = pick(.23,.82) if i%3 else pick(.69,.85)
+        height = pick(1.47,1.88)-1.12*reach
+        previous = -.12*up+.045*axis
+        for j in range(1,9):
+            t = j/8
+            tip = axis*reach*t**1.5+up*(height*t+(.76*t-.12)*(1-t))
+            tip += side*pick(-.032,.032)
+            for across, normal in [(axis,side),(side,-axis)]:
+                width = (.014-.011*t)*across
+                twigs.append(([previous-width,previous+width,tip+width,tip-width],bark,normal))
+            previous = tip
+            if j==8:
+                break
+            angle = a+(-1)**j*pick(.61,1.98)
+            out = np.array([math.cos(angle),0,math.sin(angle)])
+            cross = np.array([-out[2],0,out[0]])
+            shoot = (out+up*pick(-.34,.83))*pick(.108,.157)
+            w = .002*cross
+            twigs.append(([tip-w,tip+w,tip+shoot+w,tip+shoot-w],bark,up))
+            for k in range(5):
+                root = tip+shoot*(.3+.32*(k//2))
+                direction = out if k==4 else .48*out+(-1)**k*.88*cross
+                length = pick(.119,.186)
+                span = .34*length*np.array([-direction[2],0,direction[0]])
+                end = root+length*(direction+up*pick(-.69,.75))
+                tint = np.array([.50,.97,.72])*pick(.71,1.)*(.44+.56*t)
+                leaves.append(([root-span,root+span,end+span,end-span],tint,up-.55*direction))
+        if rng.random() < .39:
+            continue
+        tilt = pick(.44,1.28)
+        normal = up*math.cos(tilt)+axis*math.sin(tilt)
+        across = axis*math.cos(tilt)-up*math.sin(tilt)
+        radius = pick(.041,.064)
+        pink = rng.choice([(.94,.15,.29),(.92,.33,.46),(.91,.075,.22)])
+        centre = []
+        for k in range(5):
+            a = k*math.tau/5
+            d = radius*(math.cos(a)*side+math.sin(a)*across)
+            w = radius*(math.cos(a)*across-math.sin(a)*side)
+            rim = tip+.24*radius*normal
+            twigs.append(([tip,rim+.53*d-.48*w,rim+.92*d-.36*w,
+                           rim+d,rim+.92*d+.36*w,rim+.53*d+.48*w],pink,normal))
+            centre.append(tip+.26*d+.14*radius*normal)
+        twigs.append((centre,(.98,.49,.032),normal))
+
+    def batch(polygons, mat):
+        points, normals, tints, coords, faces = [], [], [], [], []
+        for corners, tint, n in polygons:
+            start = len(points)
+            for i in range(2,len(corners)):
+                faces.extend((start,start+i-1,start+i))
+            points.extend(corners)
+            normals.extend([n/np.linalg.norm(n)]*len(corners))
+            tints.extend([tint]*len(corners))
+            coords.extend(uv if mat==leaf else [(0.,0.)]*len(corners))
+        # A shared bend curve keeps each flower on its cane in gusts.
+        height = np.maximum(0,np.asarray(points)[:,1])
+        return surface(mat,faces,POSITION=points,NORMAL=normals,TEXCOORD_0=coords,
+                       TEXCOORD_1=np.outer(height**2,[.057,.015]),COLOR_0=tints)
+
+    radius = max(math.hypot(x,z) for poly,_,_ in leaves+twigs for x,_,z in poly)
+    return mesh(f"Dog rose {variant}",batch(leaves,leaf),batch(twigs,flower)),radius
+
+
 def instances(stem, plants, templates, land):
     materials = {}
     ready = {}
@@ -391,6 +480,16 @@ def instances(stem, plants, templates, land):
             name = "fern_02-2" if i%2 else "fern_02-3"
             place(ready[name],f"Shade fern {i}",[x,y,z],
                   [0,math.sin(a),0,math.cos(a)],[s,s*1.24,s])
+        leaf = materials[templates["shrub_03-0"][0][0]]
+        flower = material("Wildflowers",mask=True)
+        roses = [dogrose(i,leaf,flower) for i in range(3)]
+        for i,(x,z,r) in enumerate(ROSEHIPS):
+            y = float(sample(land,x,z))
+            assert y > WATER and sample(land,x,z,"sand") < .2
+            index,radius = roses[i%len(roses)]
+            a = 1.18*i
+            place(index,f"Dog rose bush {i}",[x,y,z],[0,math.sin(a),0,math.cos(a)],
+                  [r/radius,r*(1+.12*math.sin(i*1.37)),r/radius])
     if stem=="trees":
         # Retain shared local templates used exclusively along the water.
         for kind, _, node, *_ in plants:

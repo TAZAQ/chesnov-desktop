@@ -8,6 +8,7 @@ quick-tests = [
     "--bin", "chesnov-desktop", "--features", "dev-assets", "--config", ".cargo/quick.toml",
 ]
 quick = ["quick-tests", "--", "--test-threads=1"]
+plan = ["quick-tests", "--", "--ignored", "--exact", "world::plan::site_plan", "--nocapture"]
 look = [
     "quick-tests", "--config", "env.CHESNOV_WATCH='1'",
     "--", "--ignored", "--exact", "preview::peek_views", "--nocapture",

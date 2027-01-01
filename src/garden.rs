@@ -144,8 +144,8 @@ pub fn soft_ground(p: Vec2) -> bool {
 }
 
 // Test the whole footprint at a junction, allowing it to straddle both
-// rectangles. At the bottom flight the beach must join only at its foot.
-pub fn clear(p: Vec2, r: f32) -> bool {
+// rectangles. This route ends at the foot of the second flight.
+pub(super) fn upper_clear(p: Vec2, r: f32) -> bool {
     if on_floor(p, Vec2::splat(r)) {
         return (p.y - WINDOWS).abs() > r + 0.055 || p.x.abs() < OPENING - r;
     }
@@ -160,7 +160,7 @@ pub fn clear(p: Vec2, r: f32) -> bool {
     {
         return true;
     }
-    if KITCHEN_FLOOR.inflate(-r).contains(p)
+    KITCHEN_FLOOR.inflate(-r).contains(p)
         || within(
             p,
             -13. - r,
@@ -171,7 +171,10 @@ pub fn clear(p: Vec2, r: f32) -> bool {
         || within(p, -13. + r, -10. - r, -6.35 + r, -3.2 - r)
         || within(p, -13. + r, -11.5 - r, -7.7 + r, -6.35 + r)
         || within(p, -11.5 + r, -10. - r, -9.65, -6.35 + r)
-    {
+}
+
+pub fn clear(p: Vec2, r: f32) -> bool {
+    if upper_clear(p, r) {
         return true;
     }
     if (p.x - GAZEBO.x).abs() <= 1.33 - r && (-12.48 + r..=-9.82 - r).contains(&p.y)
@@ -183,10 +186,12 @@ pub fn clear(p: Vec2, r: f32) -> bool {
         // Enter the raised gazebo only from the sloping front.
         return (p.x - GAZEBO.x).abs() >= 1.33 + r || p.y <= -13.;
     }
+    // The grass beside the stairs is lower than the treads. Only the
+    // last riser connects the two routes, even beside the kitchen landing.
     if p.y > -9.65 && (-11.5 - r..=-10. + r).contains(&p.x) {
         return false;
     }
-    p.y <= -7.8 && lake::clear(p)
+    lake::clear(p)
 }
 
 // A railing can be cleared by a throw. The two exterior walls enclose
@@ -245,5 +250,60 @@ fn floors_override_the_ground_below_the_piles() {
             (level(Vec2::new(x, z)) - expected).abs() < 0.001,
             "at {x}, {z}"
         );
+    }
+}
+
+#[test]
+fn beach_reaches_the_grass_but_not_the_terrace_or_low_branches() {
+    let mut walk = crate::walk::Walk {
+        position: Vec2::new(0., -10.5),
+        ..default()
+    };
+    for (x, z) in [
+        (-9.7, -8.1),
+        (-9., -7.),
+        (-6.7, -6.35),
+        (0., -6.35),
+        (8.4, -6.35),
+        (8.5, -8.),
+        (9.1, -11.7),
+        (8.86, -13.2),
+    ] {
+        let p = Vec2::new(x, z);
+        assert!(walk.room.clear(p), "grass blocked at {p}");
+        assert_eq!(surface(p), Surface::Grass);
+        assert_eq!(level(p), lake::ground(p));
+    }
+    for (x, z) in [
+        (-9.5, -7.),
+        (0., -6.3),
+        (8.84, -8.),
+        (9., -10.),
+        (9.15, -11.7),
+        (8.95, -13.5),
+    ] {
+        assert!(!walk.room.clear(Vec2::new(x, z)), "escaped at {x}, {z}");
+    }
+    walk.walk(Vec2::Y, 3.);
+    assert!((-6.48..=-6.35).contains(&walk.position.y));
+    assert_eq!(walk.footfall.surface, Surface::Grass);
+    walk.walk(Vec2::NEG_Y, 3.);
+    assert_eq!(walk.footfall.surface, Surface::Sand);
+}
+
+#[test]
+fn grass_joins_the_lower_flight_only_at_its_foot() {
+    let r = crate::walk::RADIUS;
+    for i in 0..65 {
+        let z = -6.4 - i as f32 * 0.05;
+        assert!(upper_clear(Vec2::new(-10.75, z), r));
+        for x in [-11.5, -10.] {
+            assert!(!clear(Vec2::new(x, z), r), "open stair side at {x}, {z}");
+        }
+    }
+    for x in [-11.5 + r, -10.75, -10. - r, -9.7] {
+        let foot = Vec2::new(x, -9.65);
+        assert!(clear(foot, r));
+        assert!((level(foot) - level(foot - Vec2::Y * 0.02)).abs() < 0.02);
     }
 }

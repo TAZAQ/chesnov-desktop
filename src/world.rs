@@ -4,6 +4,8 @@ mod fixtures;
 mod geometry;
 mod linen;
 mod packs;
+#[cfg(test)]
+mod plan;
 mod weave;
 use crate::{handling::Target, scene, walk::Walk};
 use bevy::{asset::io::embedded::EmbeddedAssetRegistry, prelude::*};

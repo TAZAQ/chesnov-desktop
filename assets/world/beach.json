@@ -6,6 +6,6 @@
   {"id": "sunbed", "model": "nature/sunbed", "at": [2.48, -4.9365, -15.59], "yaw": -159, "body": {"mode": "fixed", "size": [0.76, 0.39, 1.98], "surface": false, "kg": 0}},
   {"id": "beach-table", "model": "nature/beach-table", "at": [3.47, -4.7603, -15.23], "yaw": 0, "body": {"mode": "fixed", "size": [0.6, 0.51, 0.6], "surface": true, "kg": 0}},
   {"id": "beach-cola", "model": "props/zero", "at": [-0.08, 0.51, 0.045], "yaw": -55, "body": {"mode": "carry", "size": [0.07, 0.296, 0.07], "surface": false, "kg": 0.57, "round": true}, "parent": "beach-table"},
-  {"id": "beacon-post", "model": "nature/beacon-post", "at": [-9.2, -4.0953, -9.88], "yaw": 0, "body": {"mode": "fixed", "size": [0.29, 0.78, 0.29], "surface": true, "kg": 0}},
+  {"id": "beacon-post", "model": "nature/beacon-post", "at": [-12.1, -4.4251, -10.5], "yaw": 0, "body": {"mode": "fixed", "size": [0.29, 0.78, 0.29], "surface": true, "kg": 0}},
   {"id": "lantern-beach", "model": "props/hurricane", "at": [0.0, 0.78, 0.0], "yaw": -12, "body": {"mode": "fixed", "size": [0.244, 0.52, 0.244], "surface": false, "kg": 0}, "parent": "beacon-post"}
 ]

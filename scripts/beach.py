@@ -269,7 +269,9 @@ def table(sand):
 
 
 def post(sand):
-    low=min(sand(.09,.09),sand(-.09,-.09))-.18
+    # Keep 18 cm of timber below the downhill edge on sloping sand.
+    assert abs(sand(0,0)) < .001, "beacon-post pivot must follow the surveyed ground"
+    low=min(sand(x,z) for x in (-.087,.087) for z in (-.087,.087))-.18
     box(teak,(0,(low+.76)/2,0),(.174,.76-low,.174))
     for y in (.16,.654):
         box(iron,(0,y,0),(.187,.055,.187))
@@ -281,6 +283,9 @@ def post(sand):
 
 if __name__ == '__main__':
     parts = {p["id"]:p for p in json.loads((c.root/"beach.json").read_text("utf-8-sig"))}
+    light = parts["lantern-beach"]
+    assert light["parent"] == "beacon-post"
+    assert light["at"] == [0, parts["beacon-post"]["body"]["size"][1], 0]
     shapes = {"skiff-pine":lambda _: skiff("1a7778"), "skiff-red":lambda _: skiff("a73b2b"),
               "paddleboard":sup, "airbed":mattress, "sunbed":chair,
               "beach-table":table, "beacon-post":post}
