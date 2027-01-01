@@ -1,6 +1,7 @@
 //! Small object sandbox. Held bodies have one kinematic driver. The ball
 //! integrates in FixedUpdate, independent of input and render frequency.
 use crate::{
+    garden::object_clear as prop_space,
     walk::{RADIUS, WINDOWS, Walk},
     world::{Body, Mode, Object},
 };
@@ -114,13 +115,9 @@ fn toggle(
     }
 }
 
-// Use the same garden perimeter, two exits and terrace stairs as the walker.
+// The player and carried objects share the same wall and door openings.
 pub(crate) fn open_space(p: Vec2, r: f32) -> bool {
-    use crate::{garden, walk::OPENING};
-    if !garden::on_floor(p, Vec2::splat(r)) {
-        return garden::shelter(p) || garden::outside_clear(p);
-    }
-    (p.y - WINDOWS).abs() > r + 0.03 || p.x.abs() < OPENING - r
+    crate::garden::clear(p, r)
 }
 
 // Endpoints can both be clear on opposite sides of a closed window.
@@ -129,14 +126,6 @@ pub(crate) fn within_reach(from: Vec2, to: Vec2, radius: f32) -> bool {
     (1..=count).all(|i| open_space(from.lerp(to, i as f32 / count as f32), radius))
 }
 
-// The guardrail is a finite collider, not a pedestrian boundary.
-fn prop_space(p: Vec2, r: f32) -> bool {
-    if p.y < WINDOWS - r - 0.035 {
-        crate::garden::object_clear(p)
-    } else {
-        open_space(p, r)
-    }
-}
 fn prop_reach(from: Vec2, to: Vec2, r: f32) -> bool {
     let count = (from.distance(to) / 0.05).ceil().max(1.) as usize;
     (1..=count).all(|i| prop_space(from.lerp(to, i as f32 / count as f32), r))
@@ -398,6 +387,8 @@ fn landing(
     let radius = b.extent(pose, Vec3::X).max(b.extent(pose, Vec3::Z));
     let clear = |p: Vec3| {
         prop_space(p.xz(), radius)
+            && p.y >= room.floor(p.xz()) - 0.001
+            && p.y + b.size[1] + 0.045 <= crate::garden::ceiling(p.xz(), radius)
             && prop_reach(ray.origin.xz(), p.xz(), radius.min(0.18))
             && !bodies.iter().any(|(e, wall, g, _)| {
                 e != id
@@ -726,7 +717,9 @@ pub(crate) fn drag(
             grip.offset = offset;
             grip.support = support;
             let hand_height = ray.get_point(1.05).y - offset.y;
-            place.translation.y = (place.translation.y + 0.045).max(hand_height);
+            let radius = b.extent(place, Vec3::X).max(b.extent(place, Vec3::Z));
+            let cap = crate::garden::ceiling(place.translation.xz(), radius) - b.size[1];
+            place.translation.y = (place.translation.y + 0.045).max(hand_height).min(cap);
             if let Some(mut item) = walk.room.targets.iter().find(|p| p.id == id).copied() {
                 item.pose = global.compute_transform();
                 physics.sweep(&mut bt.translation, &mut item, place, dt, &walk.room);
@@ -826,6 +819,58 @@ mod tests {
                 x == 0.
             );
         }
+    }
+
+    #[test]
+    fn carry_uses_doorways_and_the_floor_at_the_destination() {
+        use crate::garden;
+        use bevy::ecs::system::RunSystemOnce;
+        for (door, wall_z) in [(garden::KITCHEN, -4.7), (garden::BATH, -4.58)] {
+            for dx in [-0.5, 0.5] {
+                let across = |p: Vec2| prop_reach(p - Vec2::X * dx, p + Vec2::X * dx, 0.12);
+                assert!(across(door));
+                assert!(!across(Vec2::new(door.x, wall_z)));
+            }
+        }
+        let room = crate::world::Room::initial();
+        let mut world = World::new();
+        world
+            .run_system_once(move |q: Bodies| {
+                let item = Body {
+                    mode: Mode::Carry,
+                    round: true,
+                    kg: 0.57,
+                    ..Body::fixed([0.07, 0.296, 0.07])
+                };
+                for (x, z) in [
+                    (-13.45, -5.5),
+                    (-12.55, -5.5),
+                    (6.25, -3.72),
+                    (6.85, -3.72),
+                    (-8.35, -3.95),
+                    (-10.75, -6.31),
+                    (-10.75, -8.),
+                    (-10.75, -9.8),
+                    (-14.19, -12.7),
+                    (-2.5, -17.23),
+                ] {
+                    let floor = garden::level(Vec2::new(x, z));
+                    let ray = Ray3d::new(Vec3::new(x, floor + 1.55, z), Dir3::NEG_Y);
+                    let (pose, support) = landing(
+                        Entity::PLACEHOLDER,
+                        item,
+                        Quat::IDENTITY,
+                        ray,
+                        Vec3::ZERO,
+                        &q,
+                        &room,
+                    )
+                    .unwrap();
+                    assert!(support.is_none());
+                    assert_eq!(pose.translation.y, floor, "at {x}, {z}");
+                }
+            })
+            .unwrap();
     }
 
     #[test]
@@ -1174,9 +1219,10 @@ mod tests {
             })
             .id();
         *app.world_mut().resource_mut::<Walk>() = Walk {
-            position: Vec2::new(2.99, 2.02),
-            yaw: crate::walk::LAPTOP_YAW,
-            pitch: -0.635,
+            // Stand between the loungers so the open lid does not hide the phone.
+            position: Vec2::new(3.08, -0.04),
+            yaw: std::f32::consts::FRAC_PI_2,
+            pitch: -0.80,
             hud: false,
             ..default()
         };
@@ -1268,9 +1314,9 @@ mod tests {
         for (id, position, yaw, pick, dx) in [
             (
                 "chair-a",
-                Vec2::new(3.12, 1.58),
-                -0.33,
-                Vec3::Y * 0.88,
+                Vec2::new(3.17, 0.02),
+                -0.62,
+                Vec3::new(0., 0.86, -0.409),
                 -0.20,
             ),
             (
@@ -1293,15 +1339,17 @@ mod tests {
                 app.update();
             }
             let w = app.world_mut();
-            let start = pose(w, id).translation;
+            let initial = pose(w, id);
+            let start = initial.translation;
+            let grip = initial.transform_point(pick);
             let lamp = pose(w, "lamp").translation;
-            view(w, start + pick);
+            view(w, grip);
             w.resource_mut::<ButtonInput<MouseButton>>()
                 .press(MouseButton::Left);
             w.run_system_once(drag).unwrap();
             let held = w.resource::<Hands>().held.as_ref().unwrap().entity;
             assert_eq!(w.get::<Object>(held).unwrap().0, id);
-            view(w, start + pick + Vec3::X * dx);
+            view(w, grip + Vec3::X * dx);
             for _ in 0..22 {
                 app.update();
             }
@@ -1392,9 +1440,9 @@ mod tests {
         frame(&mut app, Vec2::new(-1.32, 2.1), 1.36, -0.49, "oak-chair");
         frame(
             &mut app,
-            Vec2::new(1.10, -0.46),
-            -2.85,
-            -0.62,
+            Vec2::new(0.89, -1.36),
+            -2.68,
+            -0.76,
             "table-props",
         );
         let w = app.world_mut();
@@ -1406,7 +1454,7 @@ mod tests {
         w.run_system_once(drag).unwrap();
         let held = w.resource::<Hands>().held.as_ref().unwrap().entity;
         assert_eq!(w.get::<Object>(held).unwrap().0, "planter");
-        view(w, Vec3::new(0.75, 0.16, 1.26));
+        view(w, Vec3::new(0.62, 0.16, 0.32));
         for _ in 0..14 {
             app.update();
         }
@@ -1463,7 +1511,13 @@ mod tests {
             placed.distance(target) < 0.01,
             "pot {placed:?} vs {target:?}"
         );
-        frame(&mut app, Vec2::new(2.3, -0.55), -0.98, -0.76, "basketball");
+        frame(
+            &mut app,
+            ball::HOME.xz() + Vec2::new(1.23, 0.25),
+            1.37,
+            -0.76,
+            "basketball",
+        );
         let w = app.world_mut();
         let entity = w.query_filtered::<Entity, With<Ball>>().single(w).unwrap();
         view(w, ball::HOME);
@@ -1471,7 +1525,7 @@ mod tests {
             .press(MouseButton::Left);
         w.run_system_once(drag).unwrap();
         assert!(w.resource::<Hands>().holding_ball());
-        view(w, Vec3::new(3.55, 1.05, -0.95));
+        view(w, ball::HOME + Vec3::new(0.20, 0.46, 0.12));
         assert!(w.get::<Window>(win).unwrap().cursor_position().is_some());
         for _ in 0..22 {
             app.update();

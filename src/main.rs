@@ -31,6 +31,7 @@ mod pacing;
 mod portal;
 #[cfg(test)]
 mod preview;
+mod sauna;
 mod scene;
 mod seating;
 mod silhouette;
@@ -88,7 +89,7 @@ fn main() -> AppExit {
     app.insert_resource(pacing::settings(pacing::Mode::Active));
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {
-            title: "Chesnov Desktop  /  Лесная мастерская".into(),
+            title: "Chesnov Desktop  /  World 2.0".into(),
             resolution: (1280, 800).into(),
             ..default()
         }),
@@ -119,6 +120,7 @@ fn setup(app: &mut App) {
     handling::install(app);
     library::install(app);
     home::install(app);
+    sauna::install(app);
     lift::panel::install(app);
     app.add_systems(
         PostUpdate,
@@ -181,10 +183,6 @@ fn input(
         *walk = Walk {
             room: walk.room.clone(),
             muted: walk.muted,
-            sandals: match walk.sandals {
-                walk::Sandals::Worn => walk::Sandals::Hall,
-                parked => parked,
-            },
             ..default()
         };
         return;
@@ -354,6 +352,10 @@ fn present(
         profile.message.as_str()
     } else if let Some(msg) = controls.notice() {
         msg
+    } else if walk.in_reading_chair()
+        && let Some(label) = library.hint()
+    {
+        label
     } else if let Some(info) = hands.prompt(&walk) {
         info
     } else if let Some(label) = house.as_ref().and_then(|h| h.hint) {
@@ -364,19 +366,25 @@ fn present(
         "Предметы    ·    Удерживай E или ЛКМ, чтобы взять    ·    Колесо   Повернуть    ·    F2   Готово"
     } else if walk.near_desk() {
         "PgUp / PgDn   Высота    ·    M + 1 / 2 / 3   Запомнить    ·    1 / 2 / 3   Применить"
-    } else if walk.indoors() && walk.position.x > 1.8 && walk.position.y > 6.62 {
-        "Прихожая     /     Пройди через дверь, чтобы выйти в сад     ·     M   Звук     ·     Esc   Выйти"
+    } else if walk.in_library() {
+        "Библиотека    ·    L   Добавить книгу    ·    M   Звук"
+    } else if garden::cookhouse(walk.position) {
+        "Кухня    ·    Через площадку можно спуститься к пляжу    ·    R   Домой"
+    } else if garden::banya(walk.position) {
+        "Баня    ·    M   Звук    ·    R   Домой"
+    } else if lake::pier(walk.position) {
+        "Пирс    ·    T   Время суток    ·    B   Ветер    ·    R   Домой"
     } else if !walk.indoors() && !walk.on_deck() {
         if garden::shelter(walk.position) {
             "Беседка     /     M   Звук     ·     R   Домой     ·     Esc   Выйти"
         } else {
-            "Сад     /     WASD   Идти     ·     Shift   Быстрее     ·     B   Ветер     ·     M   Звук     ·     R   Домой     ·     Esc   Выйти"
+            "Участок     /     WASD   Идти     ·     Shift   Быстрее     ·     B   Ветер     ·     M   Звук     ·     R   Домой     ·     Esc   Выйти"
         }
     } else if walk.on_deck() {
         if walk.wind {
-            "Терраса   ·   Лестница слева у стены      /      B   Выключить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
+            "Терраса   ·   По мосту в баню, по лестнице к кухне      /      B   Выключить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
         } else {
-            "Терраса   ·   Лестница слева у стены      /      B   Включить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
+            "Терраса   ·   По мосту в баню, по лестнице к кухне      /      B   Включить ветер      ·      M   Звук      ·      R   В комнату      ·      Esc   Выйти"
         }
     } else {
         "WASD   Ходить    ·    Shift   Быстрее    ·    ПКМ или стрелки   Осмотр    ·    E   Действие    ·    M   Звук    ·    T   Время суток    ·    Удерживай E   Взять    ·    F11   Полный экран    ·    Esc   Выход"

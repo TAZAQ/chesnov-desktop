@@ -37,7 +37,7 @@ struct Listener {
     y: AtomicU32,
     z: AtomicU32,
     yaw: AtomicU32,
-    closed: [AtomicU32; 2],
+    closed: [AtomicU32; 3],
     night: AtomicBool,
     footfall: AtomicU32,
 }
@@ -114,58 +114,52 @@ const CALLS: [&[u8]; 5] = [
     include_bytes!("../assets/audio/owl.pcm"),
 ];
 const OWL: usize = 4;
-const FOREST_GAIN: f32 = 0.29 * 0.8;
+const FOREST_GAIN: f32 = 0.232;
 
-// In CALLS order, at actual trunks in trees.glb and lake-{trail,shore}.glb.
-// Each row runs from the cottage past the clearing and switchbacks to the bay.
-const PERCHES: [[Vec3; 4]; CALLS.len()] = [
-    [
-        Vec3::new(-8.28, 3.2, 0.15),
-        Vec3::new(5.30, 3.8, -16.95),
-        Vec3::new(-5.53, 2.7, -28.81),
-        Vec3::new(-9.24, -1.3, -47.26),
-    ],
-    [
-        Vec3::new(7.06, 3.1, -4.77),
-        Vec3::new(-5.22, 3.5, -13.91),
-        Vec3::new(6.42, 2.7, -31.98),
-        Vec3::new(8.56, -0.5, -41.24),
-    ],
-    [
-        Vec3::new(-8.27, 4.1, 9.11),
-        Vec3::new(3.09, 3.9, -19.08),
-        Vec3::new(4.57, 2.1, -37.4),
-        Vec3::new(-6.43, -1.2, -43.45),
-    ],
-    [
-        Vec3::new(8.28, 5.2, 10.16),
-        Vec3::new(-8.26, 5.9, -18.56),
-        Vec3::new(-8.26, 4.1, -32.33),
-        Vec3::new(14.54, 0.7, -46.84),
-    ],
-    [
-        Vec3::new(8.05, 5.7, 2.71),
-        Vec3::new(1.28, 5.5, -14.48),
-        Vec3::new(-5.68, 3.1, -35.09),
-        Vec3::new(-10.65, 1.8, -42.29),
-    ],
-];
+fn bird_map() -> [[Vec3; 4]; CALLS.len()] {
+    let mut rows = include_str!("../assets/birds.csv")
+        .trim_start_matches('\u{feff}')
+        .lines();
+    assert_eq!(rows.next(), Some("bird,point,x,y,z"));
+    // The map follows the PCM order. Parse it once when the mixer starts.
+    let points = ["blackbird", "tit", "chaffinch", "cuckoo", "owl"].map(|bird| {
+        std::array::from_fn(|i| {
+            let mut fields = rows.next().expect("missing perch").split(',');
+            assert_eq!(fields.next(), Some(bird));
+            assert_eq!(
+                fields.next().and_then(|v| v.parse::<usize>().ok()),
+                Some(i + 1)
+            );
+            let p = Vec3::from_array(std::array::from_fn(|_| {
+                fields
+                    .next()
+                    .expect("missing coordinate")
+                    .parse()
+                    .expect("invalid coordinate")
+            }));
+            assert!(p.is_finite() && fields.next().is_none());
+            p
+        })
+    });
+    assert!(rows.next().is_none());
+    points
+}
 
-fn perch(bird: usize, ear: Vec3) -> Vec3 {
-    PERCHES[bird]
-        .into_iter()
+fn perch(points: &[Vec3; 4], ear: Vec3) -> Vec3 {
+    *points
+        .iter()
         .min_by(|a, b| a.distance_squared(ear).total_cmp(&b.distance_squared(ear)))
         .unwrap()
 }
 
 // The room routes sound through its openings and applies head rotation itself.
 // Outside, project directly onto the listener's right axis.
-fn bird_field(ray: Vec3, yaw: f32) -> (f32, f32, f32) {
+fn bird_field(ray: Vec3, yaw: f32, across: Vec3) -> (f32, f32, f32) {
     let (sin, cos) = yaw.sin_cos();
     let distance = ray.length();
     let side = ray * (0.52 / distance.max(1.));
     let gain = 1. / (1. + 0.011 * (distance - 7.).max(0.));
-    (side.x, side.dot(Vec3::new(cos, 0., -sin)), gain)
+    (side.dot(across), side.dot(Vec3::new(cos, 0., -sin)), gain)
 }
 
 fn sample(buf: &[u8], i: usize) -> f32 {
@@ -182,22 +176,36 @@ fn trees(t: usize, ch: usize) -> f32 {
     a * angle.cos() + b * angle.sin()
 }
 
-// Five separate, short, faded contacts on each surface. Time between
-// attacks at 1.96 m/s exceeds the length of one sample.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    #[default]
+    Wood,
+    Tile,
+    Sand,
+    Grass,
+    Stone,
+}
+
+use Surface::*;
+const SURFACES: [Surface; 5] = [Wood, Tile, Sand, Grass, Stone];
+
+// Each raw recording contains five faded, 350 ms contacts.
 const CONTACT: usize = 8400;
 const STEPS: [&[u8; CONTACT * 2 * 5]; 2] = [
     include_bytes!("../assets/audio/stone.pcm"),
     include_bytes!("../assets/audio/grass.pcm"),
 ];
-// Publish both surface weights and the shoe state with the same sequence
-// number. A new contact needs just one atomic write, never a partial update.
+// Publish the surface, shoes and step number in a single atomic write.
 fn contact_word(f: Footfall) -> u32 {
-    (u32::from(f.number) << 9) | (u32::from(f.barefoot) << 8) | u32::from(f.grass)
+    (u32::from(f.number) << 9) | (u32::from(f.barefoot) << 8) | f.surface as u32
 }
 
 #[derive(Default)]
 struct Steps {
-    gains: [f32; 2],
+    surface: Surface,
+    volume: f32,
+    displacement: f32,
+    velocity: f32,
     pan: f32,
     last: u32,
     variant: usize,
@@ -205,6 +213,30 @@ struct Steps {
     remaining: usize,
 }
 impl Steps {
+    fn contact(&mut self) -> f32 {
+        let soft = matches!(self.surface, Grass | Sand);
+        let x = sample(STEPS[usize::from(soft)], self.offset);
+        match self.surface {
+            Stone | Grass => x,
+            Sand => {
+                // Bring out the grain in the soft recording.
+                self.displacement += 0.25 * (x - self.displacement);
+                0.80 * x + 0.42 * (x - self.displacement)
+            }
+            Wood | Tile => {
+                // The same shock excites a low plank mode or a short, bright tile ring.
+                let (rate, damping, dry, wet) = if self.surface == Wood {
+                    (0.07, 0.20, 0.32, 1.05)
+                } else {
+                    (0.65, 0.12, 0.42, 0.39)
+                };
+                self.velocity += rate * (x - self.displacement - damping * self.velocity);
+                self.displacement += rate * self.velocity;
+                dry * x + wet * self.displacement
+            }
+        }
+    }
+
     fn mix(&mut self, serial: u32, audible: bool, frame: &mut [f32; 2]) {
         if !audible {
             self.remaining = 0;
@@ -218,9 +250,10 @@ impl Steps {
                 return;
             }
             let number = serial >> 9;
-            let grass = (serial & 255) as f32 / 255.;
-            let volume = if serial & 256 == 0 { 1. } else { 0.20 };
-            self.gains = [(1. - grass).sqrt() * volume, grass.sqrt() * volume];
+            self.surface = SURFACES[(serial & 255) as usize];
+            self.volume = if serial & 256 == 0 { 1. } else { 0.20 };
+            self.displacement = 0.;
+            self.velocity = 0.;
             self.pan = if number.is_multiple_of(2) {
                 0.08
             } else {
@@ -231,8 +264,7 @@ impl Steps {
             self.remaining = CONTACT;
         }
         if self.remaining > 0 {
-            let dry = sample(STEPS[0], self.offset) * self.gains[0]
-                + sample(STEPS[1], self.offset) * self.gains[1];
+            let dry = self.contact() * self.volume;
             frame[0] += dry * (1. - self.pan);
             frame[1] += dry * (1. + self.pan);
             self.offset += 1;
@@ -250,6 +282,7 @@ struct Mixer {
     remaining: usize,
     bird: usize,
     cursor: usize,
+    points: [[Vec3; 4]; CALLS.len()],
     perch: Vec3,
     gain: f32,
     pan: f32,
@@ -273,6 +306,7 @@ impl Mixer {
             remaining: 0,
             bird: OWL,
             cursor: CALLS[OWL].len() / 2,
+            points: bird_map(),
             perch: Vec3::ZERO,
             gain: 1.,
             pan: 0.,
@@ -307,7 +341,7 @@ impl Mixer {
             self.bird = self.order[self.remaining];
         }
         self.cursor = 0;
-        self.perch = perch(self.bird, self.ears.position());
+        self.perch = perch(&self.points[self.bird], self.ears.position());
         self.voice = 0.;
         let seconds = if self.night {
             48. + 48. * self.random()
@@ -358,7 +392,8 @@ impl Mixer {
             self.voice += (target - self.voice) * 0.00063;
             if self.cursor.is_multiple_of(120) {
                 let yaw = f32::from_bits(self.ears.yaw.load(Relaxed));
-                let (world, pan, gain) = bird_field(self.perch - self.ears.position(), yaw);
+                let (world, pan, gain) =
+                    bird_field(self.perch - self.ears.position(), yaw, self.room.across);
                 let smooth = if self.cursor == 0 { 1. } else { 0.18 };
                 self.world_pan += (world - self.world_pan) * smooth;
                 self.pan += (pan - self.pan) * smooth;

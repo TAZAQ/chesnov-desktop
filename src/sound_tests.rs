@@ -50,13 +50,28 @@ fn bevy_player_tracks_the_listener() {
 #[test]
 fn forest_at_eighty_percent_and_birds_at_full_gain_nearby() {
     assert!((FOREST_GAIN / 0.29 - 0.8).abs() < 1e-6);
-    let (world, right, near) = bird_field(Vec3::X * 5., 0.);
-    let (fixed, left, far) = bird_field(Vec3::X * 15., std::f32::consts::PI);
+    let (world, right, near) = bird_field(Vec3::X * 5., 0., Vec3::X);
+    let (fixed, left, far) = bird_field(Vec3::X * 15., std::f32::consts::PI, Vec3::X);
     assert_eq!(near, 1.);
     assert!(far < near && far > 0.9);
     assert!(right > 0.5 && left < -0.5);
     assert!((fixed - world).abs() < 1e-6);
-    assert_eq!(bird_field(Vec3::ZERO, 0.), (0., 0., 1.));
+    assert_eq!(bird_field(Vec3::ZERO, 0., Vec3::X), (0., 0., 1.));
+    assert!(bird_field(Vec3::Z, 0., Vec3::Z).0 > 0.5);
+    assert!(bird_field(Vec3::Z, 0., Vec3::NEG_Z).0 < -0.5);
+}
+
+#[test]
+fn all_twenty_perches_are_reachable_in_the_sound_map() {
+    let points = bird_map();
+    assert_eq!(points[0][0], Vec3::new(-7.27, 3.2, 3.95));
+    assert_eq!(points[OWL][3], Vec3::new(-18.05, 0.66, -17.26));
+    for group in &points {
+        for &p in group {
+            assert_eq!(perch(group, p), p);
+            assert_eq!(points.iter().flatten().filter(|&&q| q == p).count(), 1);
+        }
+    }
 }
 
 #[test]
@@ -70,17 +85,17 @@ fn a_singing_bird_stays_in_its_tree_when_the_listener_moves() {
     m.wait = 0;
     m.stereo();
     let tree = m.perch;
-    assert_eq!(tree, perch(m.bird, walk.camera().translation));
-    walk.position = Vec2::new(2.65, -53.);
+    assert_eq!(tree, perch(&m.points[m.bird], walk.camera().translation));
+    walk.position = Vec2::new(-2.5, -23.5);
     m.ears.update(&walk, true);
     for _ in 0..240 {
         m.stereo();
     }
     assert_eq!(tree, m.perch);
-    assert_ne!(tree, perch(m.bird, walk.camera().translation));
+    assert_ne!(tree, perch(&m.points[m.bird], walk.camera().translation));
     m.wait = 0;
     m.stereo();
-    assert_eq!(m.perch, PERCHES[m.bird][3]);
+    assert_eq!(m.perch, m.points[m.bird][3]);
 }
 
 #[test]
@@ -210,10 +225,10 @@ fn listen_through_the_door_and_check_the_night_transition() {
 #[test]
 fn footsteps_are_short_quiet_and_do_not_queue_while_muted() {
     let mut feet = Steps::default();
-    for number in 1..=20 {
+    for number in 1..=100 {
         let event = contact_word(Footfall {
             number,
-            grass: if number % 2 == 0 { 0 } else { 255 },
+            surface: SURFACES[number as usize % 5],
             barefoot: false,
         });
         let mut energy = 0.;
@@ -229,7 +244,7 @@ fn footsteps_are_short_quiet_and_do_not_queue_while_muted() {
                 }
             }
         }
-        // 350 ms of sound, then quiet before the next contact at 430+ ms.
+        // All five materials stop at the end of the contact.
         assert!((0.07..0.15).contains(&energy), "energy {energy}");
         assert!(attack < energy * 0.005);
         let mut frame = [0.; 2];
@@ -238,7 +253,7 @@ fn footsteps_are_short_quiet_and_do_not_queue_while_muted() {
     }
     let mut frame = [0.; 2];
     let event = contact_word(Footfall {
-        number: 21,
+        number: 101,
         ..default()
     });
     feet.mix(event, false, &mut frame);
@@ -249,11 +264,11 @@ fn footsteps_are_short_quiet_and_do_not_queue_while_muted() {
 }
 
 #[test]
-fn both_materials_are_audible_and_bare_feet_are_quieter() {
-    let play = |grass, barefoot| {
+fn each_surface_has_its_own_timbre_and_bare_feet_are_quieter() {
+    let play = |surface, barefoot| {
         let event = contact_word(Footfall {
             number: 1,
-            grass,
+            surface,
             barefoot,
         });
         let mut feet = Steps::default();
@@ -265,16 +280,21 @@ fn both_materials_are_audible_and_bare_feet_are_quieter() {
             })
             .collect::<Vec<_>>()
     };
-    let stone = play(0, false);
-    let grass = play(255, false);
-    for fraction in [0, 119, 255] {
-        let shod = play(fraction, false);
-        let bare = play(fraction, true);
-        let f = fraction as f32 / 255.;
-        for i in 0..CONTACT {
-            let blend = stone[i] * (1. - f).sqrt() + grass[i] * f.sqrt();
-            assert!((shod[i] - blend).abs() < 1e-7);
-            assert!((bare[i] - shod[i] * 0.2).abs() < 1e-7);
+    let samples = SURFACES.map(|s| play(s, false));
+    for (i, shod) in samples.iter().enumerate() {
+        let bare = play(SURFACES[i], true);
+        assert!(
+            shod.iter()
+                .zip(bare)
+                .all(|(a, b)| (b - a * 0.2).abs() < 1e-7)
+        );
+        for other in &samples[..i] {
+            let difference: f32 = shod.iter().zip(other).map(|(a, b)| (a - b).powi(2)).sum();
+            assert!(
+                difference > 0.0005,
+                "indistinct contact on {:?}",
+                SURFACES[i]
+            );
         }
     }
 }
@@ -284,13 +304,12 @@ fn both_materials_are_audible_and_bare_feet_are_quieter() {
 fn listen_to_the_paving_edge() {
     let mut pcm = Vec::new();
     let mut feet = Steps::default();
-    // Two passes at game speed: paving, verge, grass, then barefoot.
-    for i in 0..24 {
-        let grass = [0, 0, 0, 0, 51, 102, 153, 204, 255, 255, 255, 255][i % 12];
+    // Four footsteps per material, first in sandals, then barefoot.
+    for i in 0..40 {
         let event = contact_word(Footfall {
             number: i as u16 + 1,
-            grass,
-            barefoot: i >= 12,
+            surface: SURFACES[(i / 4) % SURFACES.len()],
+            barefoot: i >= 20,
         });
         for _ in 0..if i % 2 == 0 { 10310 } else { 10824 } {
             let mut frame = [0.; 2];

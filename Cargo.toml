@@ -34,5 +34,8 @@ lopdf = { version = "0.48.0", default-features = false }
 winsafe = { version = "0.0.29", features = ["user", "shell"] }
 windows = { version = "0.62.2", features = ["Data_Pdf", "Storage_Streams", "Foundation"] }
 
+[dev-dependencies]
+wgpu = { version = "30.0.2", default-features = false }
+
 [lints.rust]
 unsafe_code = "forbid"

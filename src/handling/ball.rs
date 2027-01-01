@@ -1,6 +1,6 @@
 //! The basketball is one persistent entity. Picking it up suspends the
-//! fixed-step integrator until release, including a walk through either exit.
-use super::{impact::Target, open_space, stand};
+//! fixed-step integrator until release, including a walk through the terrace.
+use super::{impact::Target, stand};
 use crate::{
     garden,
     world::{Body, Room},
@@ -25,16 +25,6 @@ pub(super) fn home_pose() -> Transform {
         -0.48,
         0.44,
     ))
-}
-
-// Past the window line, use physical slats and the deck skirt instead of
-// the pedestrian boundary. The door, walls and glazing still block throws.
-fn clear(p: Vec2) -> bool {
-    if p.y < crate::walk::WINDOWS - RADIUS - 0.03 {
-        garden::object_clear(p)
-    } else {
-        open_space(p, RADIUS)
-    }
 }
 
 #[derive(Component, Default)]
@@ -164,6 +154,11 @@ impl Ball {
 
     fn displace(&mut self, p: &mut Vec3, delta: Vec3, room: &Room) {
         let prev = *p;
+        // A high throw hits the lintel from the side before entering a room.
+        let clear = |at| {
+            garden::object_clear(at, RADIUS)
+                && prev.y + RADIUS <= garden::ceiling(at, RADIUS) + 0.001
+        };
         *p += delta;
         if !clear(p.xz()) {
             if !clear(Vec2::new(p.x, prev.z)) {
@@ -182,9 +177,8 @@ impl Ball {
             0.79
         };
         self.contact(p, Vec3::Y, floor + RADIUS - p.y, bounce);
-        if garden::indoors(p.xz()) {
-            self.contact(p, Vec3::NEG_Y, p.y + RADIUS - 3.4, 0.7);
-        }
+        let ceiling = garden::ceiling(p.xz(), RADIUS);
+        self.contact(p, Vec3::NEG_Y, p.y + RADIUS - ceiling, 0.7);
         for &(body, base) in room
             .solids
             .iter()
@@ -359,8 +353,8 @@ mod tests {
         let mut room = Room::initial();
         for (edge, away) in [
             (Vec3::new(0., 0., -6.), Vec3::NEG_Z),
-            (Vec3::new(4.43, 0., -3.84), Vec3::X),
-            (Vec3::new(-4.43, 0., -4.65), Vec3::NEG_X),
+            (Vec3::new(4.43, 0., -5.36), Vec3::X),
+            (Vec3::new(-4.43, 0., -5.36), Vec3::NEG_X),
         ] {
             for y in [0.6, 1.55] {
                 let mut t = Transform::from_translation(edge - away * 0.85 + Vec3::Y * y);
@@ -376,13 +370,61 @@ mod tests {
                 );
             }
         }
-        let mut t = Transform::from_xyz(-3.7, 0.33, garden::WEST);
+        let mut t = Transform::from_xyz(-3.7, 0.33, -3.95);
         let mut ball = Ball::default();
         ball.launch(Vec3::NEG_X);
         for _ in 0..12 {
             ball.step(&mut t, 1. / 60., &mut room);
         }
         assert!(t.translation.x < -4.7);
+    }
+
+    #[test]
+    fn carried_ball_fits_both_openings_and_rebounds_from_the_ceilings() {
+        let mut room = Room::initial();
+        for (door, inside, wall_z, ceiling) in [
+            (garden::KITCHEN, -1., -4.70, 0.81),
+            (garden::BATH, 1., -4.58, 2.62),
+        ] {
+            let y = garden::level(door) + 1.25;
+            for (height, z, passes) in [
+                (y, door.y, true),
+                (y, wall_z, false),
+                (y + 1., door.y, false),
+            ] {
+                for dx in [-0.55, 0.55] {
+                    let mut p = Vec3::new(door.x - dx, height, z);
+                    let target = Vec3::new(door.x + dx, height, z);
+                    let mut ball = Ball::default();
+                    for _ in 0..5 {
+                        ball.carry(&mut p, target, 1. / 30., &room);
+                    }
+                    assert_eq!((p.x - door.x) * dx > 0., passes, "{p}");
+                }
+            }
+            let mut t = Transform::from_xyz(door.x + inside, y, door.y);
+            let mut ball = Ball::default();
+            ball.launch(Vec3::Y);
+            for _ in 0..18 {
+                ball.step(&mut t, 1. / 60., &mut room);
+                assert!(t.translation.y + RADIUS <= ceiling + 0.001);
+            }
+            assert!(ball.velocity.y < 0.);
+        }
+    }
+
+    #[test]
+    fn landing_rail_separates_the_stairs_from_the_kitchen_window() {
+        let room = Room::initial();
+        for height in [0.55, 1.55] {
+            let mut ball = Ball::default();
+            let mut p = Vec3::new(-11.98, -2.04 + height, -6.99);
+            let target = p + Vec3::X;
+            for _ in 0..5 {
+                ball.carry(&mut p, target, 1. / 30., &room);
+            }
+            assert_eq!(p.x > -11.55, height > 1., "{p}");
+        }
     }
 
     #[test]

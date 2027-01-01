@@ -1,11 +1,11 @@
 [
-  {"id": "skiff-pine", "model": "nature/skiff-pine", "at": [-7.52, -5.4138, -50.78], "yaw": -174, "body": {"mode": "fixed", "size": [1.34, 0.58, 3.8], "surface": false, "kg": 0}},
-  {"id": "skiff-red", "model": "nature/skiff-red", "at": [-5.67, -5.3985, -50.98], "yaw": 174, "body": {"mode": "fixed", "size": [1.34, 0.58, 3.8], "surface": false, "kg": 0}},
-  {"id": "paddleboard", "model": "nature/paddleboard", "at": [-8.06, -4.9096, -47.47], "yaw": -132, "body": {"mode": "fixed", "size": [0.94, 2.96, 0.37], "surface": false, "kg": 0}},
-  {"id": "airbed", "model": "nature/airbed", "at": [11.85, -5.0456, -49.34], "yaw": -168, "body": {"mode": "fixed", "size": [0.94, 0.2, 1.95], "surface": false, "kg": 0}},
-  {"id": "sunbed", "model": "nature/sunbed", "at": [7.63, -4.9365, -46.96], "yaw": -159, "body": {"mode": "fixed", "size": [0.76, 0.39, 1.98], "surface": false, "kg": 0}},
-  {"id": "beach-table", "model": "nature/beach-table", "at": [8.62, -4.7603, -46.6], "yaw": 0, "body": {"mode": "fixed", "size": [0.6, 0.51, 0.6], "surface": true, "kg": 0}},
+  {"id": "skiff-pine", "model": "nature/skiff-pine", "at": [-12.67, -5.4138, -19.41], "yaw": -174, "body": {"mode": "fixed", "size": [1.34, 0.58, 3.8], "surface": false, "kg": 0}},
+  {"id": "skiff-red", "model": "nature/skiff-red", "at": [-10.82, -5.3985, -19.61], "yaw": 174, "body": {"mode": "fixed", "size": [1.34, 0.58, 3.8], "surface": false, "kg": 0}},
+  {"id": "paddleboard", "model": "nature/paddleboard", "at": [-14.12, -4.9169, -16.83], "yaw": -132, "body": {"mode": "fixed", "size": [0.94, 2.96, 0.37], "surface": false, "kg": 0}},
+  {"id": "airbed", "model": "nature/airbed", "at": [6.7, -5.0456, -17.97], "yaw": -168, "body": {"mode": "fixed", "size": [0.94, 0.2, 1.95], "surface": false, "kg": 0}},
+  {"id": "sunbed", "model": "nature/sunbed", "at": [2.48, -4.9365, -15.59], "yaw": -159, "body": {"mode": "fixed", "size": [0.76, 0.39, 1.98], "surface": false, "kg": 0}},
+  {"id": "beach-table", "model": "nature/beach-table", "at": [3.47, -4.7603, -15.23], "yaw": 0, "body": {"mode": "fixed", "size": [0.6, 0.51, 0.6], "surface": true, "kg": 0}},
   {"id": "beach-cola", "model": "props/zero", "at": [-0.08, 0.51, 0.045], "yaw": -55, "body": {"mode": "carry", "size": [0.07, 0.296, 0.07], "surface": false, "kg": 0.57, "round": true}, "parent": "beach-table"},
-  {"id": "beacon-post", "model": "nature/beacon-post", "at": [0.53, -4.3251, -42.55], "yaw": 0, "body": {"mode": "fixed", "size": [0.29, 0.78, 0.29], "surface": true, "kg": 0}},
+  {"id": "beacon-post", "model": "nature/beacon-post", "at": [-9.2, -4.0953, -9.88], "yaw": 0, "body": {"mode": "fixed", "size": [0.29, 0.78, 0.29], "surface": true, "kg": 0}},
   {"id": "lantern-beach", "model": "props/hurricane", "at": [0.0, 0.78, 0.0], "yaw": -12, "body": {"mode": "fixed", "size": [0.244, 0.52, 0.244], "surface": false, "kg": 0}, "parent": "beacon-post"}
 ]

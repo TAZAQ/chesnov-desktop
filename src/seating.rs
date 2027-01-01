@@ -19,6 +19,7 @@ enum Kind {
     Sofa,
     Sunbed,
     Bench(i8),
+    Fixed(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -84,9 +85,24 @@ impl Seat {
     pub fn swivels(self) -> bool {
         matches!(self.kind, Kind::Office | Kind::Lounge)
     }
+    pub fn fixed(
+        id: Entity,
+        which: usize,
+        mut pose: Transform,
+        yaw: f32,
+        body: Body,
+        solid: usize,
+    ) -> Self {
+        pose.rotation *= Quat::from_rotation_y(yaw.to_radians());
+        Self {
+            kind: Kind::Fixed(which),
+            ..Self::chair(id, pose, 1., body, false, solid..solid + 1)
+        }
+    }
+
     pub fn bench(id: Entity, side: i8) -> Self {
         let pose = garden::pavilion()
-            * Transform::from_xyz(0.896 * side as f32, -0.132, -0.08)
+            * Transform::from_xyz(0.896 * side as f32, 0., -0.08)
                 .with_rotation(Quat::from_rotation_y(-FRAC_PI_2 * side as f32));
         Self {
             id,
@@ -121,8 +137,20 @@ impl Seat {
     }
     fn can_reach(self, room: &Room, start: Vec2, dest: Vec2) -> bool {
         let steps = (start.distance(dest) / 0.045).ceil().max(1.) as usize;
-        (1..=steps)
-            .all(|i| room.clear_except(start.lerp(dest, i as f32 / steps as f32), self.skip()))
+        // At fixed chairs the legs tuck under the table, leaving torso
+        // clearance along the last part of the approach.
+        let radius = if matches!(self.kind, Kind::Fixed(_)) {
+            0.21
+        } else {
+            walk::RADIUS
+        };
+        (1..=steps).all(|i| {
+            room.clear_radius(
+                start.lerp(dest, i as f32 / steps as f32),
+                self.skip(),
+                radius,
+            )
+        })
     }
     // Probe a fan of swept paths, preferring the current facing. Check the
     // whole corridor, including the final clearance from our own chair.
@@ -268,7 +296,9 @@ impl Walk {
                 }
             }
             let mut size = s.body.size;
-            if s.is_bench() {
+            if matches!(s.kind, Kind::Fixed(_)) {
+                size[1] += 0.14;
+            } else if s.is_bench() {
                 size[1] = 0.60
             } else if s.is_sofa() {
                 size[1] = 1.01
@@ -308,6 +338,15 @@ impl Walk {
         action
     }
 
+    pub(crate) fn in_reading_chair(&self) -> bool {
+        self.rest.as_ref().is_some_and(|r| {
+            matches!(r.phase, Phase::Seated)
+                && r.chair.is_some_and(|s| {
+                    matches!(s.kind, Kind::Fixed(_)) && garden::indoors(s.pose.translation.xz())
+                })
+        })
+    }
+
     pub(crate) fn office_chair(&self) -> Option<Entity> {
         let r = self.rest.as_ref()?;
         r.chair
@@ -344,10 +383,13 @@ impl Walk {
                     "Шезлонг    ·    ПКМ   Осмотреться    ·    E   Встать"
                 }
                 Phase::Seated if r.chair.is_some_and(Seat::is_bench) => {
-                    "Беседка    ·    ПКМ   Осмотреться    ·    E   Выйти к тропинке"
+                    "Беседка    ·    ПКМ   Осмотреться    ·    E   Выйти на пляж"
                 }
                 Phase::Seated if r.chair.is_some_and(|s| s.kind == Kind::Sofa) => {
                     "Диван    ·    ПКМ   Осмотреться    ·    E   Встать"
+                }
+                Phase::Seated if r.chair.is_some_and(|s| matches!(s.kind, Kind::Fixed(_))) => {
+                    "ПКМ   Осмотреться    ·    E / Пробел   Встать"
                 }
                 Phase::Seated if r.ride.blocked => {
                     "Проезд занят    ·    WASD   Маневрировать    ·    Удерживай E, чтобы подъехать    ·    E   Встать"
@@ -374,6 +416,7 @@ impl Walk {
                 Some("E   Сесть на диван    ·    Удерживай E, чтобы передвинуть")
             }
             Some(Action::Sit(s)) if s.kind == Kind::Sunbed => Some("E   Лечь на шезлонг"),
+            Some(Action::Sit(s)) if matches!(s.kind, Kind::Fixed(_)) => Some("E   Сесть"),
             Some(Action::Sit(s)) if s.is_bench() => Some("E   Сесть на лавку"),
             Some(Action::Sit(s)) if s.kind == Kind::Office => {
                 Some("E   Сесть в рабочее кресло    ·    Удерживай E, чтобы переставить")
@@ -446,6 +489,7 @@ fn seated(s: Seat, at: Transform, head: Vec2, dock: bool, w: &Walk) -> View {
         eye: at.translation.y
             + match s.kind {
                 Kind::Bench(_) => 1.063,
+                Kind::Fixed(_) => 0.67 + s.body.size[1],
                 Kind::Sofa => 1.115,
                 Kind::Sunbed => 0.98,
                 Kind::Lounge => 0.657 + 0.525 * s.scale,
@@ -540,9 +584,9 @@ impl Rest {
         self.leave = false;
         let (exit, heading) = if seat.is_bench() {
             let exit = aisle(0., 1.61);
-            let dir = (-exit).normalize() + (Vec2::new(4.92, -11.08) - exit).normalize();
-            (exit, yaw(dir))
-        } else if seat.kind == Kind::Sunbed && w.room.clear(self.start.pos) {
+            (exit, yaw(-exit))
+        } else if matches!(seat.kind, Kind::Sunbed | Kind::Fixed(_)) && w.room.clear(self.start.pos)
+        {
             (self.start.pos, w.yaw)
         } else {
             let Some(v) = seat.exit(&w.room, seat.pose.translation.xz(), w.yaw) else {
@@ -640,7 +684,7 @@ impl Rest {
                     let u = t / 1.94;
                     done = u >= 1.;
                     bench_view(side, self.start, end, u, true)
-                } else if s.kind == Kind::Sunbed {
+                } else if matches!(s.kind, Kind::Sunbed | Kind::Fixed(_)) {
                     let u = t / 1.05;
                     done = u >= 1.;
                     self.start.mix(end, u)

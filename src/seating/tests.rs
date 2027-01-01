@@ -11,10 +11,34 @@ fn aim(w: &mut Walk, from: Vec2, at: Vec3) {
     w.pitch = d.y.atan2(d.xz().length());
 }
 
+fn approach(seat: Seat) -> (Vec2, &'static str) {
+    let at = seat.pose.translation;
+    if at.x > 6.5 {
+        if at.z < -2.52 {
+            (Vec2::new(8.09, -3.65), "foyer-bench")
+        } else {
+            (Vec2::new(9.78, -1.77), "steam-bench")
+        }
+    } else if at.x > 0. {
+        (Vec2::new(3.47, 6.99), "library")
+    } else if at.z > -4. {
+        (Vec2::new(-16.29, -3.47), "kitchen-bench")
+    } else {
+        (
+            at.xz() - Vec2::Y * 1.10,
+            if at.x < -15. {
+                "dining-left"
+            } else {
+                "dining-right"
+            },
+        )
+    }
+}
+
 #[test]
 fn all_seats_reachable_and_exits_clear() {
     let mut w = Walk::default();
-    assert_eq!(w.room.seats.len(), 7);
+    assert_eq!(w.room.seats.len(), 13);
     for s in w.room.seats.clone() {
         let center = s.pose.translation;
         let from = match s.kind {
@@ -24,6 +48,7 @@ fn all_seats_reachable_and_exits_clear() {
             Kind::Lounge if center.z < 0. => Vec2::new(3.12, 0.05),
             Kind::Lounge => Vec2::new(3.15, -0.07),
             Kind::Bench(_) => aisle(0., 0.94),
+            Kind::Fixed(_) => approach(s).0,
         };
         assert!(w.room.clear(from), "{from:?}");
         aim(
@@ -506,19 +531,29 @@ fn check_beach() {
     let height = world.get::<Body>(support).unwrap().size[1];
     assert!((top.y - table.y - height).abs() < 0.003);
     assert!(world.get::<InheritedVisibility>(support).unwrap().get());
+    let mut objects = world.query::<(&Object, &GlobalTransform)>();
+    let [mattress, pine, red] = ["airbed", "skiff-pine", "skiff-red"].map(|key| {
+        objects
+            .iter(world)
+            .find(|(o, _)| o.0 == key)
+            .unwrap()
+            .1
+            .translation()
+    });
     at(
         &mut app,
-        Vec2::new(5.35, -45.65),
-        Vec3::new(8.17, -4.44, -47.34),
+        center.xz() + Vec2::new(-1.48, 2.45),
+        center + Vec3::Y * 0.37,
     );
     shot(&mut app, &handle, "beach-chair");
     at(
         &mut app,
-        Vec2::new(9.55, -46.49),
-        Vec3::new(11.44, -4.61, -49.51),
+        mattress.xz() + Vec2::new(-1.48, 2.45),
+        mattress + Vec3::Y * 0.12,
     );
     shot(&mut app, &handle, "beach-mattress");
-    at(&mut app, Vec2::new(8.46, -45.27), top + Vec3::Y * 0.15);
+    let beside = table.xz() + Vec2::Y * 1.1;
+    at(&mut app, beside, top + Vec3::Y * 0.15);
     shot(&mut app, &handle, "beach-table");
     let world = app.world_mut();
     world
@@ -526,39 +561,55 @@ fn check_beach() {
         .press(KeyCode::KeyE);
     world.run_system_once(crate::handling::drag).unwrap();
     assert!(world.resource::<crate::handling::Hands>().busy());
+    assert!(world.get::<ChildOf>(bottle).is_none());
+    frames(&mut app, 4);
+    let world = app.world_mut();
+    assert!(
+        world
+            .get::<GlobalTransform>(bottle)
+            .unwrap()
+            .translation()
+            .y
+            > top.y + 0.03
+    );
     world
         .resource_mut::<ButtonInput<KeyCode>>()
         .release(KeyCode::KeyE);
     world.run_system_once(crate::handling::drag).unwrap();
     assert!(!world.resource::<crate::handling::Hands>().busy());
     frames(&mut app, 24);
+    assert_eq!(
+        app.world().get::<ChildOf>(bottle).unwrap().parent(),
+        support
+    );
+    let boats = pine.lerp(red, 0.5);
     at(
         &mut app,
-        Vec2::new(-2.66, -44.86),
-        Vec3::new(-6.72, -4.01, -49.24),
+        boats.xz() + Vec2::new(2.4, 4.7),
+        boats + Vec3::Y * 0.38,
     );
     shot(&mut app, &handle, "beach-boats");
     at(
         &mut app,
-        Vec2::new(-4.37, -49.72),
-        Vec3::new(-6.11, -5.04, -50.90),
+        red.xz() + Vec2::new(1.05, 2.25),
+        red + Vec3::Y * 0.38,
     );
     shot(&mut app, &handle, "beach-oars");
-    at(
-        &mut app,
-        Vec2::new(-1.95, -40.63),
-        Vec3::new(1.47, -4.52, -46.0),
-    );
+    at(&mut app, Vec2::new(-0.84, -11.22), center + Vec3::Y * 0.35);
     shot(&mut app, &handle, "beach-day");
     app.world_mut().resource_mut::<Walk>().light = walk::Light::Dusk;
     frames(&mut app, 12);
     shot(&mut app, &handle, "beach-dusk");
     at(&mut app, Vec2::new(0., 2.), Vec3::new(0., 1., -5.));
+    at(&mut app, beside, top + Vec3::Y * 0.15);
+    let world = app.world();
+    assert!(world.get::<InheritedVisibility>(support).unwrap().get());
+    assert!(world.get::<InheritedVisibility>(bottle).unwrap().get());
+    assert_eq!(world.get::<ChildOf>(bottle).unwrap().parent(), support);
+    let returned = world.get::<GlobalTransform>(bottle).unwrap().translation();
     assert!(
-        !app.world()
-            .get::<InheritedVisibility>(support)
-            .unwrap()
-            .get()
+        returned.distance(top) < 0.003,
+        "bottle returned at {returned:?}"
     );
 }
 
@@ -697,6 +748,7 @@ fn check_seating() {
             Kind::Sunbed => (center.xz() - Vec2::X * 1.15, "sunbed"),
             Kind::Lounge if center.z < 0. => (Vec2::new(3.12, 0.05), "lounge-a"),
             Kind::Lounge => (Vec2::new(3.15, -0.07), "lounge-b"),
+            Kind::Fixed(_) => approach(s),
             Kind::Bench(side) => (
                 aisle(0., 0.94),
                 if side < 0 { "bench-l" } else { "bench-r" },

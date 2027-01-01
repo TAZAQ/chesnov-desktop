@@ -1,3 +1,6 @@
+mod costs;
+mod stability;
+mod timings;
 use super::*;
 use bevy::{
     app::PluginsState,
@@ -192,6 +195,7 @@ fn input_only_moves_and_grabs_the_cursor_when_focused() {
 
 // The POC uses one native 21:9 target for rendering, timing and capture.
 const SIZE: UVec2 = UVec2::new(5120, 2160);
+const WORLD_SIZE: UVec2 = UVec2::new(3440, 1440);
 const PILOT: UVec2 = UVec2::new(1920, 810);
 
 // Only scouting shots can run smaller. Measurements always use SIZE.
@@ -200,6 +204,16 @@ fn preview_size() -> UVec2 {
         PILOT
     } else {
         SIZE
+    }
+}
+
+fn preview_light() -> walk::Light {
+    match std::env::var("CHESNOV_LIGHT").as_deref() {
+        Ok("dawn") => walk::Light::Dawn,
+        Err(_) | Ok("day") => walk::Light::Day,
+        Ok("sunset") => walk::Light::Sunset,
+        Ok("dusk") => walk::Light::Dusk,
+        _ => panic!("CHESNOV_LIGHT expects dawn, day, sunset or dusk"),
     }
 }
 
@@ -218,6 +232,7 @@ fn peek_views() {
     assert!(!views.is_empty(), "at least one view is required");
     let size = preview_size();
     let (mut app, handle) = loaded_profile(None, size);
+    app.world_mut().resource_mut::<Walk>().light = preview_light();
     capture_views(&mut app, &handle, size, views);
 }
 
@@ -350,7 +365,7 @@ fn cloud_layers() {
     ));
     std::fs::create_dir_all("target/lake").unwrap();
     *app.world_mut().resource_mut::<Walk>() = Walk {
-        position: Vec2::new(2.65, -52.7),
+        position: Vec2::new(-2.5, -21.7),
         yaw: 0.17,
         pitch: 0.14,
         hud: false,
@@ -434,9 +449,9 @@ fn lake_tilt() {
         let series = |app: &mut App, stage: &str| {
             let mut samples = Vec::new();
             for (name, x, z, yaw, pitch, top, bottom) in [
-                ("level", 0.1, -29.1, 0., -0.12, 45, 57),
-                ("tilt", 0.1, -29.1, 0., -0.32, 30, 44),
-                ("pier", 2.65, -52.7, 0.17, -0.24, 48, 70),
+                ("level", 0.1, -14.1, 0., -0.12, 45, 57),
+                ("tilt", 0.1, -14.1, 0., -0.32, 30, 44),
+                ("pier", -2.5, -21.7, 0.17, -0.24, 48, 70),
             ] {
                 *app.world_mut().resource_mut::<Walk>() = Walk {
                     position: Vec2::new(x, z),
@@ -486,96 +501,71 @@ fn lake_tilt() {
     }
 }
 
-// No settling at the lake. Include the first activation, turns and return crossing.
-#[test]
-#[ignore = "first approach from the garden at native resolution"]
-fn first_descent() {
-    use std::fmt::Write;
-    let skip = std::env::var_os("CHESNOV_SKIP_OPENING").is_some();
-    let (mut app, _target) = start_game(skip);
-    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-        Duration::from_secs_f64(1. / 60.),
-    ));
-    let mut csv = String::from("frame,x,z,milliseconds,pending,meshes,images,materials\n");
-    let mut times = Vec::new();
-    let mut route = vec![
-        Vec2::new(-1.3, -9.6),
-        Vec2::new(-1.36, -11.2),
-        Vec2::new(-2.60, -13.7),
-        Vec2::new(-2.52, -15.0),
-        Vec2::new(-0.76, -16.98),
-        Vec2::new(-0.48, -18.31),
-    ];
-    route.extend_from_slice(lake::ROUTE);
-    let home = route.iter().rev().skip(1).copied().collect::<Vec<_>>();
-    route.extend(home);
-    *app.world_mut().resource_mut::<Walk>() = Walk {
-        position: route[0],
-        pitch: -0.19,
-        hud: false,
-        ..default()
-    };
-    for _ in 0..24 {
-        app.update();
+impl timings::Sample {
+    fn csv(&self) -> String {
+        let ms = |d: Duration| format!("{:.4}", d.as_secs_f64() * 1000.);
+        format!(
+            "{},{},{},{}",
+            ms(self.frame),
+            ms(self.main),
+            ms(self.render),
+            self.gpu.map(ms).unwrap_or_default()
+        )
     }
-    for pair in route.windows(2) {
-        let v = pair[1] - pair[0];
-        let n = (v.length() / 0.066).ceil() as usize;
-        for i in 1..=n {
-            let p = pair[0].lerp(pair[1], i as f32 / n as f32);
-            let mut eye = app.world_mut().resource_mut::<Walk>();
-            eye.position = p;
-            let turn = (-v.x).atan2(-v.y) - eye.yaw;
-            eye.yaw += turn.sin().atan2(turn.cos()).clamp(-0.065, 0.065);
-            let start = Instant::now();
-            app.update();
-            let dt = start.elapsed();
-            let w = app.world();
-            writeln!(
-                csv,
-                "{},{:.3},{:.3},{:.4},{},{},{},{}",
-                times.len(),
-                p.x,
-                p.y,
-                dt.as_secs_f64() * 1000.,
-                w.resource::<pacing::ShaderWarmup>().pending() as u8,
-                w.resource::<Assets<Mesh>>().len(),
-                w.resource::<Assets<Image>>().len(),
-                w.resource::<Assets<StandardMaterial>>().len()
-            )
-            .unwrap();
-            times.push(dt);
-        }
-    }
-    std::fs::write("target/first-descent.csv", csv).unwrap();
-    report_intervals(&mut times);
 }
 
-// Repeatable sweeps for the release build. Exclude warmup, readback and disk I/O.
 #[test]
 #[ignore = "lake comparison at native resolution"]
 fn measure_lake() {
     use crate::walk::Light::*;
     use std::fmt::Write;
 
-    let (mut app, handle) = after_opening();
+    let (mut app, handle) = start_game_at(false, WORLD_SIZE);
     app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
         Duration::from_secs_f64(1. / 60.),
     ));
     let dir = "target/lake";
     std::fs::create_dir_all(dir).unwrap();
-    let mut csv = String::from("view,frame,milliseconds\n");
+    let mut csv = String::from("view,frame,milliseconds,main_ms,render_ms,gpu_ms\n");
     let mut all = Vec::new();
     for (name, x, z, yaw, pitch, light) in [
-        ("uphill", -4.92, -26.14, 2.92, 0.02, Day),
-        ("trail", -4.92, -26.14, -1.02, -0.21, Day),
-        ("bay", -3.93, -39.89, -0.56, -0.21, Day),
-        ("along", 7.3, -47., 1.36, -0.21, Day),
-        ("beach", 2.65, -55.32, std::f32::consts::PI, -0.2, Day),
-        ("dawn", 2.65, -52.7, 0.17, -0.15, Dawn),
-        ("day", 2.65, -52.7, 0.17, -0.15, Day),
-        ("sunset", 2.65, -52.7, 0.17, -0.15, Sunset),
-        ("night", 2.65, -52.7, 0.17, -0.15, Dusk),
+        ("lounge", 0., 2.85, 0., -0.07, Day),
+        ("deck", 0., -5.34, 0., -0.21, Day),
+        ("bridge", 3.16, -3.76, -1.58, -0.10, Day),
+        ("stairs", -6.19, -3.92, 1.48, -0.38, Day),
+        ("kitchen", -14.48, -6.98, 2.32, -0.13, Day),
+        ("sauna", 8.53, -1.82, -1.42, -0.12, Day),
+        ("foreshore", -10.75, -9.75, 0.18, -0.23, Day),
+        ("gazebo", -11.42, -14.26, 2.43, 0.05, Day),
+        ("along", 3.45, -13.1, 1.27, -0.18, Day),
+        ("bank", -2.50, -17.52, std::f32::consts::PI, 0.21, Day),
+        ("bank-dawn", -2.50, -17.52, std::f32::consts::PI, 0.21, Dawn),
+        (
+            "bank-sunset",
+            -2.50,
+            -17.52,
+            std::f32::consts::PI,
+            0.21,
+            Sunset,
+        ),
+        ("bank-dusk", -2.50, -17.52, std::f32::consts::PI, 0.21, Dusk),
+        ("joint", -2.50, -15.52, 0., -0.56, Day),
+        ("side", -5.06, -17.58, -0.92, -0.30, Day),
+        ("beach", -2.5, -23.92, std::f32::consts::PI, 0.17, Day),
+        ("home-dawn", -2.5, -23.92, std::f32::consts::PI, 0.17, Dawn),
+        (
+            "home-sunset",
+            -2.5,
+            -23.92,
+            std::f32::consts::PI,
+            0.17,
+            Sunset,
+        ),
+        ("home-dusk", -2.5, -23.92, std::f32::consts::PI, 0.17, Dusk),
+        ("dawn", -2.5, -21.7, 0.17, -0.15, Dawn),
+        ("day", -2.5, -21.7, 0.17, -0.15, Day),
+        ("sunset", -2.5, -21.7, 0.17, -0.15, Sunset),
+        ("night", -2.5, -21.7, 0.17, -0.15, Dusk),
     ] {
         *app.world_mut().resource_mut::<Walk>() = Walk {
             position: Vec2::new(x, z),
@@ -592,17 +582,13 @@ fn measure_lake() {
             app.world_mut().resource_mut::<Walk>().yaw = sweep(i, 48);
             app.update();
         }
-        let mut frames = Vec::with_capacity(120);
-        let mut previous = Instant::now();
-        for i in 0..120 {
+        let samples = timings::measure(&mut app, 120, |app, i| {
             app.world_mut().resource_mut::<Walk>().yaw = sweep(i, 120);
-            app.update();
-            let now = Instant::now();
-            frames.push(now - previous);
-            previous = now;
-        }
-        for (i, dt) in frames.iter().enumerate() {
-            writeln!(csv, "{name},{i},{:.4}", dt.as_secs_f64() * 1000.).unwrap();
+        });
+        let mut frames = Vec::new();
+        for (i, sample) in samples.iter().enumerate() {
+            writeln!(csv, "{name},{i},{}", sample.csv()).unwrap();
+            frames.push(sample.frame);
         }
         all.extend(&frames);
         println!("Lake {name}");
@@ -621,414 +607,6 @@ fn measure_lake() {
     println!("Lake TOTAL");
     report_intervals(&mut all);
     std::fs::write(format!("{dir}/frames.csv"), csv).unwrap();
-}
-
-// Use asynchronous compilation like the interactive app. Inspect the very
-// first frame after crossing each streaming boundary, before any warmup.
-#[test]
-#[ignore = "check lighting on both sides of the lake streaming thresholds"]
-fn check_lake_light() {
-    let (mut app, handle) = after_opening();
-    let brightness = |app: &mut App| {
-        let image = snapshot(app, &handle)
-            .try_into_dynamic()
-            .unwrap()
-            .into_rgb8();
-        let sum: u64 = image
-            .pixels()
-            .map(|p| u64::from(p[0]) + 2 * u64::from(p[1]) + u64::from(p[2]))
-            .sum();
-        sum as f64 / (4. * f64::from(image.width()) * f64::from(image.height()))
-    };
-    // Inspect the *first* frames facing downhill too. Freeze wind/time and compare
-    // image detail at the same pose so a missing terrain material cannot hide
-    // behind an average brightness similar to the surrounding forest.
-    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-        Duration::ZERO,
-    ));
-    // A subpixel step across the gate isolates the mode change from parallax
-    // of the close leaves. Test both the default setting and the calm forest.
-    let threshold = crate::garden::TRAILHEAD + 2.;
-    for wind in [true, false] {
-        app.world_mut().resource_mut::<Walk>().position.y = -9.99;
-        app.update();
-        *app.world_mut().resource_mut::<Walk>() = Walk {
-            position: Vec2::new(-0.56, threshold + 0.0001),
-            yaw: 0.94,
-            pitch: -0.21,
-            wind,
-            hud: false,
-            ..default()
-        };
-        for _ in 0..24 {
-            app.update();
-        }
-        let dir = if wind {
-            "target/lake/wind"
-        } else {
-            "target/lake"
-        };
-        std::fs::create_dir_all(dir).unwrap();
-        // Bevy coalesces overlapping screenshot requests for a target. Capture one
-        // offset per crossing, including the very first time the shore appears.
-        let mut frames = vec![snapshot(&mut app, &handle)];
-        for offset in 0..4 {
-            if offset != 0 {
-                app.world_mut().resource_mut::<Walk>().position.y = -9.99;
-                app.update();
-                app.world_mut().resource_mut::<Walk>().position.y = threshold + 0.0001;
-                for _ in 0..24 {
-                    app.update();
-                }
-            }
-            app.world_mut().resource_mut::<Walk>().position.y = threshold - 0.0001;
-            for _ in 0..offset {
-                app.update();
-            }
-            frames.push(snapshot(&mut app, &handle));
-        }
-        for _ in 0..30 {
-            app.update();
-        }
-        let steady = snapshot(&mut app, &handle)
-            .try_into_dynamic()
-            .unwrap()
-            .into_rgb8();
-        steady.save(format!("{dir}/stable.png")).unwrap();
-        // Small bright gaps behind the trunks can disappear in a single frame
-        // without changing the mean colour of the mostly dark path very much.
-        let gaps = |image: &image::RgbImage| {
-            let count = image.width() as usize * image.height() as usize / 2;
-            let bright = image
-                .pixels()
-                .take(count)
-                .filter(|p| u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2]) > 3 * 151)
-                .count();
-            100. * bright as f64 / count as f64
-        };
-        let settled_gaps = gaps(&steady);
-        for (n, image) in frames.into_iter().enumerate() {
-            let image = image.try_into_dynamic().unwrap().into_rgb8();
-            let delta: u64 = image
-                .as_raw()
-                .iter()
-                .zip(steady.as_raw())
-                .map(|(&a, &b)| u64::from(a.abs_diff(b)))
-                .sum();
-            let error = delta as f64 / image.as_raw().len() as f64;
-            let gap_change = gaps(&image) - settled_gaps;
-            println!(
-                "Wind {wind}, transition {n} mean absolute difference: {error:.3}/255, sky change {gap_change:.3} pp"
-            );
-            assert!(gap_change.abs() < 0.35, "abrupt skyline change");
-            if n <= 1 {
-                image.save(format!("{dir}/cross{n}.png")).unwrap();
-            }
-            assert!(
-                error < 12.,
-                "unstable textures around activation, frame {n}"
-            );
-        }
-    }
-    for (name, x, from, to) in [
-        ("descend", -0.5, -18.39, -18.41),
-        ("return", -1., -10.01, -9.99),
-    ] {
-        *app.world_mut().resource_mut::<Walk>() = Walk {
-            position: Vec2::new(x, from),
-            yaw: std::f32::consts::PI,
-            hud: false,
-            wind: false,
-            ..default()
-        };
-        for _ in 0..60 {
-            app.update();
-        }
-        let before = brightness(&mut app);
-        app.world_mut().resource_mut::<Walk>().position.y = to;
-        let first = brightness(&mut app);
-        for _ in 0..45 {
-            app.update();
-        }
-        let steady = brightness(&mut app);
-        println!("{name}: before {before:.2}, first {first:.2}, settled {steady:.2}");
-        assert!(steady > 10. && (first - steady).abs() < steady * 0.1);
-    }
-}
-
-// Approach at Shift speed, walk back and verify the same mesh handles are reused.
-#[test]
-#[ignore = "GPU stream, walk and return"]
-fn lake_round_trip() {
-    use crate::{lake::ROUTE, water::Shore};
-    let (mut app, handle) = loaded_profile(None, preview_size());
-    let resident = |app: &mut App| {
-        let w = app.world_mut();
-        let id = w.query_filtered::<Entity, With<Shore>>().single(w).ok()?;
-        w.query::<&Children>()
-            .query(w)
-            .iter_descendants(id)
-            .find_map(|e| {
-                w.get::<Mesh3d>(e)
-                    .filter(|_| w.get::<portal::Exterior>(e).is_some())
-                    .map(|m| m.0.id())
-            })
-    };
-    let ssr_steps = |app: &mut App| {
-        let w = app.world_mut();
-        w.query_filtered::<&bevy::pbr::ScreenSpaceReflections, With<IsDefaultUiCamera>>()
-            .single(w)
-            .ok()
-            .map(|s| s.linear_steps)
-    };
-    let mesh = resident(&mut app).unwrap();
-    // Hiding the water while in the garden must not remove the skyline.
-    {
-        let w = app.world_mut();
-        let id = w.query_filtered::<Entity, With<Shore>>().single(w).unwrap();
-        let mut count = 0;
-        for e in w.query::<&Children>().query(w).iter_descendants(id) {
-            if w.get::<bevy::gltf::GltfMaterialName>(e)
-                .is_some_and(|n| n.0 == "Distant needles")
-            {
-                assert!(w.get::<InheritedVisibility>(e).unwrap().get());
-                count += 1;
-            }
-        }
-        assert!(count > 0);
-    }
-    let visible = |app: &mut App| {
-        let w = app.world_mut();
-        *w.query_filtered::<&Visibility, With<Shore>>()
-            .single(w)
-            .unwrap()
-            != Visibility::Hidden
-    };
-    assert!(!visible(&mut app));
-    assert!(ssr_steps(&mut app).is_some());
-    *app.world_mut().resource_mut::<Walk>() = Walk {
-        position: Vec2::new(-0.76, -16.98),
-        hud: false,
-        ..default()
-    };
-    let mut loaded = None;
-    for &p in [Vec2::new(-0.48, -18.31)]
-        .iter()
-        .chain(ROUTE.iter().take(9))
-    {
-        for _ in 0..120 {
-            {
-                let mut walk = app.world_mut().resource_mut::<Walk>();
-                let delta = p - walk.position;
-                if delta.length() < 0.06 {
-                    break;
-                }
-                walk.yaw = (-delta.x).atan2(-delta.y);
-                walk.walk(Vec2::NEG_Y, 1.8 / 30.);
-            }
-            app.update();
-            if loaded.is_none() && visible(&mut app) {
-                loaded = Some(app.world().resource::<Walk>().position);
-            }
-        }
-        assert!(
-            app.world().resource::<Walk>().position.distance(p) < 0.06,
-            "blocked on approach to {p}"
-        );
-    }
-    let at = loaded.expect("shore not present before the second bend");
-    assert!(at.y <= crate::garden::TRAILHEAD + 2. && at.y > crate::garden::TRAILHEAD);
-    assert_eq!(resident(&mut app), Some(mesh));
-    assert!(ssr_steps(&mut app).is_none());
-    let sky_orientation = |app: &mut App| {
-        let w = app.world_mut();
-        let mut sky = w.query::<(&bevy::light::Skybox, Has<IsDefaultUiCamera>)>();
-        let (source, _) = sky.iter(w).find(|(_, main)| *main).unwrap();
-        let (lake, _) = sky.iter(w).find(|(_, main)| !*main).unwrap();
-        assert_eq!(source.rotation, lake.rotation);
-        assert_eq!(source.image, lake.image);
-        assert_eq!(source.brightness, lake.brightness);
-        source.rotation
-    };
-    let mut previous = sky_orientation(&mut app);
-    for (name, light) in [
-        ("lake", walk::Light::Day),
-        ("lake-dawn", walk::Light::Dawn),
-        ("lake-sunset", walk::Light::Sunset),
-        ("lake-night", walk::Light::Dusk),
-    ] {
-        *app.world_mut().resource_mut::<Walk>() = Walk {
-            position: Vec2::new(2.65, -52.7),
-            yaw: 0.17,
-            pitch: -0.15,
-            hud: false,
-            light,
-            ..default()
-        };
-        for _ in 0..15 {
-            app.update();
-        }
-        let current = sky_orientation(&mut app);
-        assert_ne!(current, previous, "clouds stationary at {name}");
-        previous = current;
-        snapshot(&mut app, &handle)
-            .try_into_dynamic()
-            .unwrap()
-            .into_rgb8()
-            .save(format!("target/preview/{name}.png"))
-            .unwrap();
-    }
-    // Resize on the return walk. The cottage should restore SSR with the
-    // step count for the new viewport, not the one used before the descent.
-    let other = if preview_size() == SIZE { PILOT } else { SIZE };
-    app.world_mut()
-        .resource_mut::<Assets<Image>>()
-        .get_mut(&handle)
-        .unwrap()
-        .resize(bevy::render::render_resource::Extent3d {
-            width: other.x,
-            height: other.y,
-            ..default()
-        });
-    app.world_mut().resource_mut::<Walk>().position = Vec2::new(-1., -10.);
-    for _ in 0..4 {
-        app.update();
-    }
-    assert_eq!(resident(&mut app), Some(mesh));
-    assert!(ssr_steps(&mut app).is_none());
-    app.world_mut().resource_mut::<Walk>().position.y = -9.99;
-    app.update();
-    assert_eq!(
-        ssr_steps(&mut app),
-        Some(if other == SIZE { 10 } else { 28 })
-    );
-    app.world_mut().resource_mut::<Walk>().position = Vec2::new(0., -3.);
-    for _ in 0..12 {
-        app.update();
-    }
-    assert!(!visible(&mut app));
-    assert_eq!(resident(&mut app), Some(mesh));
-    let mut walk = app.world_mut().resource_mut::<Walk>();
-    walk.position = ROUTE[0];
-    walk.yaw = std::f32::consts::PI;
-    app.update();
-    assert!(visible(&mut app));
-    assert_eq!(resident(&mut app), Some(mesh));
-    let w = app.world_mut();
-    let mirror = w
-        .query_filtered::<&Camera, (With<Camera3d>, Without<IsDefaultUiCamera>)>()
-        .single(w)
-        .unwrap();
-    assert!(!mirror.is_active, "first frame faces uphill");
-}
-
-#[test]
-#[ignore = "GPU walkthrough"]
-fn check_outing() {
-    let size = preview_size();
-    let (mut app, handle) = loaded_profile(None, size);
-    for (i, (name, x, z, tx, tz, pitch)) in [
-        ("vestibule", 0.17, 2.72, 2.45, 5.25, -0.27),
-        ("shoes", 2.32, 3.49, 2.06, 4.52, -0.943),
-        ("threshold", 2.45, 6.23, 2.23, 4.85, -0.68),
-        ("arrival", 0.12, 9.23, 2.16, 5.75, 0.202),
-        ("porch", 2.46, 5.94, 1.53, 8.48, -0.36),
-        ("sidewalk", -5.91, 5.83, -5.58, -1.7, -0.09),
-        ("landing", -5.82, -2.61, -4.31, -2.735, 0.02),
-        ("stairs", -2.5, -2.76, -4.9, -2.735, -0.464),
-        ("trail", -5.78, -5.86, -3.35, -9.6, -0.18),
-        ("crossroads", -2., -9.5, 4.45, -11.6, -0.113),
-        ("tea", 3.42, -10.16, 6.7, -13.42, 0.019),
-        ("arbor", 6.196, -12.63, 0., -4.8, 0.088),
-        ("trailhead", -2.82, -20., -3.54, -21.37, -0.14),
-        ("home", 0.53, -14., -0.18, -2., 0.141),
-        ("woodpile", 6.05, 4.48, 4.97, 2.43, -0.29),
-        ("welcome", 2.14, 8.78, 2.46, 5.34, 0.122),
-        ("hall", 2.58, 2.81, 2.18, 5.06, -0.25),
-        ("entry-night", 2.52, 9.16, 2.41, 5.41, 0.102),
-        ("steps-down", -4.17, -2.78, -5.84, -2.73, -0.887),
-        ("windthrow", -5.98, 7.07, -7.43, 8.43, -0.35),
-        ("sunlit", 4.74, -10.47, 0., -3.2, 0.17),
-        ("evening-walk", 0.45, -12.05, 0., -2., 0.096),
-        ("pines", -1.56, -18.68, 0., -22., 0.24),
-        ("porch-foot", 2.5, 8.52, 2.5, 7.4, -1.12),
-        ("deck-foot", -6.43, -2.735, -5.4, -2.735, -1.09),
-        ("logs", -2.64, -19.67, -4., -21.7, -0.43),
-        ("gap-east", 6.16, 4.61, 6.00, -0.75, -0.21),
-        ("terrace-pair", 0.26, -1.56, 1.79, -2.536, -0.736),
-        ("empty-hall", 2.32, 3.49, 2.06, 4.52, -0.943),
-        ("sconces", -0.93, 1.77, -4.5, 1.77, 0.175),
-        ("sconces-dusk", -0.93, 1.77, -4.5, 1.77, 0.175),
-        ("bench", 2.5, 3.62, 1.62, 4.78, -0.241),
-        ("door-leaf", 2.21, 3.39, 3.07, 4.77, -0.164),
-        ("doorway", 2.47, 3.19, 2.47, 5.59, -0.212),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let dir = Vec2::new(x - tx, z - tz);
-        *app.world_mut().resource_mut::<Walk>() = Walk {
-            position: Vec2::new(x, z),
-            yaw: dir.x.atan2(dir.y),
-            pitch,
-            hud: false,
-            sandals: match name {
-                "terrace-pair" | "empty-hall" => walk::Sandals::Terrace,
-                "vestibule" | "shoes" | "hall" | "bench" | "door-leaf" | "doorway" | "sconces"
-                | "sconces-dusk" => walk::Sandals::Hall,
-                _ => walk::Sandals::Worn,
-            },
-            light: if matches!(name, "evening-walk" | "entry-night" | "sconces-dusk") {
-                walk::Light::Dusk
-            } else {
-                walk::Light::Day
-            },
-            ..default()
-        };
-        for _ in 0..if i == 0 { 65 } else { 14 } {
-            app.update();
-        }
-        let image = snapshot(&mut app, &handle)
-            .try_into_dynamic()
-            .unwrap()
-            .into_rgb8();
-        assert_eq!(image.dimensions(), (size.x, size.y));
-        image.save(format!("target/preview/{name}.png")).unwrap();
-        let w = app.world_mut();
-        let (visible, transform) = w
-            .query_filtered::<(&Visibility, &Transform), With<scene::Sandals>>()
-            .single(w)
-            .unwrap();
-        assert_eq!(
-            *visible != Visibility::Hidden,
-            w.resource::<Walk>().sandals != walk::Sandals::Worn
-        );
-        assert_eq!(
-            transform.translation.z < 0.,
-            w.resource::<Walk>().sandals == walk::Sandals::Terrace
-        );
-        if i == 0 {
-            use bevy::camera::visibility::RenderLayers;
-            let mut query = w.query::<(&RenderLayers, &Mesh3d, &ChildOf)>();
-            let meshes = w.resource::<Assets<Mesh>>();
-            let triangles =
-                |mesh: &Mesh3d| meshes.get(&mesh.0).unwrap().indices().unwrap().len() / 3;
-            let (mut original, mut depth) = (0, 0);
-            for (layer, proxy, parent) in query.iter(w) {
-                assert!(!layer.intersects(&RenderLayers::default()));
-                assert!(layer.intersects(&crate::silhouette::lights()));
-                assert!(
-                    w.get::<bevy::light::NotShadowCaster>(parent.parent())
-                        .is_some()
-                );
-                original += triangles(w.get::<Mesh3d>(parent.parent()).unwrap());
-                depth += triangles(proxy);
-            }
-            println!("Depth substitutes {original} -> {depth} triangles before culling");
-            assert!(original > 1_000_000 && depth > 0 && depth * 2 < original);
-        }
-        println!("GARDEN {name} {}x{}", size.x, size.y);
-    }
 }
 
 fn render_target(
@@ -1072,6 +650,7 @@ pub(crate) fn render_with(
         plugins.disable::<WinitPlugin>()
     });
     setup(&mut app);
+    timings::install(&mut app);
     // Without a swapchain the CPU can enqueue hundreds of frames, then stall
     // on a driver limit. Keep at most two GPU frames in flight for timing.
     use bevy::render::{
@@ -1496,7 +1075,7 @@ fn check_passage() {
         let w = app.world_mut();
         let layers = w.query::<&bevy::light::Cascades>().single(w).unwrap();
         let cascades = layers.cascades.values().next().unwrap();
-        let projection = [cascades[2].clip_from_world, cascades[3].clip_from_world];
+        let projection = cascades.last().unwrap().clip_from_world;
         assert_eq!(*fixed.get_or_insert(projection), projection);
         let tile = frame.crop_imm(1300, 426, 1248, 810).into_rgb8();
         let green = tile.pixels().map(|p| u64::from(p[1])).sum::<u64>() as f64 / (1248. * 810.);
@@ -1589,6 +1168,29 @@ fn loaded_profile(profile: Option<world::Live>, size: UVec2) -> (App, Handle<Ima
     (app, handle)
 }
 
+#[derive(Resource, Default)]
+struct Key(Option<KeyCode>);
+
+pub(crate) fn tap(app: &mut App, key: KeyCode) {
+    if !app.world().contains_resource::<Key>() {
+        app.init_resource::<Key>().add_systems(
+            PreUpdate,
+            (|mut keys: ResMut<ButtonInput<KeyCode>>, mut tap: ResMut<Key>| {
+                if let Some(key) = tap.0.take() {
+                    keys.press(key);
+                }
+            })
+            .after(bevy::input::InputSystems),
+        );
+    }
+    app.world_mut().resource_mut::<Key>().0 = Some(key);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .release(key);
+    app.update();
+}
+
 pub(crate) fn snapshot(app: &mut App, handle: &Handle<Image>) -> Image {
     let deadline = Instant::now() + Duration::from_secs(30);
     let (send, receive) = std::sync::mpsc::channel();
@@ -1649,6 +1251,7 @@ fn render_walkthrough() {
         "workspace",
         "amber",
         "twilight",
+        "dawn",
         "left",
         "right",
         "west",
@@ -1689,9 +1292,9 @@ fn render_walkthrough() {
             let mut walk = app.world_mut().resource_mut::<Walk>();
             match name {
                 "light" => {
-                    walk.look(Vec2::new(0.0, 0.10));
+                    walk.look(Vec2::new(0.0, 0.15));
                     walk.walk(Vec2::NEG_X, 1.68 / 3.);
-                    walk.walk(Vec2::NEG_Y, 0.89);
+                    walk.walk(Vec2::NEG_Y, 1.94 / 3.);
                     assert!(walk.can_reach_lamp());
                     assert!(!walk.lit);
                     walk.interact();
@@ -1727,6 +1330,11 @@ fn render_walkthrough() {
                     assert!(walk.on_deck());
                     assert_eq!(walk.light, walk::Light::Dusk);
                 }
+                "dawn" => {
+                    walk.next_light();
+                    assert_eq!(walk.light, walk::Light::Dawn);
+                    assert!(!walk.lit);
+                }
                 "left" | "right" => {
                     if name == "left" {
                         walk.next_light();
@@ -1746,12 +1354,12 @@ fn render_walkthrough() {
                     let sitting = name == "from-chair";
                     *walk = Walk {
                         position: if sitting {
-                            Vec2::new(3.395, 2.24)
+                            Vec2::new(3.395, 0.90)
                         } else {
-                            Vec2::new(2.99, 2.02)
+                            Vec2::new(2.99, 0.68)
                         },
                         yaw: walk::LAPTOP_YAW,
-                        pitch: if sitting { -0.346 } else { -0.635 },
+                        pitch: if sitting { -0.346 } else { -0.55 },
                         eye: if sitting { 1.152 } else { 1.55 },
                         hud: false,
                         ..default()
@@ -1776,13 +1384,25 @@ fn render_walkthrough() {
                     walk.walk(Vec2::NEG_Y, forward / 3.);
                     walk.look(Vec2::new(yaw, pitch));
                 }
-                "west" | "west-down" => *walk = side_view(-1., name.ends_with("down")),
-                "east" | "east-down" => *walk = side_view(1., name.ends_with("down")),
-                "rear-west" | "rear-east" => {
-                    let side = if name == "rear-west" { -1. } else { 1. };
+                "west" | "west-down" | "east" | "east-down" => {
+                    // Look past the bridges at the slopes on either side of the beach.
+                    let side = if name.starts_with("west") { -1. } else { 1. };
                     *walk = Walk {
-                        position: Vec2::new(4.14 * side, -4.54),
-                        yaw: -2.72 * side,
+                        position: Vec2::new(3.11 * side, -5.12),
+                        yaw: -1.05 * side,
+                        pitch: if name.ends_with("down") { -0.74 } else { -0.14 },
+                        hud: false,
+                        ..default()
+                    };
+                }
+                "rear-west" | "rear-east" => {
+                    *walk = Walk {
+                        position: if name == "rear-west" {
+                            Vec2::new(-6.31, -3.70)
+                        } else {
+                            Vec2::new(5.52, -4.24)
+                        },
+                        yaw: std::f32::consts::PI,
                         pitch: -0.035,
                         hud: false,
                         ..default()
@@ -1800,9 +1420,9 @@ fn render_walkthrough() {
                 "garden" | "pavilion" | "bend" | "shelter" => {
                     let (x, z, yaw, pitch) = match name {
                         "garden" => (0., -5.7, -0.07, -0.35),
-                        "pavilion" => (2.12, -5.62, -0.555, -0.155),
-                        "bend" => (-4.2, -3.08, 1.99, -0.54),
-                        _ => (3.85, -5.55, -0.34, -0.14),
+                        "pavilion" => (-10.75, -13.27, 2.12, -0.16),
+                        "bend" => (-10.75, -4.1, 0., -0.44),
+                        _ => (-14.19, -12.32, std::f32::consts::PI, -0.4),
                     };
                     *walk = Walk {
                         position: Vec2::new(x, z),
@@ -1812,12 +1432,12 @@ fn render_walkthrough() {
                         ..default()
                     };
                 }
-                // Inspection cameras just beyond the walkable deck.
+                // Inspect the wildflowers under the terrace and the first stair flight.
                 "wild-roses" | "cornflowers" | "side-lane" => {
                     let (x, z, eye, yaw, pitch) = match name {
                         "wild-roses" => (-2.73, -6.11, 0.28, 0.77, -0.46),
                         "cornflowers" => (2.22, -6.13, 0.24, -0.5, -0.48),
-                        _ => (-5.77, -4.5, 1.04, -3.12, -0.40),
+                        _ => (-5.77, -3.95, 1.55, std::f32::consts::FRAC_PI_2, -0.47),
                     };
                     *walk = Walk {
                         position: Vec2::new(x, z),
@@ -1840,8 +1460,8 @@ fn render_walkthrough() {
                 }
                 "bed" => {
                     *walk = Walk {
-                        position: Vec2::new(0.35, 1.35),
-                        yaw: 2.33,
+                        position: Vec2::new(-1.92, 5.57),
+                        yaw: 2.50,
                         pitch: -0.32,
                         hud: false,
                         ..default()
@@ -1868,9 +1488,9 @@ fn render_walkthrough() {
                 "bedding" | "codex" | "phone" | "day-photo" | "treeline" | "west-crown"
                 | "evening-pines" | "dusk-window" | "late-codex" => {
                     let (x, z, eye, yaw, pitch) = match name {
-                        "bedding" => (-1.84, 2.77, 1.58, 2.54, -0.57),
-                        "codex" | "late-codex" => (2.302, 1.656, 0.686, walk::LAPTOP_YAW, -0.357),
-                        "phone" => (2.302, 1.267, 0.639, 1.29, -0.83),
+                        "bedding" => (-1.84, 6., 1.58, 2.36, -0.44),
+                        "codex" | "late-codex" => (2.302, 0.316, 0.686, walk::LAPTOP_YAW, -0.357),
+                        "phone" => (2.302, -0.073, 0.639, 1.29, -0.83),
                         "day-photo" => (0., 0.07, 1.51, -0.09, -0.04),
                         "treeline" | "evening-pines" => (0.25, -5.5, 1.55, -0.46, 0.322),
                         "west-crown" => (-2.74, -4.88, 1.55, 1.38, 0.43),
@@ -1895,8 +1515,8 @@ fn render_walkthrough() {
                 "monitor" => {
                     *walk = Walk {
                         position: Vec2::new(-2.51, 1.99),
-                        yaw: 0.089,
-                        pitch: -0.164,
+                        yaw: 0.069,
+                        pitch: -0.175,
                         hud: false,
                         ..default()
                     }
@@ -1927,13 +1547,7 @@ fn render_walkthrough() {
             // The old cut-off hillside exposed large solid patches below the horizon.
             let mut detailed = 0;
             let mut green = 0;
-            // Look past the corners, keeping the house outside the sampled tiles.
-            let start = match name {
-                "rear-east" => 1056,
-                "rear-west" => 2624,
-                _ => 1840,
-            };
-            for x in (start..start + 1440).step_by(96) {
+            for x in (1840..3280).step_by(96) {
                 for y in (576..2016).step_by(96) {
                     let (mut lo, mut hi) = (u8::MAX, 0);
                     for i in x..x + 96 {
@@ -1969,8 +1583,8 @@ fn render_walkthrough() {
                 .iter(w)
                 .filter(|lamp| lamp.intensity > 0.)
                 .count();
-            // Eight indoor/deck fixtures, one porch spill and the desk lamp.
-            assert_eq!(points, if lit { 10 } else { 0 });
+            // Nine fixed lights, seven lanterns, pendant, stove and desk lamp.
+            assert_eq!(points, if lit { 19 } else { 0 });
             let lamp = w.query::<&SpotLight>().single(w).unwrap();
             assert_eq!(lamp.intensity > 0., lit);
             assert_eq!(lamp.shadow_maps_enabled, lit);
@@ -2041,184 +1655,84 @@ fn render_walkthrough() {
     }
 }
 
-// The clip and benchmark share the same timings. Ranges are separate takes,
-// joined by cuts. Within each take use Walk::walk, including contacts.
-const CUTS: [usize; 7] = [0, 240, 378, 558, 816, 996, 1176];
-fn excursion(tour: bool) -> Vec<Walk> {
-    let mut cameras = Vec::with_capacity(1320);
-    let mut visitor = Walk {
-        hud: false,
-        ..default()
-    };
-    for frame in 0..1320 {
-        let t = frame as f32 / 60.;
-        let ease = |lo: f32, hi: f32| {
-            let a = ((t - lo) / (hi - lo)).clamp(0., 1.);
-            a * a * (3. - 2. * a)
-        };
-        let v = Vec2::new;
-        let (pos, yaw, pitch) = match frame {
-            0..240 => {
-                let a = ease(0.6, 4.24);
-                (
-                    v(2.42, 6.74 + 5.47 * a),
-                    3.00 + 0.141 * ease(0.26, 1.66) - 0.994 * ease(2.94, 4.29),
-                    -0.986 + 0.791 * ease(0.40, 2.13) - 0.151 * ease(2.69, 3.84),
-                )
+// Start at the end of the opening. The final turn returns the camera to
+// exactly the same heading before a second lap, without a teleport.
+fn excursion() -> Vec<Walk> {
+    let mut walk = walk::begin();
+    walk.rise(walk::RISE);
+    walk.hud = false;
+    let start = walk.position;
+    let heading = walk.yaw;
+    let bedroom = [
+        start,
+        Vec2::new(-1.97, 6.1),
+        Vec2::new(-1.97, 3.2),
+        Vec2::new(0., 3.2),
+    ];
+    let outbound = bedroom.iter().chain(walk::TOUR);
+    let mut frames = Vec::new();
+    let turn_to = |w: &mut Walk, yaw: f32, frames: &mut Vec<Walk>| {
+        for _ in 0..50 {
+            let angle = yaw - w.yaw;
+            let turn = angle.sin().atan2(angle.cos());
+            if turn.abs() < 0.001 {
+                break;
             }
-            // Frame the extended landing before cutting to the side path.
-            240..378 if tour => {
-                let a = ease(3.9, 6.6);
-                (
-                    v(2.07 + 0.54 * a, 11.73 + 0.57 * a),
-                    -0.07 + 0.12 * a,
-                    -1.005 + 0.997 * a,
-                )
-            }
-            378..558 if tour => {
-                let a = (t - 6.3) / 3.;
-                (
-                    v(6.16 - 0.20 * a * a, 4.84 - 5.26 * a),
-                    0.157 - 0.13 * ease(6.7, 9.3),
-                    -0.249 + 0.15 * a,
-                )
-            }
-            558..816 if tour => {
-                let a = ease(9.05, 13.07);
-                (
-                    v(-0.74 - 2.53 * a, -18.68 - 1.56 * a),
-                    1.06 - 0.58 * ease(10.03, 13.48),
-                    -0.468 + 0.325 * ease(11.02, 13.42),
-                )
-            }
-            816..996 if tour => {
-                let a = ease(13.71, 16.62);
-                (
-                    v(-6.47 + 3.03 * a, -2.735),
-                    -1.565 - 0.111 * a,
-                    -0.94 + 0.883 * ease(13.8, 16.04),
-                )
-            }
-            996..1176 if tour => {
-                let a = ease(16.43, 18.42);
-                let turn = ease(17.25, 19.37);
-                (
-                    v(0.26, -4.54 + 2.99 * a),
-                    -3.08 + 2.085 * turn,
-                    -0.17 - 0.582 * turn,
-                )
-            }
-            1176.. if tour => {
-                let a = ease(19.98, 22.17);
-                (
-                    v(2.4, 6.74 + 2.45 * a),
-                    3.287 - 0.149 * a,
-                    -0.975 + 0.702 * ease(20.24, 21.82),
-                )
-            }
-            240..378 => {
-                let a = ease(3.92, 6.51);
-                (
-                    v(2.46 - 2.65 * a, 12.181 + 0.40 * a),
-                    -0.03 - 0.58 * a,
-                    -0.433 + 0.648 * a,
-                )
-            }
-            378..558 => {
-                let a = (t - 6.3) / 3.;
-                (
-                    v(-5.89, 2.131 - 5.07 * a),
-                    -0.04 - 0.20 * ease(7.7, 9.3),
-                    -0.12 - 0.113 * ease(7.7, 9.3),
-                )
-            }
-            558..816 => {
-                let a = (t - 9.3) / 4.3;
-                (
-                    v(
-                        -5.824 + 4.87 * a - 0.29 * (a * std::f32::consts::TAU).sin(),
-                        -5.64 - 4.444 * a - 0.849 * (a * std::f32::consts::PI).sin(),
-                    ),
-                    -0.293 - 0.968 * ease(9.3, 12.76),
-                    -0.226 + 0.148 * ease(10.43, 13.43),
-                )
-            }
-            816..996 => {
-                let a = ease(13.13, 16.6);
-                (
-                    v(2.568 + 3.455 * a, -10.03 - 2.126 * a * a),
-                    -0.914 + 0.294 * a,
-                    0.011 - 0.139 * a,
-                )
-            }
-            996..1176 => {
-                let a = ease(16.44, 19.81);
-                (
-                    v(2.56 - 2.33 * a, -12.97 + 1.079 * a),
-                    2.84 + 0.238 * a,
-                    0.157 - 0.116 * a,
-                )
-            }
-            _ => {
-                let a = ease(19.05, 22.58);
-                visitor.light = walk::Light::Dusk;
-                visitor.lit = true;
-                (
-                    v(-1.79 + 1.78 * a, -12.92 + 0.35 * a),
-                    3.341 - 0.178 * a,
-                    0.115,
-                )
-            }
-        };
-        visitor.yaw = yaw;
-        visitor.pitch = pitch;
-        if CUTS.contains(&frame) {
-            visitor.position = pos;
-            visitor.stride = 0.;
-        } else {
-            let delta = pos - visitor.position;
-            let speed = if visitor.indoors() || visitor.on_deck() {
-                3.
-            } else {
-                1.96
-            };
-            visitor.walk(Mat2::from_angle(yaw) * delta * 60. / speed, 1. / 60.);
-            assert!(
-                pos.distance(visitor.position) < 0.245,
-                "camera {frame} blocked at {:?} heading to {pos}",
-                visitor.position
-            );
+            w.yaw += turn.clamp(-0.075, 0.075);
+            frames.push(w.clone());
         }
-        cameras.push(visitor.clone())
+    };
+    for &dest in outbound.clone().chain(outbound.rev()) {
+        for _ in 0..600 {
+            let delta = dest - walk.position;
+            if delta.length() < 0.026 {
+                break;
+            }
+            let turn = (-delta.x).atan2(-delta.y) - walk.yaw;
+            walk.yaw += turn.sin().atan2(turn.cos()).clamp(-0.075, 0.075);
+            let dir = Mat2::from_angle(walk.yaw) * delta.normalize();
+            walk.walk(dir, 1. / 60.);
+            frames.push(walk.clone());
+        }
+        assert!(
+            dest.distance(walk.position) < 0.026,
+            "stopped at {} on the way to {dest}",
+            walk.position
+        );
+        if dest.y < -23. || dest.y == -17.5 {
+            turn_to(&mut walk, std::f32::consts::PI, &mut frames);
+        }
     }
-    cameras
+    turn_to(&mut walk, heading, &mut frames);
+    frames
 }
 
 #[test]
-fn film_keeps_the_same_pair_across_cuts() {
-    let shots = excursion(true);
-    assert_eq!(shots[0].sandals, walk::Sandals::Hall);
-    for frame in [210, 423, 812, 955, 1020] {
-        assert_eq!(shots[frame].sandals, walk::Sandals::Worn);
+fn film_visits_the_beach_and_returns_the_sandals() {
+    use crate::{ambience::Surface, walk::Sandals};
+    let route = excursion();
+    for (a, b) in route.iter().zip(route.iter().cycle().skip(1)) {
+        let (a, b) = (a.camera(), b.camera());
+        assert!(
+            a.translation.distance(b.translation) < 0.085,
+            "jump between {a:?} and {b:?}"
+        );
+        assert!(a.rotation.angle_between(b.rotation) < 0.085);
     }
-    for frame in [1140, 1200, 1319] {
-        assert_eq!(shots[frame].sandals, walk::Sandals::Terrace);
-    }
-    assert!(shots[1319].position.y > walk::BACK);
-    assert!(shots[550].footfall.grass > 225);
-}
-
-#[test]
-fn film_visits_both_surfaces() {
-    let shots = excursion(false);
-    assert!(shots[0].indoors());
-    assert!(!shots[185].indoors());
-    for grass in [false, true] {
-        let n = shots
-            .windows(2)
-            .filter(|s| s[1].footfall != s[0].footfall && (s[1].footfall.grass >= 128) == grass)
-            .count();
-        assert!(n > 1, "surface {grass} contacts {n}");
+    assert_eq!(route[0].sandals, Sandals::Terrace);
+    assert!(
+        route
+            .iter()
+            .any(|w| w.sandals == Sandals::Worn && lake::pier(w.position))
+    );
+    assert_eq!(route.last().unwrap().sandals, Sandals::Terrace);
+    for surface in [Surface::Wood, Surface::Tile, Surface::Sand] {
+        assert!(
+            route
+                .iter()
+                .any(|w| w.footfall.number != 0 && w.footfall.surface == surface),
+            "missing {surface:?}"
+        );
     }
 }
 
@@ -2227,13 +1741,17 @@ fn after_opening() -> (App, Handle<Image>) {
 }
 
 fn start_game(skip: bool) -> (App, Handle<Image>) {
+    start_game_at(skip, SIZE)
+}
+
+fn start_game_at(skip: bool, size: UVec2) -> (App, Handle<Image>) {
     // Match startup, GPU warmup and asynchronous pipeline creation in the EXE.
-    let (mut app, handle) = render_target(false, false, SIZE);
+    let (mut app, handle) = render_target(false, false, size);
     app.insert_resource(walk::begin());
     app.world_mut().spawn(Window {
         focused: true,
         visible: false,
-        resolution: (SIZE.x, SIZE.y).into(),
+        resolution: (size.x, size.y).into(),
         ..default()
     });
     app.add_systems(Update, walk::opening.before(present));
@@ -2259,63 +1777,63 @@ fn start_game(skip: bool) -> (App, Handle<Image>) {
 }
 
 #[test]
-#[ignore = "measure walking at native resolution"]
+#[ignore = "two continuous round trips after the opening, at 3440 x 1440"]
 fn measure_hike() {
-    let (mut app, handle) = after_opening();
-    let shots = excursion(false);
-    let mut csv = String::from("section,frame,x,z,milliseconds\n");
-    let mut full = vec![];
-    for (name, start, end) in [
-        ("porch", 0, 240),
-        ("arrival", 240, 378),
-        ("side", 378, 558),
-        ("junction", 558, 816),
-        ("shelter", 816, 996),
-        ("lawn", 996, 1176),
-        ("night", 1176, 1320),
-    ] {
-        *app.world_mut().resource_mut::<Walk>() = shots[start].clone();
-        for _ in 0..if start == 0 { 105 } else { 32 } {
-            app.update();
+    use std::fmt::Write;
+    let (mut app, _target) = start_game_at(false, WORLD_SIZE);
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f64(1. / 60.),
+    ));
+    let route = excursion();
+    let mut csv = String::from(
+        "pass,frame,x,z,milliseconds,main_ms,render_ms,gpu_ms,pending,meshes,images\n",
+    );
+    let world = app.world_mut();
+    let shore = world
+        .query_filtered::<Entity, With<water::Shore>>()
+        .single(world)
+        .unwrap();
+    let mut state = Vec::new();
+    let samples = timings::measure(&mut app, route.len() * 2, |app, i| {
+        let w = &route[i % route.len()];
+        {
+            let mut eye = app.world_mut().resource_mut::<Walk>();
+            eye.position = w.position;
+            eye.yaw = w.yaw;
+            eye.sandals = w.sandals;
+            eye.hud = false;
         }
-        let mut intervals = Vec::new();
-        let mut prev = Instant::now();
-        for camera in &shots[start..end] {
-            *app.world_mut().resource_mut::<Walk>() = camera.clone();
-            app.update();
-            let end = Instant::now();
-            intervals.push(end - prev);
-            prev = end;
-        }
-        for (k, dt) in intervals.iter().enumerate() {
-            use std::fmt::Write;
-            let p = shots[start + k].position;
+        let world = app.world();
+        assert!(world.get::<water::Shore>(shore).is_some());
+        state.push((
+            world.resource::<pacing::ShaderWarmup>().pending() as u8,
+            world.resource::<Assets<Mesh>>().len(),
+            world.resource::<Assets<Image>>().len(),
+        ));
+    });
+    for (n, pass) in samples.chunks(route.len()).enumerate() {
+        let mut frames = Vec::new();
+        for (i, sample) in pass.iter().enumerate() {
+            let (pending, meshes, images) = state[n * route.len() + i];
+            let p = route[i].position;
             writeln!(
                 csv,
-                "{name},{k},{:.4},{:.4},{:.4}",
+                "{},{i},{:.4},{:.4},{},{pending},{meshes},{images}",
+                n + 1,
                 p.x,
                 p.y,
-                dt.as_secs_f64() * 1000.
+                sample.csv()
             )
             .unwrap();
+            frames.push(sample.frame);
         }
-        full.extend(&intervals);
-        println!(
-            "Hike {name} {:.2} fps",
-            intervals.len() as f64 / intervals.iter().sum::<Duration>().as_secs_f64()
-        );
-        report_intervals(&mut intervals);
+        println!("Pass {}", n + 1);
+        report_intervals(&mut frames);
     }
-    assert_eq!(snapshot(&mut app, &handle).size(), SIZE);
-    println!(
-        "Hike TOTAL {:.2} fps",
-        full.len() as f64 / full.iter().sum::<Duration>().as_secs_f64()
-    );
-    report_intervals(&mut full);
     std::fs::write("target/hike.csv", csv).unwrap();
 }
 
-// Optional 60 Hz camera takes from the hall to the garden.
+// Optional 60 Hz camera takes from the living room to the lake.
 // Readbacks take several app updates. Keep time fixed for each frame.
 fn record_garden(app: &mut App, handle: &Handle<Image>) {
     use bevy::time::TimeUpdateStrategy;
@@ -2323,7 +1841,7 @@ fn record_garden(app: &mut App, handle: &Handle<Image>) {
         io::Write,
         process::{Command, Stdio},
     };
-    let cameras = excursion(true);
+    let cameras = excursion();
     ambience::tests::record("target/walk-film.pcm", &cameras, false);
     // Stream the full-resolution frames to FFmpeg to avoid a 30 GB temporary file.
     let mut encoder = Command::new("ffmpeg")
@@ -2379,8 +1897,8 @@ fn record_garden(app: &mut App, handle: &Handle<Image>) {
         let time = Duration::from_secs_f64(frame as f64 / 60.);
         app.insert_resource(TimeUpdateStrategy::ManualInstant(start + time));
         *app.world_mut().resource_mut::<Walk>() = camera;
-        if CUTS.contains(&frame) {
-            for _ in 0..if frame == 0 { 42 } else { 18 } {
+        if frame == 0 {
+            for _ in 0..42 {
                 app.update();
             }
         }
@@ -2724,15 +2242,19 @@ fn measure_mod_frames() {
     }
     let (mut app, handle) = loaded_offscreen();
     *app.world_mut().resource_mut::<Walk>() = Walk {
-        position: Vec2::new(2.99, 2.02),
+        position: Vec2::new(2.99, 0.68),
         yaw: walk::LAPTOP_YAW,
-        pitch: -0.635,
+        pitch: -0.55,
         hud: false,
         ..default()
     };
     for _ in 0..55 {
         app.update();
     }
+    let base_parts = {
+        let w = app.world_mut();
+        w.query::<&world::Object>().iter(w).count()
+    };
     let mut samples = [vec![], vec![], vec![]];
     let mut reloads = [vec![], vec![], vec![]];
     let orders = [
@@ -2778,7 +2300,11 @@ fn measure_mod_frames() {
         }
         let w = app.world_mut();
         let mut query = w.query::<(&world::Object, &GlobalTransform)>();
-        assert_eq!(query.iter(w).count(), if index == 2 { 51 } else { 48 });
+        // The reading mod adds one die, one notebook and one plant.
+        assert_eq!(
+            query.iter(w).count(),
+            base_parts + if index == 2 { 3 } else { 0 }
+        );
         let phone = query.iter(w).find(|(k, _)| k.0 == "phone").unwrap().1;
         let expected = if index == 2 { 108.0 } else { 73.91156_f32 };
         assert!(

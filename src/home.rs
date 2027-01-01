@@ -4,7 +4,7 @@ use crate::{
     garden,
     handling::{Action, Hands, ball},
     library::Library,
-    walk::{BACK, RADIUS, WINDOWS, Walk},
+    walk::{RADIUS, WINDOWS, Walk},
     world::{Body, Object},
 };
 use bevy::prelude::*;
@@ -28,14 +28,14 @@ impl Travel {
 }
 #[derive(Resource, Default)]
 pub(crate) struct Home {
-    doors: [Travel; 4],
+    doors: [Travel; 6],
     pub hint: Option<&'static str>,
 }
 
 impl Home {
-    pub fn closed(&self) -> [f32; 2] {
+    pub fn closed(&self) -> [f32; 3] {
         // Only exterior doors attenuate the sound of the garden.
-        [self.doors[0].t, self.doors[1].t]
+        [self.doors[0].t, self.doors[1].t, self.doors[2].t]
     }
 }
 #[derive(Component)]
@@ -46,24 +46,29 @@ pub(crate) struct Leaf {
 impl Leaf {
     pub fn from_part(name: &str, open: Transform) -> Option<Self> {
         let which = match name {
-            "door" => 0,
-            "slider-left" | "slider-right" => 1,
-            "bedroom-door" => 2,
-            "bath-door" => 3,
+            "slider-left" | "slider-right" => 0,
+            "cookhouse-door" => 1,
+            "banya-door" => 2,
+            "bedroom-door" => 3,
+            "shower-door" => 4,
+            "steam-door" => 5,
             _ => return None,
         };
         Some(Self { open, which })
     }
     fn pose(&self, t: f32) -> Transform {
         let t = t * t * (3. - 2. * t);
-        let (radius, degrees): (f32, f32) = match self.which {
-            0 => (0.646, 90.),
-            2 => (0.558, 163.),
-            3 => (0.459, 163.),
-            _ => return self.open * Transform::from_xyz(1.545 * t, 0., 0.),
+        // A hinge lies on the jamb, which need not coincide with the centre
+        // line of the leaf. The layout stores each door at its open stop.
+        let (x, z, degrees): (f32, f32, f32) = match self.which {
+            0 => return self.open * Transform::from_xyz(1.4505 * t, 0., 0.),
+            1 => (0.093, 0.585, 166.),
+            2 => (0., 0.585, -90.),
+            3 => (-0.072, 0.5623341, -163.),
+            _ => (0., 0.47, 90.),
         };
-        let hinge = self.open.transform_point(Vec3::Z * radius);
-        let spin = Quat::from_rotation_y(-degrees.to_radians() * t);
+        let hinge = self.open.transform_point(Vec3::new(x, 0., z));
+        let spin = Quat::from_rotation_y(degrees.to_radians() * t);
         Transform::from_translation(hinge + spin * (self.open.translation - hinge))
             .with_rotation(spin * self.open.rotation)
     }
@@ -84,15 +89,15 @@ pub(crate) fn install(app: &mut App) {
 }
 pub(crate) fn near(w: &Walk) -> Option<usize> {
     if (w.position.y - WINDOWS).abs() < 1.77 && w.position.x.abs() < 2.45 {
-        return Some(1);
+        return Some(0);
     }
-    // The bathroom and entry share a hall. In the overlap, favour the
-    // opening the player is facing. Keep the door in reach during a swing.
     let look = w.camera().forward().xz().normalize_or_zero();
     [
-        (0, Vec2::new(garden::DOOR, BACK), 1.86),
-        (2, Vec2::new(-1.992, 5.135), 1.92),
-        (3, Vec2::new(3.31, 6.99), 1.8),
+        (1, garden::KITCHEN, 1.9),
+        (2, garden::BATH, 1.9),
+        (3, Vec2::new(-1.992, 5.135), 1.92),
+        (4, garden::SHOWER, 1.5),
+        (5, garden::STEAM, 1.5),
     ]
     .into_iter()
     .filter_map(|(id, center, reach)| {
@@ -323,11 +328,6 @@ fn paint(
                     if let Some(handle) = &pictures.frames[i]
                         && let Some(mut m) = materials.get_mut(handle)
                     {
-                        if i == 1 {
-                            use bevy::math::Affine2;
-                            m.uv_transform = Affine2::from_scale(Vec2::new(1. / 0.43, 1.))
-                                * Affine2::from_translation(Vec2::new(-0.285, 0.));
-                        }
                         m.base_color = Color::WHITE;
                         m.base_color_texture = Some(h);
                     }
@@ -368,40 +368,47 @@ fn paint(
 
 #[test]
 fn doors_meet_and_hinge_stays_still() {
-    let mut centers = vec![];
-    for s in [-1., 1.] {
-        let pose = Transform::from_xyz(2.315 * s, 0., -1.876).with_rotation(Quat::from_rotation_y(
-            if s > 0. { std::f32::consts::PI } else { 0. },
-        ));
-        centers.push(
-            Leaf::from_part("slider-left", pose)
-                .unwrap()
-                .pose(1.)
-                .translation,
-        );
-    }
-    assert!((centers[0].distance(centers[1]) - 1.54).abs() < 0.001);
-    let leaf = Leaf::from_part(
-        "door",
-        Transform::from_xyz(3.096, 0., 9.621)
-            .with_rotation(Quat::from_rotation_y(std::f32::consts::PI)),
-    )
-    .unwrap();
-    assert!(leaf.open.translation.z > BACK + 0.9);
-    let hinge = Vec3::Z * 0.646;
-    for i in 0..=50 {
-        let pose = leaf.pose(i as f32 / 50.);
+    let layout: serde_json::Value =
+        serde_json::from_str(include_str!("../assets/world/layout.json")).unwrap();
+    let mut count = 0;
+    for item in layout.as_array().unwrap() {
+        let name = item["id"].as_str().unwrap();
+        let at: [f32; 3] = serde_json::from_value(item["at"].clone()).unwrap();
+        let yaw = item["yaw"].as_f64().unwrap() as f32;
+        let open = Transform::from_translation(at.into())
+            .with_rotation(Quat::from_rotation_y(yaw.to_radians()));
+        let Some(leaf) = Leaf::from_part(name, open) else {
+            continue;
+        };
+        let (target, pivot) = match name {
+            "slider-left" | "slider-right" => {
+                (Vec2::new(0.7695 * at[0].signum(), -1.876), Vec3::ZERO)
+            }
+            "cookhouse-door" => (Vec2::new(-13.07, -5.5), Vec3::new(0.093, 0., 0.585)),
+            "banya-door" => (Vec2::new(6.57, -3.72), Vec3::Z * 0.585),
+            "shower-door" => (garden::SHOWER, Vec3::Z * 0.47),
+            "steam-door" => (garden::STEAM, Vec3::Z * 0.47),
+            "bedroom-door" => (Vec2::new(-1.992, 5.135), Vec3::new(-0.072, 0., 0.5623341)),
+            _ => unreachable!(),
+        };
+        let closed = leaf.pose(1.);
         assert!(
-            pose.transform_point(hinge)
-                .distance(leaf.open.transform_point(hinge))
-                < 0.001
+            closed.translation.xz().distance(target) < 0.002,
+            "{name} {closed:?}"
         );
+        if pivot != Vec3::ZERO {
+            for i in 0..=50 {
+                assert!(
+                    leaf.pose(i as f32 / 50.)
+                        .transform_point(pivot)
+                        .distance(open.transform_point(pivot))
+                        < 0.001
+                );
+            }
+        }
+        count += 1;
     }
-    assert!(Body::fixed([0.166, 2.32, 1.3]).blocks(
-        leaf.pose(1.),
-        Vec2::new(garden::DOOR, BACK),
-        RADIUS
-    ));
+    assert_eq!(count, 7);
 }
 
 #[cfg(test)]
@@ -483,14 +490,16 @@ mod tests {
         ));
         frames(&mut app, 6);
         for (i, (p, away, name)) in [
-            (Vec2::new(garden::DOOR, BACK), Vec2::new(0., -1.736), "door"),
             (Vec2::new(0., WINDOWS), Vec2::new(0., 1.43), "panes"),
+            (garden::KITCHEN, Vec2::new(1.37, 0.), "cookhouse-door"),
+            (garden::BATH, Vec2::new(-1.42, 0.), "banya-door"),
             (
                 Vec2::new(-1.992, 5.135),
                 Vec2::new(0., -1.58),
                 "bedroom-door",
             ),
-            (Vec2::new(3.31, 6.99), Vec2::new(-1.37, -0.83), "bath-door"),
+            (garden::SHOWER, Vec2::new(0.8, 0.), "shower-door"),
+            (garden::STEAM, Vec2::new(0., 0.69), "steam-door"),
         ]
         .into_iter()
         .enumerate()
@@ -511,8 +520,8 @@ mod tests {
                 &mut app,
                 &handle,
                 name,
-                Vec3::new(near.x, 1.55, near.y),
-                Vec3::new(p.x, 1.18, p.y),
+                Vec3::new(near.x, garden::level(near) + 1.55, near.y),
+                Vec3::new(p.x, garden::level(p) + 1.18, p.y),
                 Light::Day,
             );
             toggle(&mut app);
@@ -533,7 +542,7 @@ mod tests {
         shot(
             &mut app,
             &handle,
-            "bath",
+            "library",
             Vec3::new(2.625, 1.419, 6.99),
             Vec3::new(5.11, 1.14, 7.22),
             Light::Day,
@@ -597,8 +606,8 @@ mod tests {
             &mut app,
             &handle,
             "kitchen",
-            Vec3::new(1.63, 1.53, 3.28),
-            Vec3::new(4.2, 1.15, 3.78),
+            Vec3::new(-13.82, -0.51, -6.31),
+            Vec3::new(-17.3, -1.03, -5.3),
             Light::Day,
         );
         shot(
@@ -629,8 +638,8 @@ mod tests {
             &mut app,
             &handle,
             "night",
-            Vec3::new(6.09, 1.09, -9.6),
-            Vec3::new(7.7, 0.98, -12.56),
+            Vec3::new(-10.75, -2.95, -13.27),
+            Vec3::new(-14.19, -3.30, -11.15),
             Light::Dusk,
         );
         shot(
@@ -645,8 +654,8 @@ mod tests {
             &mut app,
             &handle,
             "garden",
-            Vec3::new(6.16, 1.26, -9.39),
-            Vec3::new(7.82, 0.991, -12.46),
+            Vec3::new(-10.75, -2.95, -13.27),
+            Vec3::new(-14.19, -3.30, -11.15),
             Light::Day,
         );
         let profile = app.world_mut().resource_mut::<Pictures>().into_inner();

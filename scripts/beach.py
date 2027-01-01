@@ -1,42 +1,37 @@
-﻿"""Bake the beach props against lake.py's sand profile. Run after lake.py."""
-from math import cos, sin, radians, tau
+"""Fit beach props to World 2 sand. Read poses from the layout without editing it."""
+from math import asin, cos, sin, radians, tau
 import json
 
 import numpy as np
-from lake import c, f, mesh, place, terrain, trail
-from cottage import box, quad, soft, tube
+import landscape as land
+import cottage as c
+from cottage import box, f, quad, soft, tube
 
 # One painted surface and one shared oak texture per model. The helpers use
 # material keys while building. Convert those keys to vertex colours on export.
 oak, teak, dark = 'wffcf96', 'we9aa71', 'w9d613e'
 cream, iron, brass = 'fff3d4', '273334', 'daa15c'
 blue, orange, teal = '155566', 'e36130', '2ca7a4'
-items = []
 
 
-def item(name, model, at, yaw, size, parent=None, surface=False, kg=0):
-    body = dict(mode='carry' if kg else 'fixed', size=size, surface=surface, kg=kg)
-    items.append(dict(id=name, model=model, at=[round(float(t), 4) for t in at],
-                      yaw=yaw, body=body, parent=parent))
+def bake(site, part, shape):
+    land.begin()
+    name = part["id"]
+    x, y, z0 = part["at"]
+    a = radians(part["yaw"])
 
-
-def ground(x, d):
-    return terrain(x, d, trail(x, d))
-
-
-def bake(name, x, d, yaw, size, shape, slope=False, surface=False, upright=False):
-    c.begin()
-    a = radians(yaw)
     def sand(u, z):
-        return ground(x+u*cos(a)+z*sin(a), d+u*sin(a)-z*cos(a))
-    y = sand(0, 0)
-    # A rigid boat rests on its stern and floats at the bow. Soft inflatables
-    # follow the local slope, including the small crossfall near the rocks.
-    boat = name.startswith('skiff')
+        x1 = x + u*cos(a) + z*sin(a)
+        z1 = z0 - u*sin(a) + z*cos(a)
+        return land.sample(site, x1, z1) - y
+
+    boat = name.startswith("skiff")
     if boat:
-        y = sand(0, -1.87)-.258
-    shape(lambda u, z: sand(u, z)-y)
-    total = 0
+        # The stern beds 4.5 cm into the sand. The nose points out over water.
+        assert sand(0,-1.87) > land.WATER-y > sand(0,1.92)
+        pitch = asin((sand(0,-1.87) - .045 - .024) / 1.87)
+    shape(sand)
+    height = -np.inf
     for wood in (True, False):
         verts, normals, uv, index, colors = [], [], [], [], []
         for key, (v, n, faces) in f.batches.items():
@@ -53,21 +48,21 @@ def bake(name, x, d, yaw, size, shape, slope=False, surface=False, upright=False
             continue
         p = np.array(verts, dtype=float)
         normals = np.array(normals)
-        if upright:
+        if name == 'paddleboard':
             # Turn the deck towards the path, leaving 20 cm of the tail in the sand.
             p[:, 1], p[:, 2] = p[:, 2].copy()+1.38, .08-p[:, 1].copy()
             normals[:, 1], normals[:, 2] = normals[:, 2].copy(), -normals[:, 1].copy()
-        elif boat or slope:
-            if boat:
-                dx, dz = 0., -.113
-                # Rocker raises the keel at the stem without flooding the footwell.
-                p[:, 1] += dz*p[:, 2]+.115*np.maximum(0,p[:,2]-.65)**2
-                dz = dz+.23*np.maximum(0,p[:,2]-.65)
-            else:
-                u, z = p[:, 0], p[:, 2]
-                dx = (sand(u+.03,z)-sand(u-.03,z))/.06
-                dz = (sand(u,z+.03)-sand(u,z-.03))/.06
-                p[:, 1] += sand(u,z)-y-.017
+        elif boat:
+            # Rotate hull, seats, oars and fittings as a single rigid object.
+            for vec in (p, normals):
+                v, w = vec[:, 1], vec[:, 2]
+                vec[:, 1], vec[:, 2] = v*cos(pitch)-w*sin(pitch), v*sin(pitch)+w*cos(pitch)
+            p[:, 1] += .024
+        elif name == 'airbed':
+            u, z = p[:, 0], p[:, 2]
+            dx = (sand(u+.03,z)-sand(u-.03,z))/.06
+            dz = (sand(u,z+.03)-sand(u,z-.03))/.06
+            p[:, 1] += sand(u,z)-.009
             normals[:, 0] -= normals[:, 1]*dx
             normals[:, 2] -= normals[:, 1]*dz
             normals /= np.linalg.norm(normals, axis=1)[:,None]
@@ -75,21 +70,23 @@ def bake(name, x, d, yaw, size, shape, slope=False, surface=False, upright=False
         finish = 'Varnished teak' if wood else 'Marine finish'
         mat = c.mat(finish, 'ffffff', 0., .54 if wood else .48,
                     'oak_veneer_01_diff_1k.jpg' if wood else None)
-        place(mesh(finish, mat, index, POSITION=p, NORMAL=normals, TEXCOORD_0=uv, COLOR_0=colors))
-        total += len(index)//3
+        prim = land.surface(mat,index,POSITION=p,NORMAL=normals,TEXCOORD_0=uv,COLOR_0=colors)
+        land.place(land.mesh(finish,prim),finish)
+        height = max(height, p[:, 1].max())
+    if part["body"]["surface"]:
+        assert abs(height-part["body"]["size"][1]) < 1e-5, name
     f.batches.clear()
     f.texcoords.clear()
-    f.save('nature/'+name)
-    item(name, 'nature/'+name, [x, y, -d], yaw, size, surface=surface)
-    print(name, total, 'triangles,', len(f.doc['nodes']), 'draws, at', items[-1]['at'])
-    return y
+    land.save(name)
 
 
 def oar(x, y, angle, paddle=False):
     def at(z):
         if paddle:
             return x+sin(angle)*z, y+.061*(z+1), cos(angle)*z-.354
-        return x+sin(angle)*z, y, cos(angle)*z
+        # Rest the shaft on the centre seat and the far end on the bow seat.
+        pitch = -.014 if cos(angle) > 0 else -.003
+        return x+sin(angle)*z, y+pitch*z, cos(angle)*z
     tube(iron if paddle else oak, at(-.98), at(.67), .018, n=8)
     tube(iron, at(-.24), at(-.09), .022, n=7)
     if paddle:
@@ -119,8 +116,10 @@ def skiff(paint):
         inset = .048 if z == sections[0][0] else -.02 if z == sections[-1][0] else 0
         outer = [(.57,0),(.81,.15),(.95,h-.121),(.98,h-.079),(1,h-.031),(1.035,h)]
         inner = [(.91,h),(.90,h-.051),(.735,.183),(.55,.126)]
-        return ([(sign*r*m,y,z) for m,y in outer] +
-                [(sign*r*m,y,z+inset) for m,y in inner])
+        # Raise only the bottom at the stem. Keep the gunwale and oars straight.
+        rocker = .109*max(0,z-.65)**2
+        return [(sign*r*m, y+rocker*(1-y/h), z+(inset if i>=len(outer) else 0))
+                for i,(m,y) in enumerate(outer+inner)]
     for side in (-1,1):
         for a,b in zip(sections,sections[1:]):
             p,q=section(a,side),section(b,side)
@@ -141,13 +140,13 @@ def skiff(paint):
             corners = [p[i],p[i+1],q[i+1],q[i]]
             quad(teak,*(corners if row[0]<0 else corners[::-1]))
     for j in range(-2,3):
-        length=2.79-.19*abs(j)
-        box(teak if j%2 else oak,(j*.124,.14,-.146),(.116,.025,length))
+        length=2.27-.13*abs(j)
+        box(teak if j%2 else oak,(j*.124,.14,-.4),(.116,.025,length))
     for z,w in [(-1.35,.919),(-.12,1.108),(.99,.88)]:
         for u in (-.069,.069):
             box(oak,(0,.361,z+u),(w,.042,.131))
         for sign in (-1,1):
-            box(dark,(sign*w*.43,.255,z),(.047,.189,.204))
+            box(dark,(sign*w*.43,.233,z),(.047,.23,.204))
     # Foredeck and stern knees, with a pair of bronze oarlocks.
     for a,b in zip(sections[-3:],sections[-2:]):
         quad(teak,section(a,-1)[6],section(b,-1)[6],section(b,1)[6],section(a,1)[6])
@@ -165,8 +164,8 @@ def skiff(paint):
         y=.164+j*.02
         points=[(.152*cos(i*tau/16),y,-.574+.168*sin(i*tau/16)) for i in range(17)]
         c.line('ddbc89',.013,*points,n=5)
-    oar(-.15,.407,.115)
-    oar(.152,.408,3.04)
+    oar(-.15,.398,.115)
+    oar(.152,.400,3.04)
 
 
 def sup(_):
@@ -227,7 +226,7 @@ def chair(sand):
         return f.add((0,.285,-.224), c.rot((x,y,z),tilt=tilt))
     for sign in (-1,1):
         x=.347*sign
-        box(teak,(x,.255,0),(.055,.078,1.94))
+        box(teak,(x,.255,.047),(.055,.078,1.846))
         for z in (-.79,.786):
             low=min(.171, sand(x,z)-.06)
             box(teak,(x,(.254+low)/2,z),(.068,.254-low,.074))
@@ -281,15 +280,12 @@ def post(sand):
 
 
 if __name__ == '__main__':
-    bake('skiff-pine',-7.52,50.78,-174,[1.34,.58,3.8],lambda _: skiff('1a7778'))
-    bake('skiff-red',-5.67,50.98,174,[1.34,.58,3.8],lambda _: skiff('a73b2b'))
-    bake('paddleboard',-8.06,47.47,-132,[.94,2.96,.37],sup,upright=True)
-    bake('airbed',11.85,49.34,-168,[.94,.20,1.95],mattress,slope=True)
-    bake('sunbed',7.63,46.96,-159,[.76,.39,1.98],chair)
-    bake('beach-table',8.62,46.60,0,[.60,.51,.60],table,surface=True)
-    item('beach-cola','props/zero',[-.08,.51,.045],-55,[.07,.296,.07],parent='beach-table',kg=.57)
-    items[-1]['body']['round']=True
-    bake('beacon-post',.53,42.55,0,[.29,.78,.29],post,surface=True)
-    item('lantern-beach','props/hurricane',[0,.78,0],-12,[.244,.52,.244],parent='beacon-post')
-    rows = [json.dumps({k:v for k,v in obj.items() if v is not None}) for obj in items]
-    (c.root/'beach.json').write_text('[\n  '+',\n  '.join(rows)+'\n]\n',encoding='utf8')
+    parts = {p["id"]:p for p in json.loads((c.root/"beach.json").read_text("utf-8-sig"))}
+    shapes = {"skiff-pine":lambda _: skiff("1a7778"), "skiff-red":lambda _: skiff("a73b2b"),
+              "paddleboard":sup, "airbed":mattress, "sunbed":chair,
+              "beach-table":table, "beacon-post":post}
+    with np.load(land.ASSETS/"source/site.npz") as grid:
+        site = dict(grid)
+    for name,shape in shapes.items():
+        assert parts[name]["model"] == "nature/"+name
+        bake(site,parts[name],shape)

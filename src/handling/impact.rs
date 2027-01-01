@@ -513,10 +513,10 @@ mod tests {
     }
 
     #[test]
-    fn basketball_rests_on_either_hall_board() {
+    fn basketball_rests_on_library_and_kitchen_tables() {
         let mut room = Room::initial();
-        for top in [0.47, 1.975] {
-            let mut t = Transform::from_xyz(1.59, top + 0.39, 7.72);
+        for (x, top, z) in [(5.12, 0.59, 7.53), (-14.94, -1.28, -4.21)] {
+            let mut t = Transform::from_xyz(x, top + 0.39, z);
             let mut b = Ball::default();
             for _ in 0..192 {
                 b.step(&mut t, 1. / 64., &mut room);
@@ -811,20 +811,22 @@ mod tests {
 
         let plant = id(app.world_mut(), "planter");
         let phone = id(app.world_mut(), "phone");
-        let entrance = Vec2::new(2.72, 7.75);
+        // The tall shelf has an encyclopedia set between its two free ends.
+        let shelf = Vec2::new(-3.04, 2.82);
         aim(
             &mut app,
-            entrance,
+            shelf,
             std::f32::consts::FRAC_PI_2,
-            0.31,
+            0.39,
             Light::Day,
         );
-        let top = release(&mut app, plant, Vec3::new(1.76, 1.952, 7.95));
-        assert!((top.y - 1.975).abs() < 0.001);
-        let upper = release(&mut app, phone, Vec3::new(1.76, 1.952, 7.55));
+        let top = release(&mut app, plant, Vec3::new(-4.26, 2.04, 3.35));
+        assert!((top.y - 2.0715).abs() < 0.001);
+        let upper = release(&mut app, phone, Vec3::new(-4.26, 2.04, 2.29));
+        assert!((upper.y - top.y).abs() < 0.001);
         let ray = Ray3d::new(
-            Vec3::new(2.72, 1.55, upper.z),
-            Dir3::new(Vec3::new(-0.96, 0.402, 0.)).unwrap(),
+            Vec3::new(shelf.x, 1.55, upper.z),
+            Dir3::new(Vec3::new(-1.22, 0.49, 0.)).unwrap(),
         );
         let grab = app
             .world_mut()
@@ -834,17 +836,25 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(grab.entity, phone);
-        shot(&mut app, "entry-shelf");
+        shot(&mut app, "wall-shelf");
+        aim(&mut app, Vec2::new(8.17, -3.50), 0., -0.72, Light::Day);
+        let bench = release(&mut app, phone, Vec3::new(8.17, 0.46, -4.655));
+        assert!((bench.y - 0.46).abs() < 0.001);
+        shot(&mut app, "foyer-phone");
+        // Aim at the clear worktop above the dishwasher, between sink and hob.
         aim(
             &mut app,
-            entrance,
+            Vec2::new(-16.05, -6.12),
             std::f32::consts::FRAC_PI_2,
-            -0.72,
+            -0.52,
             Light::Day,
         );
-        let bench = release(&mut app, phone, Vec3::new(1.60, 0.47, 7.72));
-        assert!((bench.y - 0.47).abs() < 0.001);
-        shot(&mut app, "entry-bench");
+        let counter = release(&mut app, phone, Vec3::new(-17.28, -1.12, -6.12));
+        assert!((counter.y - (-2.04 + 0.92)).abs() < 0.001);
+        let board = app.world().get::<ChildOf>(phone).unwrap().parent();
+        let kitchen = id(app.world_mut(), "kitchen");
+        assert_eq!(app.world().get::<ChildOf>(board).unwrap().parent(), kitchen);
+        shot(&mut app, "kitchen-counter");
         aim(&mut app, Vec2::new(-1.815, 6.24), 2.08, -0.47, Light::Day);
         let linen = release(&mut app, laptop, Vec3::new(-3.055, 0.655, 6.55));
         assert!((0.62..0.74).contains(&linen.y));

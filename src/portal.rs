@@ -52,7 +52,7 @@ fn portal(eye: Vec3, c: Vec3, r: Vec3, width: f32, bottom: f32, top: f32) -> boo
         return true;
     }
     // Outside the span of a narrow opening the near corner can be
-    // the most permissive one, e.g. looking back through the porch.
+    // the most permissive one, e.g. looking out of the bay.
     let far = dz - c.z + r.z;
     let near = (dz - c.z - r.z).max(dz);
     let extent = |edge: f32| edge * if edge >= 0. { far } else { near };
@@ -69,14 +69,12 @@ fn through_glass(eye: Vec3, c: Vec3, r: Vec3) -> bool {
 }
 
 fn openings(eye: Vec3, c: Vec3, r: Vec3) -> bool {
-    let rear = |p: Vec3| Vec3::new(p.x - crate::garden::DOOR, p.y, crate::walk::BACK - p.z);
     let west = |p: Vec3| Vec3::new(p.z - 1.79, p.y, p.x + HALF_WIDTH);
     let sleep = |p: Vec3| Vec3::new(p.z - 6.71, p.y, p.x + HALF_WIDTH);
-    let bath = |p: Vec3| Vec3::new(p.z - 6.60, p.y, crate::garden::BATH_EAST - p.x);
+    let bay = |p: Vec3| Vec3::new(p.z - 7.21, p.y, crate::garden::BAY - p.x);
     through_glass(eye, c, r)
         || portal(sleep(eye), sleep(c), r.zyx(), 0.83, 0.96, 2.55)
-        || portal(bath(eye), bath(c), r.zyx(), 0.57, 1.66, 2.64)
-        || portal(rear(eye), rear(c), r, 0.83, -0.13, 2.52)
+        || portal(bay(eye), bay(c), r.zyx(), 1.10, 0.68, 2.90)
         || portal(west(eye), west(c), r.zyx(), 3.12, 2.23, 3.16)
 }
 // From outside, the opaque walls work in reverse. Reject a garden
@@ -125,7 +123,7 @@ fn behind_wall(eye: Vec3, c: Vec3, r: Vec3) -> bool {
             Rect::new(x1, 0.02, x2, 3.42),
         )
     };
-    eye.z > 8.9 && (back(-4.46, 1.71) || back(3.21, 4.46))
+    eye.z > 8.9 && back(-4.46, 4.46)
 }
 
 fn clip(
@@ -181,10 +179,10 @@ fn keep_edge_and_above_moving_crowns() {
     ));
 }
 #[test]
-fn keep_door_window_and_ridge_views() {
+fn keep_window_and_ridge_views_but_close_rear_wall() {
     let r = Vec3::splat(0.1);
     let rear = Vec3::new(2.46, 1.6, 11.2);
-    assert!(!behind_wall(rear, Vec3::new(2.46, 1.45, -8.), r));
+    assert!(behind_wall(rear, Vec3::new(2.46, 1.45, -8.), r));
     assert!(behind_wall(
         Vec3::new(-2., 1.66, 9.),
         Vec3::new(-3., 2., -8.),
@@ -194,6 +192,6 @@ fn keep_door_window_and_ridge_views() {
     assert!(behind_wall(west, Vec3::new(7., 0.2, 0.), r));
     assert!(!behind_wall(west, Vec3::new(7., 10., 0.), r));
     let inside = Vec3::new(2.46, 1.55, 3.2);
-    assert!(openings(inside, Vec3::new(2.5, 1.95, 11.2), r));
+    assert!(!openings(inside, Vec3::new(2.5, 1.95, 11.2), r));
     assert!(openings(inside, Vec3::new(-7., 3., 1.), r));
 }

@@ -623,3 +623,55 @@ fn borrow_and_return() {
     );
     fs::remove_file(index).unwrap();
 }
+
+#[test]
+#[ignore = "read a local test book in the bay and return to the lounge"]
+fn check_reading_chair() {
+    use crate::preview::tap;
+    let (mut app, handle) = crate::preview::loaded_offscreen();
+    app.world_mut().spawn(Window {
+        focused: true,
+        resolution: (5120, 2160).into(),
+        ..default()
+    });
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+        1. / 30.,
+    )));
+    let dir = PathBuf::from("target/preview/reading-chair");
+    fs::create_dir_all(&dir).unwrap();
+    {
+        let mut lib = app.world_mut().resource_mut::<Library>();
+        lib.manifest = Some(dir.join("library.json"));
+        lib.files = vec![Some("Озеро.epub".into()), None, Some(specimen())];
+    }
+    wait_for_slot(&mut app, 0);
+    wait_for_slot(&mut app, 2);
+    aim(
+        &mut app,
+        Vec2::new(3.47, 6.99),
+        Vec3::new(4.785, 0.49, 6.71),
+    );
+    tap(&mut app, KeyCode::KeyE);
+    for _ in 0..52 {
+        app.update();
+    }
+    assert!(app.world().resource::<Walk>().in_reading_chair());
+    tap(&mut app, KeyCode::Tab);
+    assert_eq!(app.world().resource::<Library>().reading_slot, 2);
+    shot(&mut app, &handle, "chair");
+    tap(&mut app, KeyCode::Enter);
+    for _ in 0..34 {
+        app.update();
+    }
+    assert!(app.world().resource::<Library>().reading());
+    shot(&mut app, &handle, "bay-reader");
+    tap(&mut app, KeyCode::Escape);
+    assert!(!app.world().resource::<Library>().reading());
+    assert!(app.world().resource::<Walk>().in_reading_chair());
+    tap(&mut app, KeyCode::KeyE);
+    for _ in 0..45 {
+        app.update();
+    }
+    let w = app.world().resource::<Walk>();
+    assert!(w.rest.is_none() && w.room.clear(w.position));
+}

@@ -115,7 +115,6 @@ impl Part {
                 size: [0.064, 0.11, 0.064].map(|v| v * self.scale),
                 ..b
             }),
-            "house/hall" => None,
             "furniture/desk" => Some(Body {
                 gap: 0.732 * self.scale,
                 ..b
@@ -157,32 +156,33 @@ impl Part {
                 ([0.422, 0.32, 0.1], [0.113, 0.406, 0.762], false),
             ],
             "nature/pavilion" => &[
-                ([-0.896, 0.208, -0.08], [0.382, 0.056, 1.7], true),
-                ([0.896, 0.208, -0.08], [0.382, 0.056, 1.7], true),
-                ([0., 0.523, 0.], [1.16, 0.064, 0.812], true),
-                ([0., -0.13, 0.], [0.17, 0.656, 0.17], false),
-                ([-1.19, -0.13, 0.], [0.092, 0.72, 2.01], false),
-                ([1.19, -0.13, 0.], [0.092, 0.72, 2.01], false),
-                ([0., -0.13, -1.04], [2.43, 2.14, 0.06], false),
+                ([-0.896, 0., -0.08], [0.382, 0.4, 1.7], true),
+                ([0.896, 0., -0.08], [0.382, 0.4, 1.7], true),
+                ([0., 0.679, 0.], [1.16, 0.064, 0.812], true),
+                ([0., 0., 0.], [0.17, 0.679, 0.17], false),
+                ([-1.19, 0., 0.], [0.092, 0.72, 2.01], false),
+                ([1.19, 0., 0.], [0.092, 0.72, 2.01], false),
+                ([0., 0., -1.04], [2.43, 2.14, 0.06], false),
             ],
             "furniture/bed" => &[([0., 0.33, 1.041], [1.507, 0.848, 0.118], false)],
-            "house/hall" => &[
-                ([-0.205, 0., -0.074], [0.07, 3.33, 1.405], false),
-                ([0.05, 0.402, -0.05], [0.441, 0.068, 1.256], true),
-                ([0.045, 1.924, -0.05], [0.4, 0.051, 1.341], true),
-                ([0.05, 0., -0.61], [0.385, 0.402, 0.06], false),
-                ([0.05, 0., 0.51], [0.385, 0.402, 0.06], false),
-                ([-0.149, 1.497, -0.05], [0.042, 0.084, 1.532], false),
-                ([-0.039, 1.517, -0.53], [0.186, 0.076, 0.038], false),
-                ([-0.039, 1.517, -0.06], [0.186, 0.076, 0.038], false),
-                ([-0.039, 1.517, 0.41], [0.186, 0.076, 0.038], false),
-            ],
             _ => fixtures::panels(&self.model),
         };
-        let frame = if self.model == "nature/pavilion" {
-            crate::garden::pavilion()
-        } else {
-            Transform::IDENTITY
+        // Buildings have authoring pivots away from the floor centre. Convert
+        // surveyed fixtures to that local space once, before parenting them.
+        let frame = match self.model.as_str() {
+            "house/cookhouse" | "house/banya" | "house/bath" | "house/kitchen"
+            | "nature/pavilion" => {
+                let origin = BAKED.0[&self.id].pose();
+                let rotation = origin.rotation.inverse();
+                let inverse = Transform::from_translation(rotation * -origin.translation)
+                    .with_rotation(rotation);
+                if self.model == "nature/pavilion" {
+                    inverse * crate::garden::pavilion()
+                } else {
+                    inverse
+                }
+            }
+            _ => Transform::IDENTITY,
         };
         panels.iter().map(move |&(at, size, surface)| {
             (
@@ -437,8 +437,22 @@ impl Room {
             }
         }
         let first = self.solids.len();
-        self.solids
-            .extend(part.boards().map(|(b, t)| (b, pose * t)));
+        for (i, (body, local)) in part.boards().enumerate() {
+            let at = pose * local;
+            let index = self.solids.len();
+            self.solids.push((body, at));
+            let heading = match (part.model.as_str(), i) {
+                ("house/library", 0) => -65.,
+                ("house/cookhouse", 0) => -90.,
+                ("house/cookhouse", 1) => 90.,
+                ("house/cookhouse", 2) => 180.,
+                ("house/banya", 0) => 0.,
+                ("house/banya", 1) => 180.,
+                _ => continue,
+            };
+            self.seats
+                .push(crate::seating::Seat::fixed(id, i, at, heading, body, index));
+        }
         if let Some(b) = part.interaction_body() {
             if b.mode != Mode::Carry {
                 self.solids.push((b, pose));
@@ -532,12 +546,31 @@ impl Room {
                 }
             }
             "house/deck" => {
-                // Slats are closer together than the diameter of the ball.
-                // Keep the opening on the west side for the stairs.
                 panel([9.02, 1.79, 0.14], Vec3::new(0., -0.69, -5.985), 0.);
-                panel([0.14, 1.79, 3.98], Vec3::new(4.431, -0.69, -4.), 0.);
-                panel([0.14, 1.79, 2.68], Vec3::new(-4.431, -0.69, -4.647), 0.);
-                panel([0.14, 1.79, 0.156], Vec3::new(-4.431, -0.69, -2.085), 0.);
+                // Leave both bridges open, including for low throws.
+                for (x, z0, z1) in [
+                    (4.43, -6., -4.75),
+                    (4.43, -2.95, -2.),
+                    (-4.43, -6., -4.88),
+                    (-4.43, -2.12, -2.),
+                ] {
+                    panel(
+                        [0.14, 1.79, z1 - z0],
+                        Vec3::new(x, -0.69, (z0 + z1) * 0.5),
+                        0.,
+                    );
+                }
+            }
+            "house/crossings" => {
+                // Guard the landing, leaving the two flights and kitchen door clear.
+                for (x, z, width, depth) in [
+                    (-11.525, -3.25, 2.87, 0.10),
+                    (-10.05, -5.495, 0.10, 1.61),
+                    (-11.55, -6.99, 0.10, 1.22),
+                    (-12.25, -7.65, 1.40, 0.10),
+                ] {
+                    panel([width, 1.79, depth], Vec3::new(x, -2.81, z), 0.);
+                }
             }
             _ => {}
         }
@@ -557,6 +590,52 @@ impl Room {
             room
         });
         ROOM.clone()
+    }
+}
+
+#[test]
+fn embedded_models_have_all_external_textures() {
+    for &(path, load) in ASSETS {
+        if !path.ends_with(".glb") {
+            continue;
+        }
+        let model = gltf::Gltf::from_slice(load()).unwrap_or_else(|e| panic!("{path}: {e}"));
+        for image in model.images() {
+            if let gltf::image::Source::Uri { uri, .. } = image.source() {
+                // Every built-in model lives one directory below the asset root.
+                let key = uri.strip_prefix("../").expect("relative world texture");
+                assert!(
+                    ASSETS.iter().any(|(name, _)| *name == key),
+                    "{path}: missing {key}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn world_inventory_and_supports() {
+    let parts = &BAKED.0;
+    assert_eq!(parts.len(), 85);
+    for (mode, count) in [(Mode::Slide, 7), (Mode::Carry, 36), (Mode::Fixed, 17)] {
+        assert_eq!(
+            parts
+                .values()
+                .filter(|p| p.body.is_some_and(|b| b.mode == mode))
+                .count(),
+            count
+        );
+    }
+    for (child, parent) in [
+        ("mat", "workbench"),
+        ("keyboard", "mat"),
+        ("mouse", "mat"),
+        ("monitor", "workbench"),
+        ("pillow-ivory", "sofa"),
+        ("pillow-rust", "sofa"),
+        ("beach-cola", "beach-table"),
+    ] {
+        assert_eq!(parts[child].parent.as_deref(), Some(parent));
     }
 }
 
@@ -848,16 +927,11 @@ fn add(commands: &mut Commands, server: &AssetServer, p: &Part) -> Entity {
     if let Some(body) = p.interaction_body() {
         entity.insert(body);
     }
-    // Only the fixed roots follow the shore. A bottle taken off the table
-    // must stay visible when the player walks back to the house.
-    if p.outside() && p.at[2] <= crate::garden::TRAILHEAD {
-        entity.insert(crate::water::ShoreProp);
-    }
     if let Some(leaf) = crate::home::Leaf::from_part(&p.id, p.pose()) {
         entity.insert(leaf);
     }
     if p.id == "sandals" {
-        entity.insert(scene::Sandals(p.pose()));
+        entity.insert(scene::Sandals);
     }
     if p.id == "cabinet" {
         entity.insert(crate::library::Shelf);
@@ -965,7 +1039,7 @@ pub(crate) fn reload(
             commands.entity(entity).insert(leaf);
         }
         if p.id == "sandals" {
-            commands.entity(entity).insert(scene::Sandals(p.pose()));
+            commands.entity(entity).insert(scene::Sandals);
         }
         if p.model != prev.model || p.scale != prev.scale || p.geometry != prev.geometry {
             let mut pieces = p.boards();

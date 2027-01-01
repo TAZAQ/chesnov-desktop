@@ -312,7 +312,7 @@ pub fn furnish(
             ..default()
         },
         CascadeShadowConfig {
-            bounds: vec![3., 6.8, 14., 58.],
+            bounds: vec![4.2, 10.5, 58.],
             minimum_distance: 0.1,
             overlap_proportion: 0.32,
         },
@@ -321,7 +321,10 @@ pub fn furnish(
 
     // Keep wall lights local. The trim already glows in the material.
     for (x, y, z, lumens, range) in [
-        (2.46, 2.16, 10.26, 1820., 3.12),
+        (-14.94, -0.10, -4.21, 3500., 4.),
+        (8.05, 2.26, -3.65, 1850., 2.85),
+        (10.68, 2.25, -3.55, 1650., 2.55),
+        (10.92, 1.9, -1.88, 1230., 2.74),
         (-3.96, 1.44, 5.67, 3380., 4.51),
         (4.31, 2.52, 7.26, 2650., 2.24),
         (3.42, 2.67, 3.78, 2130., 2.91),
@@ -427,7 +430,7 @@ pub fn adapt_display(
     use ScreenSpaceAmbientOcclusionQualityLevel::*;
     let (quality, steps, rays, shadow_steps) = match physical.x * physical.y {
         9_500_000.. => (Medium, 10, 7, 6),
-        6_000_000.. => (High, 16, 12, 10),
+        4_000_000.. => (High, 10, 10, 8),
         _ => (Ultra, 28, 40, 16),
     };
     if ao.quality_level != quality {
@@ -496,7 +499,7 @@ pub fn daylight(
     let speed = if walk.wind { 0.00375 } else { 0.0015 };
     sky.rotation = (Quat::from_rotation_y(speed * time.delta_secs()) * sky.rotation).normalize();
     // Open the view onto the opposite bank gradually during the descent.
-    let open = ((-walk.position.y - 27.) / 20.).clamp(0., 1.);
+    let open = ((-walk.position.y + 3.) / 14.).clamp(0., 1.);
     // Grade the finished HDR scene once, including the lake's reflection.
     // Keep rose dawn and amber sunset distinct with the same warm cubemap.
     // Fade back to the neutral cottage settings at the top of the path.
@@ -552,8 +555,8 @@ pub fn daylight(
     }
 }
 
-// Near cascades follow the eye for the room and railing. Keep both woodland
-// projections stable as the camera crosses the threshold. In reverse Z the
+// Near cascades follow the eye for the room and railing. Keep the woodland
+// projection stable as the camera crosses the threshold. In reverse Z the
 // plane closest to the light is 1. The depth extent includes tall casters.
 pub fn anchor_shadows(
     mut sun: Single<(&GlobalTransform, &mut bevy::light::Cascades), With<DirectionalLight>>,
@@ -565,7 +568,8 @@ pub fn anchor_shadows(
     let world = Mat4::from_rotation_translation(rotation, center + rotation * Vec3::Z * 48.);
     let view = world.inverse();
     for layers in layers.cascades.values_mut() {
-        for (c, extent) in layers.iter_mut().skip(2).zip([33., 55.]) {
+        if let Some(c) = layers.last_mut() {
+            let extent = 55.;
             let clip = bevy::math::proj::orthographic(-extent, extent, -extent, extent, 96., 0.);
             c.world_from_cascade = world;
             c.clip_from_cascade = clip;
@@ -598,28 +602,27 @@ impl Loading {
 pub fn prepare_forest(
     event: On<WorldInstanceReady>,
     walk: Res<Walk>,
-    (children, shore): (Query<&Children>, Query<&crate::water::Shore>),
+    children: Query<&Children>,
     mut commands: Commands,
     meshes: Query<(Entity, &GltfMaterialName, &MeshMaterial3d<StandardMaterial>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut moving: ResMut<Assets<breeze::Moving>>,
 ) {
     let mut shared = std::collections::HashMap::new();
-    let lakeside = shore.contains(event.entity);
     for entity in children.iter_descendants(event.entity) {
         let Ok((_, name, mat)) = meshes.get(entity) else {
             continue;
         };
         commands.entity(entity).insert(crate::portal::Exterior);
-        // The skyline is visible through gaps in the garden canopy long before
-        // the beach. Keep just the trees independent of the shore's render gate.
-        if lakeside
-            && matches!(
-                name.0.as_str(),
-                "Dark bark" | "Scots pine" | "Distant needles" | "Needle clusters" | "Leaf sprays"
-            )
-        {
-            commands.entity(entity).insert(Visibility::Visible);
+        if name.0 == "Sand fringe" {
+            // Blend sand onto the bed before drawing the water. In Bevy's
+            // view-Z sort, 72 m exceeds the 64.4 m maximum separation of
+            // their mesh centres at any angle. The 1.5 mm lift covers the
+            // corresponding reverse-Z depth bias throughout the site.
+            if let Some(mut sand) = materials.get_mut(&mat.0) {
+                sand.depth_bias = -72.;
+            }
+            continue;
         }
         let skip_shadow = matches!(
             name.0.as_str(),
@@ -677,23 +680,14 @@ pub fn forest_loaded(
 }
 
 #[derive(Component)]
-pub struct Sandals(pub Transform);
+pub struct Sandals;
 
-pub fn show_sandals(
-    walk: Res<Walk>,
-    mut pairs: Query<(&Sandals, &mut Visibility, &mut Transform)>,
-) {
-    for (home, mut visible, mut pose) in &mut pairs {
+pub fn show_sandals(walk: Res<Walk>, mut pairs: Query<&mut Visibility, With<Sandals>>) {
+    for mut visible in &mut pairs {
         visible.set_if_neq(if walk.sandals == SandalLocation::Worn {
             Visibility::Hidden
         } else {
             Visibility::Inherited
-        });
-        pose.set_if_neq(if walk.sandals == SandalLocation::Terrace {
-            Transform::from_xyz(1.79, 0.001, -2.536)
-                .with_rotation(Quat::from_rotation_y(std::f32::consts::PI - 0.11))
-        } else {
-            home.0
         });
     }
 }
@@ -767,12 +761,12 @@ pub fn loaded(
                 }
             }
             "Glass panes" => {
-                // A thin absorptive pane. Light from the wall sconces previously
-                // added an opaque-looking second wash over the outdoor view.
+                // An open slider overlaps the fixed glass. Split the target
+                // absorption between the two panes to keep the view at dusk.
                 if let Some(mut glass) = materials.get_mut(&mat.0) {
                     glass.unlit = true;
                     glass.fog_enabled = false;
-                    glass.base_color = Color::linear_rgba(0.00015, 0.00034, 0.0005, 0.034);
+                    glass.base_color = Color::linear_rgba(0.00015, 0.00034, 0.0005, 0.017);
                     glass.metallic = 0.;
                     glass.reflectance = 0.;
                 }
@@ -787,7 +781,6 @@ pub fn loaded(
             name.0.as_str(),
             "Warm inset"
                 | "Lantern diffuser"
-                | "industrial_wall_sconce_bulb"
                 | "modern_ceiling_lamp_01_glass"
                 | "modern_ceiling_globe"
         ) && let Some(material) = materials.get(&mat.0)

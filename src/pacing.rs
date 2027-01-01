@@ -28,7 +28,7 @@ pub fn settings(mode: Mode) -> WinitSettings {
     let wake = UpdateMode::reactive_low_power;
     WinitSettings {
         focused_mode: match mode {
-            Mode::Active => timed(60),
+            Mode::Active => timed(120),
             Mode::Still => timed(20),
             _ => wake(Duration::from_secs(1) / 60),
         },
@@ -252,7 +252,7 @@ mod tests {
         assert_eq!(choose(false, false, long), Mode::Background);
         assert_eq!(choose(false, true, Duration::ZERO), Mode::Asleep);
         assert_eq!(choose(true, true, Duration::ZERO), Mode::Active);
-        assert_eq!(settings(Mode::Active).focused_mode, timed(60));
+        assert_eq!(settings(Mode::Active).focused_mode, timed(120));
         assert_eq!(settings(Mode::Still).focused_mode, timed(20));
         assert_eq!(settings(Mode::Background).unfocused_mode, timed(1));
         assert_eq!(

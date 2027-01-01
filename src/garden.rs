@@ -1,27 +1,26 @@
-//! Metres in the GLB coordinate system (x east, z toward the porch).
-//! garden.bin is baked alongside the nature modules. Each 50 mm sample holds signed
-//! elevation in mm and two bits for paving and solid woodland, respectively.
-use crate::walk::{BACK, DECK, HALF_WIDTH, RADIUS, WINDOWS};
+//! World 2.0. Raised floors take precedence over the terrain under the piles.
+use crate::{
+    ambience::Surface,
+    lake,
+    walk::{BACK, DECK, HALF_WIDTH, OPENING, WINDOWS},
+};
 use bevy::prelude::*;
 
-const NX: usize = 481;
-const NZ: usize = 701;
-const GRID: &[u8; 3 * NX * NZ] = include_bytes!("../assets/garden.bin");
-pub const DOOR: f32 = 2.46;
-pub const WEST: f32 = -2.735;
-pub const BATH_EAST: f32 = 5.4;
-const GAZEBO: Vec2 = Vec2::new(6.7, -13.42);
-const LANDING: f32 = 10.79;
-const STAIR_END: f32 = 11.93;
+const GRID: &[u8; 3 * 481 * 701] = include_bytes!("../assets/garden.bin");
+pub const BAY: f32 = 5.4;
+pub const KITCHEN: Vec2 = Vec2::new(-13., -5.5);
+pub const BATH: Vec2 = Vec2::new(6.5, -3.72);
+pub const SHOWER: Vec2 = Vec2::new(9.57, -3.87);
+pub const STEAM: Vec2 = Vec2::new(8.4, -2.52);
+pub const GAZEBO: Vec2 = Vec2::new(-14.19, -11.15);
+const APRON: f32 = -4.52;
+const BATH_FLOOR: Rect = Rect::new(6.5, -5., 11.8, -0.4);
+const KITCHEN_FLOOR: Rect = Rect::new(-17.8, -7.95, -13., -3.05);
 
-pub fn east_wall(z: f32) -> f32 {
-    if z >= 6. { BATH_EAST } else { HALF_WIDTH }
-}
-
-// The whole footprint must fit, including at the inside corner of the bathroom bay.
 pub fn on_floor(p: Vec2, half: Vec2) -> bool {
+    let right = if p.y - half.y >= 6. { BAY } else { HALF_WIDTH };
     p.x - half.x >= -HALF_WIDTH
-        && p.x + half.x <= east_wall(p.y - half.y)
+        && p.x + half.x <= right
         && p.y - half.y >= DECK
         && p.y + half.y <= BACK
 }
@@ -30,192 +29,221 @@ pub fn indoors(p: Vec2) -> bool {
     p.y >= WINDOWS && on_floor(p, Vec2::ZERO)
 }
 
-fn cell(mut p: Vec2) -> Vec2 {
-    // Invert the two local path deformations in cottage.py before the original stretch.
-    if p.y > 9. {
-        let shift = 1.05 * ((p.x + 4.) / 5.).min((5.6 - p.x) / 2.).clamp(0., 1.);
-        p.y -= shift * ((p.y - 9.) / (1.6 + shift)).clamp(0., 1.);
-    } else if p.x > 1. && p.y < -7. {
-        let q = gazebo(p);
-        if (2.9..4.72).contains(&q.y) && q.x.abs() < 2.5 {
-            let t = q.y - 2.9;
-            let a = (1. - t / 1.82).powi(2);
-            let dx = a * (1.64 * (q.x + 0.70 + 0.44 * t + 0.064 * t * t) - 0.42) / (1. + 1.64 * a);
-            p -= Vec2::from_angle(0.56) * dx;
-        }
-    }
-    let z = p.y - 3.2 * ((p.y - 0.6) / 8.1).clamp(0., 1.);
-    (Vec2::new(p.x, z) + Vec2::new(12., 23.)) * 20.
+fn within(p: Vec2, x0: f32, x1: f32, z0: f32, z1: f32) -> bool {
+    (x0..=x1).contains(&p.x) && (z0..=z1).contains(&p.y)
 }
-pub const TRAILHEAD: f32 = -20.4;
-fn flags(p: Vec2) -> u8 {
-    if p.y <= TRAILHEAD {
-        return if crate::lake::clear(p) {
-            u8::from(!crate::lake::soft_ground(p))
+
+pub fn banya(p: Vec2) -> bool {
+    BATH_FLOOR.contains(p)
+}
+
+pub fn cookhouse(p: Vec2) -> bool {
+    KITCHEN_FLOOR.contains(p)
+}
+
+pub fn pavilion() -> Transform {
+    Transform::from_xyz(GAZEBO.x, -4.28, GAZEBO.y)
+        .with_rotation(Quat::from_rotation_y(std::f32::consts::PI))
+}
+
+pub fn shelter(p: Vec2) -> bool {
+    let q = (p - GAZEBO).abs();
+    q.x <= 1.33 && q.y <= 1.33
+}
+
+fn ramp(p: Vec2) -> bool {
+    (p.x - GAZEBO.x).abs() <= 0.75 && (-13.0..=-12.48).contains(&p.y)
+}
+
+fn landing(p: Vec2) -> bool {
+    within(p, -13., -10., -6.35, -3.2) || within(p, -13., -11.5, -7.7, -6.35)
+}
+
+fn apron(p: Vec2) -> bool {
+    within(p, -19.48, -13., -15.4, -10.9)
+}
+
+// Keep the centre line on the stair nosings without a camera jump at each riser.
+fn floor(p: Vec2) -> Option<f32> {
+    if on_floor(p, Vec2::ZERO)
+        || within(p, 4.5, 6.5, -4.75, -2.95)
+        || within(p, -6.7, -4.5, -4.88, -2.12)
+    {
+        return Some(0.);
+    }
+    if banya(p) {
+        return Some(if p.x > SHOWER.x && p.y < -2.1 {
+            0.019
         } else {
-            2
-        };
+            0.
+        });
     }
-    if terrace(gazebo(p)) {
-        return 1;
+    if cookhouse(p) || landing(p) {
+        return Some(-2.04);
     }
-    let pos = cell(p).round();
-    if pos.x < 0. || pos.y < 0. || pos.x >= NX as f32 || pos.y >= NZ as f32 {
-        return 2;
+    if within(p, -10., -6.7, -4.7, -3.2) {
+        return Some(2.04 * (p.x + 6.7) / 3.3);
     }
-    GRID[3 * (NX * pos.y as usize + pos.x as usize) + 2]
+    if within(p, -11.5, -10., -9.65, -6.35) {
+        return Some(-2.04 + 2.04 * (p.y + 6.35) / 3.3);
+    }
+    if shelter(p) || ramp(p) {
+        return Some(APRON + 0.24 * ((p.y + 13.) / 0.52).min(1.));
+    }
+    apron(p).then_some(APRON)
+}
+
+// garden.bin follows the original non-uniform forest coordinates. Never
+// extrapolate this grid across the beach or use woodland flags under decks.
+fn forest(p: Vec2) -> (f32, bool) {
+    let shift = 1.05 * ((p.x + 4.) / 5.).min((5.6 - p.x) / 2.).clamp(0., 1.);
+    let z = p.y - shift * ((p.y - 9.) / (1.6 + shift)).clamp(0., 1.);
+    let z = z - 3.2 * ((z - 0.6) / 8.1).clamp(0., 1.);
+    let g = Vec2::new(p.x + 12., z + 23.) * 20.;
+    let pt = g.clamp(Vec2::ZERO, Vec2::new(480., 700.));
+    let i = (pt.x as usize).min(479);
+    let j = (pt.y as usize).min(699);
+    let h = |di: usize, dj: usize| {
+        let k: usize = 3 * ((j + dj) * 481 + i + di);
+        i16::from_le_bytes([GRID[k], GRID[k + 1]]) as f32 * 0.001
+    };
+    let dx = pt.x - i as f32;
+    let height = h(0, 0)
+        .lerp(h(1, 0), dx)
+        .lerp(h(0, 1).lerp(h(1, 1), dx), pt.y - j as f32);
+    let k = 3 * (481 * pt.y.round() as usize + pt.x.round() as usize);
+    (height, pt == g && GRID[k + 2] & 2 == 0)
+}
+
+pub fn level(p: Vec2) -> f32 {
+    floor(p).unwrap_or_else(|| {
+        if p.y <= 5.4 {
+            lake::level(p)
+        } else {
+            forest(p).0
+        }
+    })
+}
+
+pub fn surface(p: Vec2) -> Surface {
+    if banya(p) && p.x > SHOWER.x && p.y < -2.1 {
+        Surface::Tile
+    } else if apron(p) && !shelter(p) && !ramp(p) {
+        Surface::Stone
+    } else if floor(p).is_some() || lake::pier(p) {
+        Surface::Wood
+    } else if lake::soft_ground(p) {
+        Surface::Sand
+    } else {
+        Surface::Grass
+    }
 }
 
 pub fn soft_ground(p: Vec2) -> bool {
-    !(on_floor(p, Vec2::ZERO) || west_stair(p) || porch(p) || shelter(p)) && flags(p) & 1 == 0
+    matches!(surface(p), Surface::Grass | Surface::Sand)
 }
 
-fn soil(p: Vec2) -> f32 {
-    let g = cell(p).clamp(Vec2::ZERO, Vec2::new((NX - 2) as f32, (NZ - 2) as f32));
-    let start = g.x as usize + NX * g.y as usize;
-    let h = |i: usize| {
-        let a = 3 * (start + i);
-        i16::from_le_bytes([GRID[a], GRID[a + 1]]) as f32 * 0.001
-    };
-    h(0).lerp(h(1), g.x.fract())
-        .lerp(h(NX).lerp(h(NX + 1), g.x.fract()), g.y.fract())
-}
-pub fn pavilion() -> Transform {
-    Transform::from_xyz(GAZEBO.x, 0., GAZEBO.y).with_rotation(Quat::from_rotation_y(-0.56))
-}
-fn gazebo(p: Vec2) -> Vec2 {
-    Mat2::from_angle(-0.56) * (p - GAZEBO)
-}
-fn terrace(q: Vec2) -> bool {
-    apron_edge(q) >= 0.
-}
-fn apron_edge(q: Vec2) -> f32 {
-    (Vec2::new(3.24, 2.25) - (q - Vec2::new(2.05, 0.65)).abs()).min_element()
-}
-pub fn shelter(p: Vec2) -> bool {
-    let q = gazebo(p).abs();
-    q.x < 1.32 && q.y < 1.2
-}
-
-fn west_stair(p: Vec2) -> bool {
-    (-5.49..=-4.1).contains(&p.x) && (p.y - WEST).abs() < 0.65
-}
-pub fn porch(p: Vec2) -> bool {
-    (p.x - DOOR).abs() < if p.y < LANDING { 1.564 } else { 0.972 }
-        && (BACK..STAIR_END).contains(&p.y)
-}
-
-// Feet move along the walking line over stair nosings instead of teleporting
-// up each riser. Blend both flights into their own local landing.
-pub fn level(p: Vec2) -> f32 {
-    if p.y <= TRAILHEAD {
-        return crate::lake::level(p);
+// Test the whole footprint at a junction, allowing it to straddle both
+// rectangles. At the bottom flight the beach must join only at its foot.
+pub fn clear(p: Vec2, r: f32) -> bool {
+    if on_floor(p, Vec2::splat(r)) {
+        return (p.y - WINDOWS).abs() > r + 0.055 || p.x.abs() < OPENING - r;
     }
-    if on_floor(p, Vec2::ZERO) {
-        return if p.x > 3.37 && p.y >= 6. { 0.019 } else { 0. };
+    if within(p, 4.5 - r, 6.5 + r, -4.75 + r, -2.95 - r) {
+        return p.x < 6.5 - r - 0.07 || (p.y - BATH.y).abs() < 0.62 - r;
     }
-    if west_stair(p) {
-        return soil(p) * ((-p.x - 4.50) / 0.99).clamp(0., 1.);
+    if BATH_FLOOR.inflate(-r).contains(p) {
+        return true;
     }
-    if porch(p) {
-        return soil(p) * ((p.y - LANDING) / (STAIR_END - LANDING)).clamp(0., 1.);
-    }
-    let q = gazebo(p);
-    if q.x.abs() < 1.33 && q.y.abs() <= 1.56 {
-        return (-0.396_f32).lerp(-0.132, ((1.56 - q.y) / 0.504).clamp(0., 1.));
-    }
-    // Ease onto the flagstone apron from the garden path.
-    let edge = apron_edge(q);
-    if edge > -0.38 {
-        return soil(p).lerp(-0.396, ((edge + 0.38) / 0.38).min(1.));
-    }
-    soil(p)
-}
-
-// A 5 x 3 footprint spans heel to toe. The centre of each foot is
-// offset from the line of travel. At an edge both layers sound in
-// the same contact. Wood, the room and the gazebo stay silent.
-pub fn grass_share(p: Vec2, forward: Vec2, left: bool) -> Option<u8> {
-    let side = forward.perp();
-    let foot = p + side * if left { -0.085 } else { 0.085 };
-    if on_floor(foot, Vec2::ZERO)
-        || west_stair(foot)
-        || porch(foot)
-        || shelter(foot)
-        || crate::lake::pier(foot)
+    if within(p, -6.7 + r, -4.5 + r, -4.88 + r, -2.12 - r)
+        || within(p, -10. - r, -6.7 + r, -4.7 + r, -3.2 - r)
     {
-        return None;
+        return true;
     }
-    let mut grass = 0;
-    for along in [-0.12, -0.06, 0., 0.06, 0.12] {
-        for across in [-0.055, 0., 0.055] {
-            if flags(foot + forward * along + side * across) & 1 == 0 {
-                grass += 17; // 255 / 15
-            }
+    if KITCHEN_FLOOR.inflate(-r).contains(p)
+        || within(
+            p,
+            -13. - r,
+            -13. + r,
+            KITCHEN.y - 0.62 + r,
+            KITCHEN.y + 0.62 - r,
+        )
+        || within(p, -13. + r, -10. - r, -6.35 + r, -3.2 - r)
+        || within(p, -13. + r, -11.5 - r, -7.7 + r, -6.35 + r)
+        || within(p, -11.5 + r, -10. - r, -9.65, -6.35 + r)
+    {
+        return true;
+    }
+    if (p.x - GAZEBO.x).abs() <= 1.33 - r && (-12.48 + r..=-9.82 - r).contains(&p.y)
+        || (p.x - GAZEBO.x).abs() <= 0.75 - r && (-13.0..=-12.48 + r).contains(&p.y)
+    {
+        return true;
+    }
+    if within(p, -19.48 + r, -13., -15.4, -10.9 - r) {
+        // Enter the raised gazebo only from the sloping front.
+        return (p.x - GAZEBO.x).abs() >= 1.33 + r || p.y <= -13.;
+    }
+    if p.y > -9.65 && (-11.5 - r..=-10. + r).contains(&p.x) {
+        return false;
+    }
+    p.y <= -7.8 && lake::clear(p)
+}
+
+// A railing can be cleared by a throw. The two exterior walls enclose
+// their floors on all four sides, with a single opening to the decking.
+pub fn object_clear(p: Vec2, r: f32) -> bool {
+    for (bounds, door) in [(BATH_FLOOR, BATH), (KITCHEN_FLOOR, KITCHEN)] {
+        if bounds.inflate(r).contains(p) {
+            let inset = r + 0.14;
+            return bounds.inflate(-inset).contains(p)
+                || ((p.x - door.x).abs() <= inset && (p.y - door.y).abs() <= 0.62 - r);
         }
     }
-    Some(grass)
+    if p.y >= WINDOWS - r - 0.035 {
+        return clear(p, r);
+    }
+    floor(p).is_some() || lake::clear(p) || (p.y > -7.8 && forest(p).1)
 }
 
-pub fn at_door(p: Vec2) -> bool {
-    (p.x - DOOR).abs() < 0.344 && (BACK - RADIUS..=9.21).contains(&p.y)
+// World-space heights, including the lintels above the three entrances.
+pub fn ceiling(p: Vec2, r: f32) -> f32 {
+    let at = |door: Vec2| (p.x - door.x).abs() <= 0.14 + r && (p.y - door.y).abs() <= 0.62;
+    if at(KITCHEN) {
+        -2.04 + 2.26
+    } else if at(BATH) {
+        2.27
+    } else if (p.y - WINDOWS).abs() < r + 0.18 && p.x.abs() < OPENING {
+        2.54
+    } else if cookhouse(p) {
+        -2.04 + 2.85
+    } else if banya(p) {
+        2.62
+    } else if indoors(p) {
+        3.46
+    } else {
+        f32::INFINITY
+    }
 }
 
-pub fn outside_clear(p: Vec2) -> bool {
-    // Stair side cheeks, porch posts, open leaf and a shoe bench define
-    // single continuous routes. No step from the ground through a railing.
-    let dx = (p.x - DOOR).abs();
-    if (p.y - WEST).abs() < 0.335 && (-5.49..=-4.1).contains(&p.x) {
-        return true;
+#[test]
+fn floors_override_the_ground_below_the_piles() {
+    for (x, z, expected) in [
+        (0., -5., 0.),
+        (5.5, -3.9, 0.),
+        (10.4, -3.2, 0.019),
+        (-6.7, -3.95, 0.),
+        (-8.35, -3.95, -1.02),
+        (-10., -3.95, -2.04),
+        (-15., -5.5, -2.04),
+        (-10.75, -6.35, -2.04),
+        (-10.75, -8., -3.06),
+        (-10.75, -9.65, -4.08),
+        (-16., -14., APRON),
+        (-2.5, -23.9, -5.1),
+    ] {
+        assert!(
+            (level(Vec2::new(x, z)) - expected).abs() < 0.001,
+            "at {x}, {z}"
+        );
     }
-    if west_stair(p) {
-        return false;
-    }
-    if at_door(p) {
-        return true;
-    }
-    if dx < 0.68 && (9.19..STAIR_END).contains(&p.y)
-        || dx < 1.09 && (9.32..LANDING - RADIUS).contains(&p.y)
-    {
-        return true;
-    }
-    if (HALF_WIDTH..BATH_EAST + 0.59).contains(&p.x) && (5.5..9.33).contains(&p.y) {
-        return false;
-    }
-    if p.x.abs() < 4.84 && p.y > DECK - RADIUS && p.y < BACK - 0.01 {
-        return false;
-    }
-    if p.x.abs() < 5.135 && (-2.32..9.27).contains(&p.y) {
-        return false;
-    }
-    if p.y > BACK && p.y < LANDING + 0.31 && dx < 1.833 {
-        return false;
-    }
-    if (LANDING..STAIR_END).contains(&p.y) && dx < 1.191 {
-        return false;
-    }
-    forest_clear(p)
-}
-
-// The ball shares the woodland boundary, but has its own finite deck rails.
-pub fn object_clear(p: Vec2) -> bool {
-    flags(p) & 2 == 0
-}
-
-pub fn forest_clear(p: Vec2) -> bool {
-    if flags(p) & 2 != 0 {
-        return false;
-    }
-    let q = gazebo(p);
-    if (q.x - 3.17).abs() < 1.85 && (q.y + 0.708).abs() < 0.734
-        || (q.x - 4.82).abs() < 0.61 && (q.y - 1.27).abs() < 1.48
-    {
-        return false;
-    }
-    let x = q.x.abs();
-    // Open front, two benches, posts, table and timber back.
-    let back = x < 1.53 && (q.y + 1.045).abs() < 0.344;
-    let sides = (0.45..1.54).contains(&x) && (-1.37..1.36).contains(&q.y);
-    let table = x < 0.845 && q.y.abs() < 0.669;
-    !(back || sides || table)
 }

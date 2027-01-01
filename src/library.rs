@@ -187,6 +187,7 @@ pub(crate) struct Library {
     notice: Option<(String, Duration)>,
     hint: String,
     near_shelf: bool,
+    reading_slot: usize,
 }
 
 impl Library {
@@ -649,7 +650,22 @@ pub(crate) fn update(
     let (board, cabinet, pose) = *shelf;
     let center = row(cabinet);
     let near = nearby(&walk, pose.transform_point(center));
-    let selected = hands.book.and_then(|id| books.get(id).ok());
+    // The bay chair can browse the same collection without moving physical copies.
+    let in_chair = walk.in_reading_chair();
+    let selected = if in_chair {
+        let start = (lib.reading_slot
+            + usize::from(window.focused && keys.just_pressed(KeyCode::Tab)))
+            % CAPACITY;
+        let book = books
+            .iter()
+            .min_by_key(|(_, b)| (b.slot + CAPACITY - start) % CAPACITY);
+        if let Some((_, b)) = book {
+            lib.reading_slot = b.slot;
+        }
+        book
+    } else {
+        hands.book.and_then(|id| books.get(id).ok())
+    };
     let was_confirming = lib.confirming();
     if window.focused
         && !was_confirming
@@ -669,6 +685,7 @@ pub(crate) fn update(
         return;
     }
     if !was_confirming
+        && !in_chair
         && window.focused
         && lib.picker.is_none()
         && (keys.just_pressed(KeyCode::Delete) || mouse.just_pressed(MouseButton::Middle))
@@ -738,9 +755,14 @@ pub(crate) fn update(
     let add = hands.fired == Some(crate::handling::Action::Add)
         || keys.just_pressed(KeyCode::KeyL)
         || click == Some(Action::Add);
-    let recall = keys.just_pressed(KeyCode::KeyH) || click == Some(Action::Return);
+    let recall = !in_chair && (keys.just_pressed(KeyCode::KeyH) || click == Some(Action::Return));
 
-    if window.focused && near && add && !hands.busy() && lib.picker.is_none() {
+    if window.focused
+        && (near || in_chair || walk.in_library())
+        && add
+        && !hands.busy()
+        && lib.picker.is_none()
+    {
         if lib.vacant() == CAPACITY {
             lib.notice = Some((
                 "На тумбе нет свободных мест".into(),
@@ -809,6 +831,15 @@ pub(crate) fn update(
         && !hands.busy()
     {
         msg.clone()
+    } else if in_chair {
+        if let Some((_, book)) = selected {
+            let title = details(lib.file(book.slot).unwrap()).unwrap().0;
+            format!(
+                "{title}    ·    Enter   Читать    ·    Tab   Следующая книга    ·    L   Добавить    ·    E   Встать"
+            )
+        } else {
+            "Библиотека    ·    L   Добавить книгу    ·    E   Встать".into()
+        }
     } else if let Some((_, book)) = selected.filter(|_| !recall) {
         let (title, format) = details(lib.file(book.slot).unwrap()).unwrap();
         let action = if hands.busy() && hands.keyboard {

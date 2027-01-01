@@ -333,7 +333,7 @@ mod tests {
             r#"{"id":"a","schema":1,"script":"bad"}"#,
             r#"{"id":"a","schema":1,"edit":[{"target":"missing","yaw":12}]}"#,
             r#"{"id":"a","schema":1,"add":[{"from":"sandals","id":"copy","at":[1,1,1],"yaw":0}]}"#,
-            r#"{"id":"a","schema":1,"edit":[{"target":"forest-paths","yaw":2}]}"#,
+            r#"{"id":"a","schema":1,"edit":[{"target":"forest-trees","yaw":2}]}"#,
             r#"{"id":"a","schema":1,"edit":[{"target":"chair-a","model":"../../bad"}]}"#,
             r#"{"id":"a","schema":1,"edit":[{"target":"chair-a","at":[0,999,0]}]}"#,
             "{",
