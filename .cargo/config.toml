@@ -1,3 +1,7 @@
+# Switching linkers between quick and release invalidates the dependency cache.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+
 [alias]
 quick-check = [
     "check", "--locked", "--tests", "--features", "dev-assets",

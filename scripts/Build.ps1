@@ -1,13 +1,18 @@
 #Requires -Version 7.3
-param([string]$ReleaseTag)
+param([string]$ReleaseTag, [switch]$CheckOnly)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+if ($CheckOnly -and $ReleaseTag) { throw 'A release tag requires packaging' }
+$previousDebug = $env:CARGO_PROFILE_DEV_DEBUG
 Push-Location "$PSScriptRoot/.."
 try {
+    $env:CARGO_PROFILE_DEV_DEBUG ??= '0'
     cargo fmt --all -- --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
     cargo test --locked --workspace
+    if ($CheckOnly) { return }
+
     $metadata = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
     $version = ($metadata.packages | Where-Object name -eq 'chesnov-desktop').version
     if ($ReleaseTag -and $ReleaseTag -cne "v$version") {
@@ -42,5 +47,6 @@ try {
     "$hash  $name" | Set-Content -LiteralPath "$zip.sha256" -Encoding ascii
     Write-Host "Verified $zip ($hash)"
 } finally {
+    $env:CARGO_PROFILE_DEV_DEBUG = $previousDebug
     Pop-Location
 }
