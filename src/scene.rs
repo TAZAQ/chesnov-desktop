@@ -70,7 +70,9 @@ const DAY_SKY: f32 = 1930.;
 const DAY_REFLECTIONS: f32 = 3020.;
 const SUNLIGHT: f32 = 12100.;
 const DAY_HAZE: Color = Color::srgba(0.36, 0.46, 0.45, 0.32);
-// Both lights are above and behind the cottage. The sky has no solar disk.
+// The lake is towards -Z. Keep the sun behind the cottage, rising on the
+// bathhouse side and setting on the kitchen side. The sky has no solar disk.
+const DAWN_POSITION: Vec3 = Vec3::new(5.14, 1.26, 1.62);
 const DAY_POSITION: Vec3 = Vec3::new(-5.65, 7.8, 1.98);
 const SUNSET_POSITION: Vec3 = Vec3::new(-4.9, 1.65, 1.8);
 
@@ -480,7 +482,7 @@ pub fn daylight(
             1270.,
             4530.,
             Color::srgb(1., 0.817, 0.772),
-            Vec3::new(5.14, 1.26, -1.62),
+            DAWN_POSITION,
             2.1,
         ),
         Light::Dusk => (
@@ -598,7 +600,72 @@ impl Loading {
     }
 }
 
-// Young trees dapple the path. Skip high crowns and small plants in shadow maps.
+#[derive(Component)]
+pub struct PineCrown;
+
+// Cover the buildings and beach with a two metre margin. The sun always
+// shines towards the lake, so trees beyond the shore cannot shade the site.
+// Project onto the axis across the light to catch long shadows on the sand.
+fn casts_on_site(root: Vec2, sun: Vec3) -> bool {
+    let site = Rect::new(-20., -16., 12., 10.).inflate(2.);
+    if root.y < site.min.y {
+        return false;
+    }
+    let offset = root - site.center();
+    let across = sun.xz().perp();
+    site.contains(root)
+        || (sun.y < 0.5
+            && offset.dot(sun.xz()) > 0.
+            && offset.dot(across).abs() <= site.half_size().dot(across.abs()))
+}
+
+#[test]
+fn distant_crowns_only_cast_towards_the_site_at_low_sun() {
+    let sunset = SUNSET_POSITION.normalize();
+    let west = Vec2::new(-33., 4.);
+    for light in [DAWN_POSITION, DAY_POSITION, SUNSET_POSITION] {
+        assert!(light.z > 0.);
+        assert!(!casts_on_site(Vec2::new(11., -20.), light.normalize()));
+    }
+    assert!(casts_on_site(Vec2::new(33., 4.), DAWN_POSITION.normalize()));
+    assert!(casts_on_site(Vec2::new(-12., 0.), DAY_POSITION.normalize()));
+    assert!(!casts_on_site(west, DAY_POSITION.normalize()));
+    assert!(casts_on_site(west, sunset));
+    assert!(!casts_on_site(-west, sunset));
+    assert!(!casts_on_site(Vec2::new(-33., -40.), sunset));
+}
+
+// Tree roots are static. Only a change of sun direction can change the set.
+pub fn pine_shadows(
+    mut commands: Commands,
+    sun: Single<&GlobalTransform, With<DirectionalLight>>,
+    crowns: Query<(Entity, &GlobalTransform, Has<NotShadowCaster>), With<PineCrown>>,
+    mut previous: Local<Option<Dir3>>,
+) {
+    let direction = sun.back();
+    if *previous == Some(direction) {
+        return;
+    }
+    *previous = Some(direction);
+    for (entity, tree, skipped) in &crowns {
+        let casts = casts_on_site(tree.translation().xz(), *direction);
+        if casts && skipped {
+            commands.entity(entity).remove::<NotShadowCaster>();
+        } else if !casts && !skipped {
+            commands.entity(entity).insert(NotShadowCaster);
+        }
+    }
+}
+
+// The tree meshes and flat background silhouettes share a glTF material name.
+fn far_silhouette(material: &StandardMaterial) -> bool {
+    material
+        .base_color_texture
+        .as_ref()
+        .and_then(Handle::path)
+        .is_some_and(|path| path.path().ends_with("taiga-silhouettes.png"))
+}
+
 pub fn prepare_forest(
     event: On<WorldInstanceReady>,
     walk: Res<Walk>,
@@ -606,9 +673,13 @@ pub fn prepare_forest(
     mut commands: Commands,
     meshes: Query<(Entity, &GltfMaterialName, &MeshMaterial3d<StandardMaterial>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut moving: ResMut<Assets<breeze::Moving>>,
+    (mut moving, mut sand): (
+        ResMut<Assets<breeze::Moving>>,
+        ResMut<Assets<crate::water::SandFringe>>,
+    ),
 ) {
     let mut shared = std::collections::HashMap::new();
+    let mut fringe = None;
     for entity in children.iter_descendants(event.entity) {
         let Ok((_, name, mat)) = meshes.get(entity) else {
             continue;
@@ -619,8 +690,19 @@ pub fn prepare_forest(
             // view-Z sort, 72 m exceeds the 64.4 m maximum separation of
             // their mesh centres at any angle. The 1.5 mm lift covers the
             // corresponding reverse-Z depth bias throughout the site.
-            if let Some(mut sand) = materials.get_mut(&mat.0) {
-                sand.depth_bias = -72.;
+            if let Some(base) = materials.get(&mat.0) {
+                let handle = fringe.get_or_insert_with(|| {
+                    let mut base = base.clone();
+                    base.depth_bias = -72.;
+                    sand.add(crate::water::SandFringe {
+                        base,
+                        extension: default(),
+                    })
+                });
+                commands
+                    .entity(entity)
+                    .remove::<MeshMaterial3d<StandardMaterial>>()
+                    .insert(MeshMaterial3d(handle.clone()));
             }
             continue;
         }
@@ -629,16 +711,16 @@ pub fn prepare_forest(
             "Woodland earth"
                 | "Meadow grasses"
                 | "Wildflowers"
-                | "Distant needles"
                 | "shrub_02"
                 | "shrub_03"
                 | "grass_medium_01"
                 | "fern_02"
         );
-        if skip_shadow {
-            commands.entity(entity).insert(NotShadowCaster);
-        }
-        let foliage = skip_shadow || matches!(name.0.as_str(), "Needle clusters" | "Leaf sprays");
+        let foliage = skip_shadow
+            || matches!(
+                name.0.as_str(),
+                "Distant needles" | "Needle clusters" | "Leaf sprays"
+            );
         let ground = name.0 == "Woodland earth";
         if !foliage && !matches!(name.0.as_str(), "Dark bark" | "Scots pine") {
             continue;
@@ -646,6 +728,11 @@ pub fn prepare_forest(
         let Some(mut base) = materials.get_mut(&mat.0) else {
             continue;
         };
+        if skip_shadow || (name.0 == "Distant needles" && far_silhouette(&base)) {
+            commands.entity(entity).insert(NotShadowCaster);
+        } else if name.0 == "Distant needles" {
+            commands.entity(entity).insert(PineCrown);
+        }
         if foliage {
             base.reflectance = 0.14;
         }

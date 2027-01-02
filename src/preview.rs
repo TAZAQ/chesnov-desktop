@@ -243,6 +243,87 @@ fn peek_views() {
     capture_views(&mut app, &handle, size, views);
 }
 
+#[test]
+#[ignore = "check the pine crown shadow on the sand beside the lower stairs"]
+fn check_pine_shadows() {
+    use bevy::{
+        gltf::{GltfMaterialName, GltfMeshName},
+        light::NotShadowCaster,
+    };
+    use image::GenericImageView;
+
+    let (mut app, handle) = loaded_offscreen();
+    let world = app.world_mut();
+    let (mut flat, mut near, mut far) = (0, 0, 0);
+    for (mesh, material, transform, skipped) in world
+        .query::<(
+            &GltfMeshName,
+            &GltfMaterialName,
+            &GlobalTransform,
+            Has<NotShadowCaster>,
+        )>()
+        .iter(world)
+    {
+        if mesh.starts_with("Far spruce ") {
+            assert!(skipped, "flat background tree casts a shadow");
+            flat += 1;
+        } else if material.0 == "Distant needles" {
+            let root = transform.translation().xz();
+            if root.length() > 35. {
+                assert!(skipped, "distant crown casts a shadow at {root}");
+            }
+            if skipped {
+                far += 1;
+            } else {
+                near += 1;
+            }
+        }
+    }
+    println!("Pine crowns: {near} casting, {far} skipped, {flat} flat meshes");
+    assert!(flat > 0 && near > 0 && far > near);
+
+    let mut walk = world.resource_mut::<Walk>();
+    walk.wind = false;
+    walk.hud = false;
+    walk.position = Vec2::new(-9.05, -8.85);
+    let delta = Vec3::new(-7.7, -4.4, -10.35) - walk.camera().translation;
+    walk.yaw = (-delta.x).atan2(-delta.z);
+    walk.pitch = delta.y.atan2(delta.xz().length());
+    for _ in 0..16 {
+        app.update();
+    }
+    let frame = snapshot(&mut app, &handle)
+        .try_into_dynamic()
+        .unwrap()
+        .into_rgb8();
+    // Sample sunlit sand and the crown to the left of the trunk at the same depth.
+    let green = |x: u32| {
+        let patch = image::imageops::crop_imm(&frame, SIZE.x * x / 100, SIZE.y / 2, 128, 128);
+        patch.pixels().map(|(_, _, p)| u32::from(p[1])).sum::<u32>() / (128 * 128)
+    };
+    let (sun, crown) = (green(41), green(60));
+    println!("Sand {sun}, pine crown {crown}");
+    assert!(sun > crown + 35, "sand {sun}, pine crown {crown}");
+
+    // At low angles trees beyond the buildings shade the beach too.
+    use walk::Light::{Dawn, Day, Sunset};
+    for light in [Dawn, Sunset, Day] {
+        app.world_mut().resource_mut::<Walk>().light = light;
+        app.update();
+        let world = app.world_mut();
+        let count = world
+            .query_filtered::<Entity, (With<scene::PineCrown>, Without<NotShadowCaster>)>()
+            .iter(world)
+            .count();
+        println!("{light:?}: {count} casting");
+        if light == Day {
+            assert_eq!(count, near);
+        } else {
+            assert!(count > near && count < near + far);
+        }
+    }
+}
+
 // Keep the GPU scene between edits, but submit no frames while idle.
 fn watch_views() {
     use std::fs;
@@ -668,14 +749,16 @@ pub(crate) fn render_with(
     let mut previous = None;
     app.sub_app_mut(RenderApp).add_systems(
         Render,
-        (move |device: Res<RenderDevice>, queue: Res<RenderQueue>| {
+        (move |device: Res<RenderDevice>, queue: Res<RenderQueue>, probe: Res<timings::Probe>| {
             if let Some(submission) = previous.replace(queue.submit([])) {
+                probe.poll_started();
                 device
                     .poll(PollType::Wait {
                         submission_index: Some(submission),
                         timeout: Some(Duration::from_secs(30)),
                     })
                     .expect("previous GPU frame did not finish");
+                probe.poll_finished();
             }
         })
         .in_set(RenderSystems::Cleanup),
@@ -1775,6 +1858,20 @@ fn measure_hike() {
     app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
         Duration::from_secs_f64(1. / 60.),
     ));
+    let light = preview_light();
+    if light != walk::Light::Day {
+        // Use the normal lamp state and let the new lighting settle off the clock.
+        let mut eye = app.world_mut().resource_mut::<Walk>();
+        while eye.light != light {
+            eye.next_light();
+        }
+        for _ in 0..48 {
+            app.update();
+        }
+    }
+    let eye = app.world().resource::<Walk>();
+    assert_eq!(eye.light, light);
+    println!("Hike {light:?}, lamp {}, {SIZE}", eye.lit);
     let route = excursion();
     let mut csv = String::from(
         "pass,frame,x,z,milliseconds,main_ms,render_ms,gpu_ms,pending,meshes,images\n",

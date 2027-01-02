@@ -143,7 +143,10 @@ fn setup(app: &mut App, rules: RoomRules) {
     lift::panel::install(app);
     app.add_systems(
         PostUpdate,
-        scene::anchor_shadows
+        (
+            scene::anchor_shadows,
+            scene::pine_shadows.run_if(resource_exists::<scene::ForestReady>),
+        )
             .after(bevy::light::cascade::build_directional_light_cascades)
             .before(bevy::light::update_directional_light_frusta),
     );

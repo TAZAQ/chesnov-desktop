@@ -17,7 +17,10 @@ use bevy::{
     core_pipeline::tonemapping::Tonemapping,
     light::{NotShadowCaster, Skybox},
     mesh::MeshVertexBufferLayoutRef,
-    pbr::{MaterialPipeline, MaterialPipelineKey, ScreenSpaceReflections},
+    pbr::{
+        ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+        MaterialPipeline, MaterialPipelineKey, MeshPipelineKey, ScreenSpaceReflections,
+    },
     prelude::*,
     render::render_resource::{
         AsBindGroup, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
@@ -134,6 +137,34 @@ impl Material for Water {
     }
 }
 
+// Bevy skips SSAO on transparent surfaces. The sand blend sits just 1.5 mm
+// above the same terrain, so it can share the depth pass's occlusion. Without
+// it the opaque sand has a bright outline wherever it falls in shadow.
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug, Default)]
+pub struct SandBlend {}
+
+pub type SandFringe = ExtendedMaterial<StandardMaterial, SandBlend>;
+
+impl MaterialExtension for SandBlend {
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if key
+            .mesh_key
+            .contains(MeshPipelineKey::SCREEN_SPACE_AMBIENT_OCCLUSION)
+            && let Some(fragment) = &mut descriptor.fragment
+        {
+            fragment
+                .shader_defs
+                .push("SCREEN_SPACE_AMBIENT_OCCLUSION".into());
+        }
+        Ok(())
+    }
+}
+
 // One transparent pass over both the trees and their reflection. The depth
 // buffer still hides it behind the headlands, foreground and nearby water.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -181,6 +212,7 @@ pub fn install(app: &mut App) {
     app.add_plugins((
         MaterialPlugin::<Water>::default(),
         MaterialPlugin::<BankMist>::default(),
+        MaterialPlugin::<SandFringe>::default(),
     ))
     .add_systems(
         Update,

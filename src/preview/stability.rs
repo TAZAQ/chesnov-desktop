@@ -210,3 +210,41 @@ fn check_reflections() {
         "flickering or frozen reflections: {unstable:?}"
     );
 }
+
+#[test]
+#[ignore = "check the sand seam in the gazebo shadow at 3440 x 1440"]
+fn sand_in_shadow() {
+    use image::GenericImageView;
+
+    let (mut app, handle) = loaded_offscreen();
+    *app.world_mut().resource_mut::<Walk>() = Walk {
+        position: Vec2::new(-11.42, -14.26),
+        yaw: 2.43,
+        pitch: 0.05,
+        hud: false,
+        wind: false,
+        ..default()
+    };
+    for _ in 0..28 {
+        app.update();
+    }
+    let frame = snapshot(&mut app, &handle)
+        .try_into_dynamic()
+        .unwrap()
+        .into_rgb8();
+    // Both strips lie in the same shadow, just below the lantern. Average
+    // across the grains on either side of the opaque/transparent boundary.
+    let green = |y| {
+        frame
+            .view(1140, y, 140, 20)
+            .pixels()
+            .map(|(_, _, p)| u32::from(p[1]))
+            .sum::<u32>() as f32
+            / (140. * 20.)
+    };
+    let (edge, sand) = (green(1316), green(1368));
+    let contrast = (edge - sand).abs() / sand;
+    println!("Sand fringe {edge:.1}, opaque sand {sand:.1}, contrast {contrast:.3}");
+    assert!((60.0..145.0).contains(&sand), "expected sand in shade");
+    assert!(contrast < 0.06, "sand seam under the gazebo");
+}
