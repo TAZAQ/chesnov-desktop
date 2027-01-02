@@ -29,6 +29,7 @@ impl Gesture {
     pub(super) fn poll(
         &mut self,
         keys: &ButtonInput<KeyCode>,
+        lamp: &crate::LampRules,
         dt: f32,
         action: Option<Action>,
         secondary: Option<Entity>,
@@ -51,7 +52,12 @@ impl Gesture {
         if !down {
             return keys.just_released(KeyCode::KeyE).then_some(first);
         }
-        if elapsed + dt >= 0.23 {
+        let held = if first == Action::Light {
+            (lamp.held)(elapsed + dt)
+        } else {
+            elapsed + dt >= 0.23
+        };
+        if held {
             return Some(if first == Action::Leave {
                 Action::Work
             } else {
@@ -67,6 +73,7 @@ impl Hands {
     pub(super) fn resolve(
         &self,
         walk: &Walk,
+        rules: &crate::RoomRules,
         hit: Option<&Grip>,
         objects: &Query<&Object>,
         bodies: &Bodies,
@@ -76,7 +83,7 @@ impl Hands {
         if walk.opening.is_some() || self.busy() {
             return None;
         }
-        if hit.is_none() && crate::sauna::at_heater(walk) {
+        if hit.is_none() && crate::sauna::at_heater(walk, rules) {
             return Some(Steam);
         }
         if walk.rest.is_some() {
@@ -123,10 +130,10 @@ impl Hands {
         if walk.action().is_some() {
             return Some(Furniture);
         }
-        if walk.can_reach_lamp() {
+        if walk.can_reach_lamp(&rules.lamp) {
             return Some(Light);
         }
-        if crate::home::near(walk).is_some() {
+        if crate::home::near(walk, rules).is_some() {
             return Some(Door);
         }
         if walk.can_work_standing() {
@@ -173,30 +180,55 @@ impl Hands {
 mod tests {
     use super::*;
     #[test]
+    fn longer_lamp_hold_leaves_furniture_unchanged() {
+        let mut rules = crate::interactions::RULES.lamp;
+        rules.held = |seconds| seconds >= 0.28;
+        for action in [Action::Light, Action::Furniture] {
+            let mut gesture = Gesture::default();
+            let mut keys = ButtonInput::default();
+            let target = Some(Entity::PLACEHOLDER);
+            let mut poll =
+                |k: &ButtonInput<KeyCode>, dt| gesture.poll(k, &rules, dt, Some(action), target);
+            keys.press(KeyCode::KeyE);
+            assert_eq!(poll(&keys, 0.), None);
+            keys.clear();
+            let held = poll(&keys, 0.25);
+            keys.release(KeyCode::KeyE);
+            let tap = poll(&keys, 0.);
+            if action == Action::Light {
+                assert_eq!((held, tap), (None, Some(Action::Light)));
+            } else {
+                assert_eq!((held, tap), (Some(Action::Move), None));
+            }
+        }
+    }
+
+    #[test]
     fn tap_and_hold_are_exclusive_and_cannot_switch_targets() {
         let mut g = Gesture::default();
         let mut k = ButtonInput::default();
+        let lamp = &crate::interactions::RULES.lamp;
         let chair = Some(Entity::PLACEHOLDER);
         let use_chair = Some(Action::Furniture);
         for duration in [0.1, 0.3] {
             k.press(KeyCode::KeyE);
-            assert_eq!(g.poll(&k, 0.01, use_chair, chair), None);
+            assert_eq!(g.poll(&k, lamp, 0.01, use_chair, chair), None);
             k.clear();
             assert_eq!(
-                g.poll(&k, duration, use_chair, chair),
+                g.poll(&k, lamp, duration, use_chair, chair),
                 (duration > 0.23).then_some(Action::Move)
             );
             k.release(KeyCode::KeyE);
             assert_eq!(
-                g.poll(&k, 0.01, use_chair, chair),
+                g.poll(&k, lamp, 0.01, use_chair, chair),
                 (duration < 0.23).then_some(Action::Furniture)
             );
             k.clear();
         }
         k.press(KeyCode::KeyE);
-        g.poll(&k, 0.01, use_chair, chair);
+        g.poll(&k, lamp, 0.01, use_chair, chair);
         k.clear();
         k.release(KeyCode::KeyE);
-        assert_eq!(g.poll(&k, 0.1, Some(Action::Door), None), None);
+        assert_eq!(g.poll(&k, lamp, 0.1, Some(Action::Door), None), None);
     }
 }

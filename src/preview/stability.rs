@@ -110,7 +110,7 @@ fn check_surfaces() {
 fn check_reflections() {
     use bevy::time::TimeUpdateStrategy;
     const N: usize = 35;
-    let (mut app, handle) = loaded_profile(None, WORLD_SIZE);
+    let (mut app, handle) = loaded_offscreen();
     app.insert_resource(Time::<Virtual>::default());
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1. / 60.,

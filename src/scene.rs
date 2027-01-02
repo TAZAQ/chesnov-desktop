@@ -798,6 +798,7 @@ pub fn loaded(
 }
 
 pub fn switch_light(
+    rules: Res<crate::RoomRules>,
     walk: Res<Walk>,
     bulb: Option<Res<Bulb>>,
     mut light: Single<&mut SpotLight>,
@@ -808,7 +809,7 @@ pub fn switch_light(
     let Some(bulb) = bulb else {
         return;
     };
-    let intensity = if walk.lit { 11200. } else { 0. };
+    let intensity = (rules.lamp.intensity)(walk.lit);
     let day = walk.light == Light::Day;
     if *previous != Some(day) || bulb.is_added() {
         for (handle, glow) in &bulb.covers {

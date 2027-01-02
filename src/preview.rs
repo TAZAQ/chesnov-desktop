@@ -193,10 +193,17 @@ fn input_only_moves_and_grabs_the_cursor_when_focused() {
     );
 }
 
-// The POC uses one native 21:9 target for rendering, timing and capture.
-const SIZE: UVec2 = UVec2::new(5120, 2160);
-const WORLD_SIZE: UVec2 = UVec2::new(3440, 1440);
-const PILOT: UVec2 = UVec2::new(1920, 810);
+// Keep the offscreen camera, input coordinates and benchmarks at one resolution.
+pub(crate) const SIZE: UVec2 = UVec2::new(3440, 1440);
+const PILOT: UVec2 = UVec2::new(SIZE.x / 2, SIZE.y / 2);
+
+pub(crate) fn window() -> Window {
+    Window {
+        focused: true,
+        resolution: SIZE.into(),
+        ..default()
+    }
+}
 
 // Only scouting shots can run smaller. Measurements always use SIZE.
 fn preview_size() -> UVec2 {
@@ -520,7 +527,7 @@ fn measure_lake() {
     use crate::walk::Light::*;
     use std::fmt::Write;
 
-    let (mut app, handle) = start_game_at(false, WORLD_SIZE);
+    let (mut app, handle) = after_opening();
     app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
         Duration::from_secs_f64(1. / 60.),
     ));
@@ -618,7 +625,7 @@ fn render_target(
         with_event_loop,
         synchronous_pipeline_compilation,
         size,
-        setup,
+        |app| setup(app, crate::interactions::RULES),
     )
 }
 
@@ -830,7 +837,7 @@ fn measure_pacing() {
 
 // Repeated warm-to-cold comparisons keep the first frame and GPU wait in the sample.
 #[test]
-#[ignore = "cold frame latency at native 5120 x 2160"]
+#[ignore = "cold frame latency"]
 fn measure_wakes() {
     use bevy::render::{render_resource::PollType, renderer::RenderDevice};
     let (mut app, _image) = loaded_offscreen();
@@ -895,7 +902,7 @@ fn measure_wakes() {
 }
 
 #[test]
-#[ignore = "measure portal culling at 5120 x 2160"]
+#[ignore = "measure portal culling"]
 fn measure_portal() {
     use bevy::camera::visibility::VisibleEntities;
     let (mut app, handle) = loaded_offscreen();
@@ -970,16 +977,14 @@ fn measure_portal() {
 }
 
 #[test]
-#[ignore = "exercise startup, asynchronous scene loading and camera handoff at 5120 x 2160"]
+#[ignore = "exercise startup, asynchronous scene loading and camera handoff"]
 fn measure_opening() {
     // Match the executable's default asynchronous pipeline compilation.
     let (mut app, _target) = render_target(false, false, SIZE);
     app.insert_resource(walk::begin());
     app.world_mut().spawn(Window {
-        focused: true,
         visible: false,
-        resolution: (SIZE.x, SIZE.y).into(),
-        ..default()
+        ..window()
     });
     app.add_systems(Update, walk::opening.before(present));
     pacing::install(&mut app);
@@ -1048,7 +1053,7 @@ fn measure_opening() {
 // Match the recorded path. Keep relative motion in the image, freeze the wind,
 // and sample the same area just to the left of the central mullions.
 #[test]
-#[ignore = "track outdoor shade and measure glazing at 5120 x 2160"]
+#[ignore = "track outdoor shade and measure glazing"]
 fn check_passage() {
     let (mut app, handle) = loaded_offscreen();
     app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
@@ -1077,8 +1082,9 @@ fn check_passage() {
         let cascades = layers.cascades.values().next().unwrap();
         let projection = cascades.last().unwrap().clip_from_world;
         assert_eq!(*fixed.get_or_insert(projection), projection);
-        let tile = frame.crop_imm(1300, 426, 1248, 810).into_rgb8();
-        let green = tile.pixels().map(|p| u64::from(p[1])).sum::<u64>() as f64 / (1248. * 810.);
+        let tile = frame.crop_imm(880, 284, 832, 540).into_rgb8();
+        let green = tile.pixels().map(|p| u64::from(p[1])).sum::<u64>() as f64
+            / f64::from(tile.width() * tile.height());
         luma.push(green);
         tile.save(format!("{out}/step-{step:02}.png")).unwrap();
     }
@@ -1115,15 +1121,15 @@ fn check_passage() {
             .into_rgb8();
         frame.save(format!("{out}/dusk-{show}.png")).unwrap();
         let mut sums = [0u64; 2];
-        for (sum, left) in sums.iter_mut().zip([450, 3940]) {
-            for y in 540..1030 {
-                for x in left..left + 730 {
+        for (sum, left) in sums.iter_mut().zip([313, 2640]) {
+            for y in 360..687 {
+                for x in left..left + 487 {
                     let [r, g, b] = frame.get_pixel(x, y).0;
                     *sum += u64::from(r) + 2 * u64::from(g) + u64::from(b);
                 }
             }
         }
-        levels.push(sums.map(|v| v as f64 / (4. * 490. * 730.)));
+        levels.push(sums.map(|v| v as f64 / (4. * 327. * 487.)));
     }
     println!(
         "Dusk panes with glass {:.2?}, without {:.2?}",
@@ -1295,13 +1301,13 @@ fn render_walkthrough() {
                     walk.look(Vec2::new(0.0, 0.15));
                     walk.walk(Vec2::NEG_X, 1.68 / 3.);
                     walk.walk(Vec2::NEG_Y, 1.94 / 3.);
-                    assert!(walk.can_reach_lamp());
+                    assert!(walk.can_reach_lamp(&crate::interactions::RULES.lamp));
                     assert!(!walk.lit);
-                    walk.interact();
+                    walk.interact(&crate::interactions::RULES.lamp);
                     assert!(walk.lit);
                 }
                 "dark" => {
-                    walk.interact();
+                    walk.interact(&crate::interactions::RULES.lamp);
                     assert!(!walk.lit);
                 }
                 "deck" => {
@@ -1365,7 +1371,7 @@ fn render_walkthrough() {
                         ..default()
                     };
                     if name == "read-screen" {
-                        walk.interact();
+                        walk.interact(&crate::interactions::RULES.lamp);
                         assert!(walk.inspecting);
                         for _ in 0..30 {
                             walk.focus_step(1. / 60.);
@@ -1547,11 +1553,11 @@ fn render_walkthrough() {
             // The old cut-off hillside exposed large solid patches below the horizon.
             let mut detailed = 0;
             let mut green = 0;
-            for x in (1840..3280).step_by(96) {
-                for y in (576..2016).step_by(96) {
+            for x in (1240..2200).step_by(64) {
+                for y in (384..1344).step_by(64) {
                     let (mut lo, mut hi) = (u8::MAX, 0);
-                    for i in x..x + 96 {
-                        for j in y..y + 96 {
+                    for i in x..x + 64 {
+                        for j in y..y + 64 {
                             let [r, g, b] = rgb.get_pixel(i, j).0;
                             lo = lo.min(g);
                             hi = hi.max(g);
@@ -1561,19 +1567,19 @@ fn render_walkthrough() {
                     detailed += i32::from(hi - lo > 6);
                 }
             }
-            println!("{name} detailed tiles {detailed}/225, green pixels {green}/2073600");
+            println!("{name} detailed tiles {detailed}/225, green pixels {green}/921600");
             assert!(detailed > 190, "missing terrain in {name}");
-            assert!(green > 155_520, "missing vegetation in {name}");
+            assert!(green > 69_120, "missing vegetation in {name}");
         }
         if name == "monitor" {
             // A cropped UV rectangle used to hide the blue taskbar.
-            let blue = (2368..2860)
+            let blue = (1592..1920)
                 .filter(|&x| {
-                    let [r, _, b] = rgb.get_pixel(x, 1169).0;
+                    let [r, _, b] = rgb.get_pixel(x, 779).0;
                     b.saturating_sub(r) > 77
                 })
                 .count();
-            assert!(blue > 384, "check the monitor texture coordinates");
+            assert!(blue > 256, "check the monitor texture coordinates");
         }
         if matches!(name, "studio" | "evening" | "left") {
             let w = app.world_mut();
@@ -1606,9 +1612,9 @@ fn render_walkthrough() {
         if matches!(name, "lounge" | "evening") {
             // Same view through the window at both times of day.
             // Average an area so that a single branch can't mask the sky.
-            let red: u32 = (600..970)
+            let red: u32 = (400..647)
                 .map(|y| {
-                    (2128..2452)
+                    (1432..1648)
                         .map(|x| u32::from(rgb.get_pixel(x, y)[0]))
                         .sum::<u32>()
                 })
@@ -1625,20 +1631,20 @@ fn render_walkthrough() {
             assert_eq!(spot.intensity > 0., name == "light");
             // Same desk patch in both frames, below the shade and above the HUD.
             let mut red = 0u32;
-            for y in 1392..1776 {
-                for x in 1768..2704 {
+            for y in 928..1184 {
+                for x in 1192..1816 {
                     red += u32::from(rgb.get_pixel(x, y)[0]);
                 }
             }
             println!(
                 "{name}: average desk red channel = {:.2}",
-                red as f64 / (936. * 384.)
+                red as f64 / (624. * 256.)
             );
             if name == "light" {
                 light_on = red;
             } else {
                 assert!(
-                    red + 936 * 384 * 3 < light_on,
+                    red + 624 * 256 * 3 < light_on,
                     "no visible change on the desk"
                 );
             }
@@ -1737,22 +1743,12 @@ fn film_visits_the_beach_and_returns_the_sandals() {
 }
 
 fn after_opening() -> (App, Handle<Image>) {
-    start_game(false)
-}
-
-fn start_game(skip: bool) -> (App, Handle<Image>) {
-    start_game_at(skip, SIZE)
-}
-
-fn start_game_at(skip: bool, size: UVec2) -> (App, Handle<Image>) {
     // Match startup, GPU warmup and asynchronous pipeline creation in the EXE.
-    let (mut app, handle) = render_target(false, false, size);
+    let (mut app, handle) = render_target(false, false, SIZE);
     app.insert_resource(walk::begin());
     app.world_mut().spawn(Window {
-        focused: true,
         visible: false,
-        resolution: (size.x, size.y).into(),
-        ..default()
+        ..window()
     });
     app.add_systems(Update, walk::opening.before(present));
     pacing::install(&mut app);
@@ -1766,21 +1762,16 @@ fn start_game_at(skip: bool, size: UVec2) -> (App, Handle<Image>) {
     app.update();
     while app.world().resource::<Walk>().opening.is_some() {
         assert!(Instant::now() < deadline);
-        if skip {
-            app.world_mut()
-                .resource_mut::<ButtonInput<KeyCode>>()
-                .press(KeyCode::KeyW);
-        }
         app.update();
     }
     (app, handle)
 }
 
 #[test]
-#[ignore = "two continuous round trips after the opening, at 3440 x 1440"]
+#[ignore = "two continuous round trips after the opening"]
 fn measure_hike() {
     use std::fmt::Write;
-    let (mut app, _target) = start_game_at(false, WORLD_SIZE);
+    let (mut app, _target) = after_opening();
     app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
         Duration::from_secs_f64(1. / 60.),
     ));
@@ -1871,7 +1862,7 @@ fn record_garden(app: &mut App, handle: &Handle<Image>) {
             "-c:a",
             "pcm_s16le",
             "-vf",
-            "scale=2560:1080:flags=lanczos:out_color_matrix=bt709:out_range=tv,format=yuv420p",
+            "scale=-2:1080:flags=lanczos:out_color_matrix=bt709:out_range=tv,format=yuv420p",
             "-color_primaries",
             "bt709",
             "-colorspace",
@@ -1971,7 +1962,7 @@ fn record_garden(app: &mut App, handle: &Handle<Image>) {
 // Match the camera, time step, materials and draw distance. Reverse the order
 // every other pair so an increase in temperature doesn't favour the first mode.
 #[test]
-#[ignore = "compare static and wind shaders at 5120 x 2160"]
+#[ignore = "compare static and wind shaders"]
 fn measure_wind() {
     use bevy::time::TimeUpdateStrategy;
     use std::fmt::Write;
@@ -2104,7 +2095,7 @@ fn rotate(app: &mut App, frames: usize) {
 }
 
 #[test]
-#[ignore = "measure the room, terrace and canopy at native 5120 x 2160"]
+#[ignore = "measure the room, terrace and canopy"]
 fn measure_displays() {
     use walk::Light::*;
     let (mut app, handle) = loaded_offscreen();
@@ -2318,7 +2309,7 @@ fn measure_mod_frames() {
                 .try_into_dynamic()
                 .unwrap()
                 .into_rgb8();
-            assert_eq!(img.dimensions(), (5120, 2160));
+            assert_eq!(img.dimensions(), SIZE.into());
             img.save(format!("target/preview/mod-{}.png", labels[index]))
                 .unwrap();
             saved[index] = true;

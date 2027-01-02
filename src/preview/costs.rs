@@ -57,10 +57,10 @@ fn configure(
 }
 
 #[test]
-#[ignore = "isolate rendering costs at 3440 x 1440"]
+#[ignore = "isolate rendering costs"]
 fn measure_costs() {
     use Case::*;
-    let (mut app, _target) = start_game_at(false, WORLD_SIZE);
+    let (mut app, _target) = after_opening();
     app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
         Duration::ZERO,
     ))

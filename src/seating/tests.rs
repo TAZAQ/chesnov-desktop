@@ -3,8 +3,12 @@ use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
 use std::time::Duration;
 
 fn aim(w: &mut Walk, from: Vec2, at: Vec3) {
+    aim_at_height(w, from, walk::EYE, at);
+}
+
+fn aim_at_height(w: &mut Walk, from: Vec2, eye: f32, at: Vec3) {
     w.position = from;
-    w.eye = walk::EYE;
+    w.eye = eye;
     w.hud = false;
     let d = at - w.camera().translation;
     w.yaw = yaw(d.xz());
@@ -151,11 +155,7 @@ fn standing_starts_above_110_and_respects_an_occupied_chair() {
 fn check_standing() {
     use KeyCode::*;
     let (mut app, handle) = crate::preview::loaded_offscreen();
-    app.world_mut().spawn(Window {
-        focused: true,
-        resolution: (5120, 2160).into(),
-        ..default()
-    });
+    app.world_mut().spawn(crate::preview::window());
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1. / 30.,
     )));
@@ -195,9 +195,7 @@ fn check_standing() {
         let target = desk.pose.transform_point(Vec3::new(1.09, 0.731, 0.524));
         let mut cam = app.world_mut().resource_mut::<Walk>();
         let from = target + Vec3::new(0.253, 0.018, 0.086);
-        aim(&mut cam, from.xz(), target);
-        cam.eye = from.y;
-        cam.pitch = (target.y - from.y).atan2((target - from).xz().length());
+        aim_at_height(&mut cam, from.xz(), from.y, target);
         shot(app, &handle, name);
     };
     at(&mut app, front, desk.monitor());
@@ -274,9 +272,9 @@ fn check_standing() {
 }
 
 #[test]
-#[ignore = "exercise the office chair's fabric LOD at 5120 x 2160"]
+#[ignore = "exercise the office chair's fabric LOD"]
 fn check_chair_weave() {
-    use bevy::{camera::visibility::VisibilityRange, gltf::GltfMaterialName};
+    use bevy::{camera::visibility::VisibleEntities, gltf::GltfMaterialName};
 
     let (mut app, handle) = crate::preview::loaded_offscreen();
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
@@ -291,34 +289,43 @@ fn check_chair_weave() {
     *app.world_mut().get_mut::<Transform>(seat).unwrap() = Transform::from_translation(center)
         .with_rotation(Quat::from_rotation_y(std::f32::consts::PI + 0.56));
     app.world_mut().resource_mut::<Walk>().wind = false;
-    for (distance, expected) in [(0.63, (2, 0)), (1.43, (2, 1)), (8.95, (0, 1))] {
-        at(
-            &mut app,
+    // Sample the 4-6 px fade at backrest height, then return to the standing view.
+    for (distance, eye, expected) in [
+        (0.45, 0.82, (2, 0)),
+        (1., 0.82, (2, 1)),
+        (8.95, walk::EYE, (0, 1)),
+    ] {
+        aim_at_height(
+            &mut app.world_mut().resource_mut::<Walk>(),
             Vec2::new(center.x, center.z - distance),
+            eye,
             center + Vec3::Y * 0.65,
         );
+        frames(&mut app, 5);
         let world = app.world_mut();
+        // ViewVisibility can also be set by other views, including shadows.
+        let meshes = world
+            .query_filtered::<&VisibleEntities, With<IsDefaultUiCamera>>()
+            .single(world)
+            .unwrap();
         let mut visible = (0, 0);
-        for (mat, vis) in world
-            .query_filtered::<(&GltfMaterialName, &ViewVisibility), With<VisibilityRange>>()
-            .iter(world)
+        for mat in meshes
+            .iter(std::any::TypeId::of::<Mesh3d>())
+            .filter_map(|&id| world.get::<GltfMaterialName>(id))
         {
-            if vis.get() {
-                match mat.0.as_str() {
-                    "Chair warp" | "Chair weft" => visible.0 += 1,
-                    "Chair weave" => visible.1 += 1,
-                    _ => {}
-                }
+            match mat.0.as_str() {
+                "Chair warp" | "Chair weft" => visible.0 += 1,
+                "Chair weave" => visible.1 += 1,
+                _ => {}
             }
         }
         assert_eq!(visible, expected, "camera offset {distance}");
     }
 
     // Hold the original distant three-quarter view. Measure temporal
-    // brightness range on a 30 x 48 patch inside the backrest, away from
-    // the frame and badge. Bare threads averaged ~10 levels per pixel.
+    // brightness range inside the backrest, away from the frame and badge.
     frames(&mut app, 40);
-    let mut bounds = [(255_u8, 0_u8); 30 * 48];
+    let mut bounds = [(255_u8, 0_u8); 20 * 32];
     for i in 0..10 {
         if i % 2 == 0 {
             app.update();
@@ -326,7 +333,7 @@ fn check_chair_weave() {
         let patch = crate::preview::snapshot(&mut app, &handle)
             .try_into_dynamic()
             .unwrap()
-            .crop_imm(2518, 1013, 30, 48)
+            .crop_imm(1692, 675, 20, 32)
             .to_luma8();
         for ((lo, hi), value) in bounds.iter_mut().zip(patch.as_raw()) {
             *lo = (*lo).min(*value);
@@ -363,7 +370,8 @@ fn monitor_fits_even_on_a_narrow_window() {
     let at = seat.dock(&w).unwrap();
     seated(seat, at, Vec2::ZERO, true, &w).apply(&mut w);
     let corners = w.room.desk.unwrap().framing(w.camera().translation);
-    for aspect in [1., 1.6, 16. / 9., 5120. / 2160., 32. / 9.] {
+    let size = crate::preview::SIZE.as_vec2();
+    for aspect in [1., 1.6, 16. / 9., size.x / size.y, 32. / 9.] {
         let coverage = corners / Vec2::new(aspect, 1.) / (w.lens(aspect) * 0.5).tan();
         assert!(
             coverage.max_element() <= 0.861 && coverage.max_element() > 0.82,
@@ -407,7 +415,7 @@ fn shot(app: &mut App, handle: &Handle<Image>, name: &str) {
         .try_into_dynamic()
         .unwrap()
         .into_rgb8();
-    assert_eq!(image.dimensions(), (5120, 2160));
+    assert_eq!(image.dimensions(), crate::preview::SIZE.into());
     image.save(format!("target/preview/{name}.png")).unwrap();
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1. / 30.,
@@ -434,8 +442,9 @@ fn check_screen(app: &mut App) {
             let uv = cam
                 .world_to_viewport(t, desk.monitor() + Vec3::new(x, y, 0.0447))
                 .unwrap();
+            let relative = uv / crate::preview::SIZE.as_vec2();
             assert!(
-                uv.x > 250. && uv.x < 4870. && uv.y > 105. && uv.y < 2055.,
+                relative.min_element() > 0.049 && relative.max_element() < 0.951,
                 "screen at {uv:?}, height {}",
                 desk.extension()
             );
@@ -479,14 +488,10 @@ fn track_lift(app: &mut App) {
 }
 
 #[test]
-#[ignore = "sunbed E interaction, beach props and evening light at 5120 x 2160"]
+#[ignore = "sunbed E interaction, beach props and evening light"]
 fn check_beach() {
     let (mut app, handle) = crate::preview::loaded_offscreen();
-    app.world_mut().spawn(Window {
-        focused: true,
-        resolution: (5120, 2160).into(),
-        ..default()
-    });
+    app.world_mut().spawn(crate::preview::window());
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1. / 30.,
     )));
@@ -617,11 +622,7 @@ fn check_beach() {
 #[ignore = "drive real furniture, monitor framing, both pavilion exits and demo shutdown"]
 fn check_seating() {
     let (mut app, handle) = crate::preview::loaded_offscreen();
-    app.world_mut().spawn(Window {
-        focused: true,
-        resolution: (5120, 2160).into(),
-        ..default()
-    });
+    app.world_mut().spawn(crate::preview::window());
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1. / 30.,
     )));

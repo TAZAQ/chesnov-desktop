@@ -150,7 +150,7 @@ fn settle(app: &mut App) {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "render an actual book and reopen a marked spread at 5120 x 2160"]
+#[ignore = "render an actual book and reopen a marked spread"]
 fn read_spread() {
     use crate::{handling::Hands, library::Book};
     let path = std::env::var_os("CHESNOV_TEST_PDF")
@@ -168,11 +168,7 @@ fn read_spread() {
         1. / 30.,
     )));
     app.insert_resource(lib);
-    app.world_mut().spawn(Window {
-        focused: true,
-        resolution: (5120, 2160).into(),
-        ..default()
-    });
+    app.world_mut().spawn(crate::preview::window());
     let start = Instant::now();
     let id = loop {
         app.update();
@@ -354,11 +350,11 @@ fn read_spread() {
         .try_into_dynamic()
         .unwrap()
         .into_rgb8();
-    assert_eq!(frame.dimensions(), (5120, 2160));
+    assert_eq!(frame.dimensions(), crate::preview::SIZE.into());
     fs::create_dir_all("target/preview").unwrap();
     frame.save("target/preview/reader-open.png").unwrap();
     if std::env::var_os("CHESNOV_READER_RESIZE").is_some() {
-        for (width, height) in [(1280, 800), (2560, 1378), (5120, 2160)] {
+        for (width, height) in [(1280, 800), (2560, 1378), crate::preview::SIZE.into()] {
             let w = app.world_mut();
             w.resource_mut::<Assets<Image>>()
                 .get_mut(&handle)

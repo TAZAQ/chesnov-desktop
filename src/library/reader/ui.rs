@@ -26,42 +26,50 @@ impl UiMaterial for Spread {
     }
 }
 
+fn spread_rect(center: Vec2, page: Vec2) -> Rect {
+    Rect::from_center_size(center, page * Vec2::new(2.088, 1.08))
+}
+
 #[cfg(test)]
 #[test]
-#[ignore = "render only the book silhouette at 5120 x 2160"]
+#[ignore = "render only the book silhouette at the target resolution"]
 fn reader_edge() {
-    let (mut app, handle) =
-        crate::preview::render_with(false, true, UVec2::new(5120, 2160), |app| {
-            super::install_paper(app);
-            let w = app.world_mut();
-            w.spawn((
-                Camera3d::default(),
-                IsDefaultUiCamera,
-                Camera {
-                    clear_color: ClearColorConfig::Custom(Color::BLACK),
-                    ..default()
-                },
-            ));
-            // A one-pixel footnote rule must keep its baseline across the page.
-            let mut page = image::RgbaImage::from_pixel(1300, 1844, image::Rgba([255; 4]));
-            for x in 0..page.width() {
-                page.put_pixel(x, 1400, image::Rgba([0, 0, 0, 255]));
-            }
-            let white = w.resource_mut::<Assets<Image>>().add(Image::from_dynamic(
-                page.into(),
-                true,
-                default(),
-            ));
-            let material = w.resource_mut::<Assets<Spread>>().add(Spread {
-                motion: Vec4::new(1., 1., 0., 0.),
-                stacks: Vec4::splat(0.012),
-                l: white.clone(),
-                r: white.clone(),
-                front: white.clone(),
-                back: white,
-            });
-            w.spawn((node(area(1203., 84., 2714., 1992.)), MaterialNode(material)));
+    let size = crate::preview::SIZE;
+    let page_extent = page_size(size.as_vec2(), 0.707);
+    let raster = page_extent.round().as_uvec2();
+    let rule = raster.y * 3 / 4;
+    let (mut app, handle) = crate::preview::render_with(false, true, size, |app| {
+        super::install_paper(app);
+        let w = app.world_mut();
+        w.spawn((
+            Camera3d::default(),
+            IsDefaultUiCamera,
+            Camera {
+                clear_color: ClearColorConfig::Custom(Color::BLACK),
+                ..default()
+            },
+        ));
+        // A one-pixel footnote rule must keep its baseline across the page.
+        let mut page = image::RgbaImage::from_pixel(raster.x, raster.y, image::Rgba([255; 4]));
+        for x in 0..page.width() {
+            page.put_pixel(x, rule, image::Rgba([0, 0, 0, 255]));
+        }
+        let white = w.resource_mut::<Assets<Image>>().add(Image::from_dynamic(
+            page.into(),
+            true,
+            default(),
+        ));
+        let material = w.resource_mut::<Assets<Spread>>().add(Spread {
+            motion: Vec4::new(1., 1., 0., 0.),
+            stacks: Vec4::splat(0.012),
+            l: white.clone(),
+            r: white.clone(),
+            front: white.clone(),
+            back: white,
         });
+        let sheet = spread_rect(size.as_vec2() * 0.5, page_extent);
+        w.spawn((node(sheet), MaterialNode(material)));
+    });
     app.finish();
     app.cleanup();
     for _ in 0..10 {
@@ -72,21 +80,34 @@ fn reader_edge() {
         .unwrap()
         .into_rgb8();
     std::fs::create_dir_all("target/preview").unwrap();
-    image::imageops::crop_imm(&frame, 1232, 92, 2656, 104)
+    assert_eq!(frame.dimensions(), size.into());
+    let left = size.x / 2 - raster.x;
+    let top = (size.y - raster.y) / 2;
+    image::imageops::crop_imm(&frame, left - 24, 0, raster.x * 2 + 48, top + 32)
         .to_image()
         .save("target/preview/reader-edge.png")
         .unwrap();
-    assert!(frame[(1910, 510)][1] > 220, "page interior missing");
+    assert!(
+        frame[(left + raster.x / 2, top + raster.y / 5)][1] > 220,
+        "page interior missing"
+    );
     // On black, a fully covered green binding is brighter than 60. A smooth
     // curved boundary should have partial coverage in most columns.
-    let blended = (1310..3810)
-        .filter(|&x| (98..160).any(|y| (5..=60).contains(&frame[(x, y)][1])))
+    let inset = raster.x / 25;
+    let columns = left + inset..size.x - left - inset;
+    let count = columns.len();
+    let blended = columns
+        .filter(|&x| (0..top + 4).any(|y| (5..=60).contains(&frame[(x, y)][1])))
         .count();
-    println!("Blended columns: {blended}/2500");
-    assert!(blended > 1250, "missing or aliased book outline");
+    println!("Blended columns: {blended}/{count}");
+    assert!(blended > count / 2, "missing or aliased book outline");
+    let row = top + rule;
+    let margin = raster.x / 10;
     assert!(
-        (1555..1562).any(|y| (1380..2440).all(|x| frame[(x, y)][0] < 35)),
-        "thin footnote rule broke up or curved through the text area"
+        (row - 3..=row + 3).any(|y| (left + margin..size.x / 2 - margin).all(|x| {
+            frame[(x, y)][0] < 35 && frame[(x, y - 1)][0] > 220 && frame[(x, y + 1)][0] > 220
+        })),
+        "footnote rule must stay straight and one pixel thick"
     );
 }
 
@@ -94,7 +115,7 @@ fn reader_edge() {
 fn spread_fits_the_side_buttons_and_conserves_paper() {
     for size in [
         Vec2::new(1280., 800.),
-        Vec2::new(5120., 2160.),
+        crate::preview::SIZE.as_vec2(),
         Vec2::new(1920., 1080.),
     ] {
         let p = page_size(size, 0.707);
@@ -365,10 +386,7 @@ impl Reader {
             let sheet = commands
                 .spawn((
                     ChildOf(root),
-                    node(Rect::from_center_size(
-                        center,
-                        page * Vec2::new(2.088, 1.08),
-                    )),
+                    node(spread_rect(center, page)),
                     self.cover_scale(if opening { t } else { 1. }),
                     MaterialNode(self.view.material.clone()),
                 ))

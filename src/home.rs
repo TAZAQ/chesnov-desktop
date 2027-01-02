@@ -87,31 +87,32 @@ pub(crate) fn install(app: &mut App) {
         )
         .add_systems(PostUpdate, cable.before(TransformSystems::Propagate));
 }
-pub(crate) fn near(w: &Walk) -> Option<usize> {
+pub(crate) fn near(w: &Walk, rules: &crate::RoomRules) -> Option<usize> {
     if (w.position.y - WINDOWS).abs() < 1.77 && w.position.x.abs() < 2.45 {
         return Some(0);
     }
     let look = w.camera().forward().xz().normalize_or_zero();
-    [
-        (1, garden::KITCHEN, 1.9),
-        (2, garden::BATH, 1.9),
-        (3, Vec2::new(-1.992, 5.135), 1.92),
-        (4, garden::SHOWER, 1.5),
-        (5, garden::STEAM, 1.5),
-    ]
-    .into_iter()
-    .filter_map(|(id, center, reach)| {
-        let v = center - w.position;
-        let dist = v.length();
-        (dist < reach).then_some((id, dist * (1. - 0.83 * look.dot(v.normalize_or_zero()))))
-    })
-    .min_by(|a, b| a.1.total_cmp(&b.1))
-    .map(|(id, _)| id)
+    let candidates = [
+        (1, garden::KITCHEN, rules.kitchen_door),
+        (2, garden::BATH, |d| d < 1.9),
+        (3, Vec2::new(-1.992, 5.135), |d| d < 1.92),
+        (4, garden::SHOWER, |d| d < 1.5),
+        (5, garden::STEAM, |d| d < 1.5),
+    ];
+    candidates
+        .into_iter()
+        .filter_map(|(id, center, in_reach)| {
+            let v = center - w.position;
+            let dist = v.length();
+            in_reach(dist).then_some((id, dist * (1. - 0.83 * look.dot(v.normalize_or_zero()))))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(id, _)| id)
 }
 
 fn doors(
     mut home: ResMut<Home>,
-    (walk, lib, hands): (Res<Walk>, Res<Library>, Res<Hands>),
+    (walk, lib, hands, rules): (Res<Walk>, Res<Library>, Res<Hands>, Res<crate::RoomRules>),
     time: Res<Time>,
     (window, keys): (Single<&Window>, Res<ButtonInput<KeyCode>>),
     mut leaves: Query<(&Leaf, &Body, &mut Transform)>,
@@ -131,7 +132,7 @@ fn doors(
     {
         return;
     }
-    let current = near(&walk)
+    let current = near(&walk, &rules)
         .filter(|_| hands.focus == Some(Action::Door))
         .map(|fallback| {
             // An open leaf can be closer to the next doorway than to its own.
@@ -477,14 +478,74 @@ mod tests {
     }
 
     #[test]
+    fn shorter_kitchen_reach_does_not_change_the_bath_door() {
+        let mut rules = crate::interactions::RULES;
+        let mut w = Walk {
+            position: garden::KITCHEN - Vec2::X * 1.75,
+            ..default()
+        };
+        assert_eq!(near(&w, &rules), Some(1));
+        rules.kitchen_door = |distance| distance < 1.60;
+        assert_eq!(near(&w, &rules), None);
+        w.position = garden::KITCHEN - Vec2::X * 1.45;
+        assert_eq!(near(&w, &rules), Some(1));
+        w.position = garden::BATH - Vec2::X * 1.75;
+        assert_eq!(near(&w, &rules), Some(2));
+    }
+
+    #[test]
+    #[ignore = "kitchen door and bench in the loaded cookhouse"]
+    fn check_kitchen_rules() {
+        let (mut app, _) = crate::preview::loaded_offscreen();
+        app.world_mut().spawn(crate::preview::window());
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1. / 25.),
+        ));
+        {
+            let mut walk = app.world_mut().resource_mut::<Walk>();
+            walk.position = garden::KITCHEN - Vec2::X * 1.75;
+            walk.yaw = -std::f32::consts::FRAC_PI_2;
+            walk.pitch = 0.;
+        }
+        frames(&mut app, 6);
+        assert_eq!(app.world().resource::<Hands>().focus, Some(Action::Door));
+        app.world_mut()
+            .resource_mut::<crate::RoomRules>()
+            .kitchen_door = |distance| distance < 1.60;
+        crate::preview::tap(&mut app, KeyCode::KeyE);
+        let w = app.world();
+        assert_ne!(w.resource::<Hands>().focus, Some(Action::Door));
+        assert_eq!(w.resource::<Home>().closed()[1], 0.);
+        app.world_mut().resource_mut::<Walk>().position = garden::KITCHEN - Vec2::X * 1.45;
+        toggle(&mut app);
+        // The player is within reach but in the leaf's path. Step aside.
+        let progress = app.world().resource::<Home>().closed()[1];
+        assert!(progress > 0. && progress < 1.);
+        app.world_mut().resource_mut::<Walk>().position = garden::KITCHEN + Vec2::new(-1.3, 0.64);
+        frames(&mut app, 23);
+        assert_eq!(app.world().resource::<Home>().closed()[1], 1.);
+        toggle(&mut app);
+        assert_eq!(app.world().resource::<Home>().closed()[1], 0.);
+        {
+            let mut walk = app.world_mut().resource_mut::<Walk>();
+            walk.position = Vec2::new(-16.29, -3.47);
+            let dir = Vec3::new(-14.94, -1.55, -3.437) - walk.camera().translation;
+            walk.yaw = (-dir.x).atan2(-dir.z);
+            walk.pitch = dir.y.atan2(dir.xz().length());
+        }
+        crate::preview::tap(&mut app, KeyCode::KeyE);
+        frames(&mut app, 35);
+        assert!(app.world().resource::<Walk>().rest.is_some());
+        crate::preview::tap(&mut app, KeyCode::KeyE);
+        frames(&mut app, 40);
+        assert!(app.world().resource::<Walk>().rest.is_none());
+    }
+
+    #[test]
     #[ignore = "native resolution cottage: doors, support contacts, photo frames and lights"]
     fn walk_home() {
         let (mut app, handle) = crate::preview::loaded_offscreen();
-        app.world_mut().spawn(Window {
-            focused: true,
-            resolution: (5120, 2160).into(),
-            ..default()
-        });
+        app.world_mut().spawn(crate::preview::window());
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_secs_f64(1. / 25.),
         ));

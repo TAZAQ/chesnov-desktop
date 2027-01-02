@@ -30,8 +30,8 @@ Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest -ErrorAction St
 | Команда | Когда применять |
 | --- | --- |
 | `.\scripts\Iterate.ps1` | Проверить читалку. Для другого модуля передай, например, `-Filter seating::`. Скрипт проверяет число тестов и пишет длительность в `target/iteration.jsonl` |
-| `.\scripts\Iterate.ps1 -Book 'C:\Books\sample.pdf'` | Добавить проверку с настоящим PDF в 5120 × 2160. Скриншот остаётся локально в `target/preview/reader-open.png`. Без своего PDF используй `-Gpu` |
-| `cargo quick --ignored reader_edge` | Проверить сглаживание краёв книги на GPU в 5120 × 2160 без загрузки сцены и PDF. Тест также проверяет, что линия сноски толщиной в один пиксель остаётся прямой. Снимок сохраняется в `target/preview/reader-edge.png` |
+| `.\scripts\Iterate.ps1 -Book 'C:\Books\sample.pdf'` | Добавить проверку с настоящим PDF в 3440 × 1440. Скриншот остаётся локально в `target/preview/reader-open.png`. Без своего PDF используй `-Gpu` |
+| `cargo quick --ignored reader_edge` | Проверить сглаживание краёв книги на GPU в 3440 × 1440 без загрузки сцены и PDF. Тест также проверяет, что линия сноски толщиной в один пиксель остаётся прямой. Снимок сохраняется в `target/preview/reader-edge.png` |
 | `cargo quick-check` | Проверить типы в коде и тестах без линковки |
 | `cargo quick library::` | Запустить тесты одного модуля. Проверь число выполненных тестов |
 | `cargo quick` | Прогнать все обычные тесты приложения без интеграционного запуска EXE |
@@ -39,6 +39,8 @@ Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest -ErrorAction St
 | `cargo look` | Подбирать расстановку и ракурсы в одной загруженной сцене |
 | `cargo plan` | Построить план участка и границы ходьбы в `target/preview/world-plan.html` |
 | `cargo quick-build` | Собрать локальный EXE для игры без упаковки |
+
+**Правила помещений.** Для точечных правок меняй [лампу в основном доме](../src/interactions/lamp.rs), [дверь кухни](../src/interactions/kitchen.rs) или [каменку в бане](../src/interactions/banya.rs). При запуске EXE передаёт [набор правил](../src/interactions.rs) в библиотеку игры через ресурс Bevy `RoomRules`. После изменения одного модуля Cargo заново собирает EXE со всеми тремя модулями. Если [интерфейс](../src/lib.rs), общие системы и встроенные ресурсы остались прежними, библиотека берётся из кэша. В тестах библиотеки те же модули подключаются по `#[cfg(test)]`. Для проверки используй `cargo quick` и профильный сценарий GPU.
 
 **Серия правок.** Сначала проверь, есть ли в `target/preview/live/` чужие или несохранённые в Git правки. Запусти `cargo look` один раз. В `target/preview/live/` появятся черновик `layout.json` и настройки камеры `views.json`. Сохрани изменения в любом из этих файлов и дождись `Preview ready` в консоли. Результат появится в `target/preview/view-0.png`. При ошибке JSON сохраняется предыдущий кадр. Пока файлы не меняются, новые кадры не рендерятся.
 
@@ -48,7 +50,7 @@ Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest -ErrorAction St
 {"full":false,"views":[[0.82,3.58,1.06,0.84,4.996],[0,-3.1,0,1.1,-13]]}
 ```
 
-Для контрольного кадра поменяй `full` с `false` (1920 × 810) на `true` (5120 × 2160). Для остановки сохрани `{"full":false,"views":[]}`. Сеанс также завершается через две минуты без правок. Черновик расстановки сохраняется между запусками. Перенеси выбранные изменения в `assets/world/layout.json` и проверь их отдельно. После изменения Rust или замены моделей запусти команду заново.
+Для контрольного кадра поменяй `full` с `false` (1720 × 720) на `true` (3440 × 1440). Для остановки сохрани `{"full":false,"views":[]}`. Сеанс также завершается через две минуты без правок. Черновик расстановки сохраняется между запусками. Перенеси выбранные изменения в `assets/world/layout.json` и проверь их отдельно. После изменения Rust или замены моделей запусти команду заново.
 
 **Один запуск.**
 
@@ -116,10 +118,10 @@ ffmpeg -n -f s16le -ar 24000 -ac 2 -i target/steps.pcm -af volume=21dB target/st
 
 ### Проверить сцену на GPU
 
-Для проверки поведения и кадров в 5120 × 2160 используются отдельные сценарии. Каждый запускается в своём процессе.
+Целевое разрешение для кадров, читалки и замеров — 3440 × 1440. Текстура камеры и тестовое окно используют [общий размер](../src/preview.rs). Оконный режим игры сохраняет стартовый размер 1280 × 800, полноэкранный подстраивается под монитор. Каждый сценарий запускается в своём процессе.
 
 ```powershell
-foreach ($test in 'walk_home','check_surfaces','check_hands','check_chairs','check_context','check_contacts','check_seating','check_standing','check_beach','check_steam','check_reading_chair','borrow_and_return','lake_tilt') {
+foreach ($test in 'walk_home','check_surfaces','check_hands','check_chairs','check_context','check_contacts','check_seating','check_standing','check_beach','check_desk_lamp','check_kitchen_rules','check_steam','check_reading_chair','borrow_and_return','lake_tilt') {
     cargo quick --ignored $test
     if ($LASTEXITCODE) { throw $test }
 }
@@ -136,12 +138,12 @@ foreach ($test in 'walk_home','check_surfaces','check_hands','check_chairs','che
 ```powershell
 $tests = 'preview::measure_lake','preview::measure_hike','preview::costs::measure_costs'
 foreach ($test in $tests) {
-    cargo test --locked --release --target x86_64-pc-windows-msvc --bin chesnov-desktop -- --test-threads=1 --ignored --nocapture --exact $test
+    cargo test --locked --release --target x86_64-pc-windows-msvc --lib -- --test-threads=1 --ignored --nocapture --exact $test
     if ($LASTEXITCODE) { throw $test }
 }
 $env:CHESNOV_FULL_REFLECTION='1'
 try {
-    cargo test --locked --release --target x86_64-pc-windows-msvc --bin chesnov-desktop -- --test-threads=1 --ignored --nocapture --exact preview::costs::measure_costs
+    cargo test --locked --release --target x86_64-pc-windows-msvc --lib -- --test-threads=1 --ignored --nocapture --exact preview::costs::measure_costs
 } finally {
     Remove-Item Env:CHESNOV_FULL_REFLECTION
 }

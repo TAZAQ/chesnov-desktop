@@ -283,7 +283,7 @@ fn shot(app: &mut App, handle: &Handle<Image>, name: &str) {
         .try_into_dynamic()
         .unwrap()
         .into_rgb8();
-    assert_eq!(image.dimensions(), (5120, 2160));
+    assert_eq!(image.dimensions(), crate::preview::SIZE.into());
     image
         .save(format!("target/preview/library-{name}.png"))
         .unwrap();
@@ -305,20 +305,13 @@ fn wait_for_slot(app: &mut App, slot: usize) {
 }
 
 #[test]
-#[ignore = "render the cabinet, carry a real body to a desk and return it at 5120 x 2160"]
+#[ignore = "render the cabinet, carry a real body to a desk and return it"]
 fn borrow_and_return() {
     let (mut app, handle) = crate::preview::loaded_offscreen();
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1. / 30.,
     )));
-    let win = app
-        .world_mut()
-        .spawn(Window {
-            focused: true,
-            resolution: (5120, 2160).into(),
-            ..default()
-        })
-        .id();
+    let win = app.world_mut().spawn(crate::preview::window()).id();
     let from = Vec2::new(0.82, 2.67);
     let point = Vec3::new(1.06, 0.84, 4.095);
     aim(&mut app, from, point);
@@ -344,7 +337,7 @@ fn borrow_and_return() {
     w.resource_mut::<Library>().picker = Some(std::thread::spawn(|| Ok(Some(specimen()))));
     w.get_mut::<Window>(win)
         .unwrap()
-        .set_cursor_position(Some(Vec2::new(2560., 1080.)));
+        .set_cursor_position(Some(crate::preview::SIZE.as_vec2() * 0.5));
     wait_for_slot(&mut app, 2);
     assert_eq!(
         Library::load(index.clone()).file(2),
@@ -497,7 +490,7 @@ fn borrow_and_return() {
     w.resource_mut::<Library>().manifest = Some(index.clone());
     w.get_mut::<Window>(win)
         .unwrap()
-        .set_cursor_position(Some(Vec2::new(2560., 1080.)));
+        .set_cursor_position(Some(crate::preview::SIZE.as_vec2() * 0.5));
     mouse(&mut app, win, ButtonState::Released);
     let key = |app: &mut App, key: KeyCode| {
         let w = app.world_mut();
@@ -550,7 +543,7 @@ fn borrow_and_return() {
     assert_eq!(replacement.2.translation(), home);
     w.get_mut::<Window>(win)
         .unwrap()
-        .set_cursor_position(Some(Vec2::new(2560., 1080.)));
+        .set_cursor_position(Some(crate::preview::SIZE.as_vec2() * 0.5));
     mouse(&mut app, win, ButtonState::Pressed);
     assert!(app.world().resource::<Hands>().busy());
     key(&mut app, KeyCode::Delete);
@@ -629,11 +622,7 @@ fn borrow_and_return() {
 fn check_reading_chair() {
     use crate::preview::tap;
     let (mut app, handle) = crate::preview::loaded_offscreen();
-    app.world_mut().spawn(Window {
-        focused: true,
-        resolution: (5120, 2160).into(),
-        ..default()
-    });
+    app.world_mut().spawn(crate::preview::window());
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1. / 30.,
     )));

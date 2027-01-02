@@ -273,17 +273,15 @@ impl Walk {
         }
     }
 
-    pub fn can_reach_lamp(&self) -> bool {
-        let eye = self.camera();
-        let to_lamp = self.room.lamp - eye.translation;
-        self.indoors() && to_lamp.length() <= 2.25 && eye.forward().dot(to_lamp.normalize()) > 0.955
+    pub fn can_reach_lamp(&self, lamp: &crate::LampRules) -> bool {
+        (lamp.reachable)(self.indoors(), self.camera(), self.room.lamp)
     }
 
-    pub fn interact(&mut self) {
+    pub fn interact(&mut self, lamp: &crate::LampRules) {
         if self.inspecting || self.can_read_screen() {
             self.inspecting = !self.inspecting;
-        } else if self.can_reach_lamp() {
-            self.lit = !self.lit;
+        } else if self.can_reach_lamp(lamp) {
+            self.lit = (lamp.toggle)(self.lit);
         }
     }
 
@@ -385,13 +383,13 @@ mod tests {
         };
         let start = visitor.camera();
         assert!(visitor.can_read_screen());
-        visitor.interact();
+        visitor.interact(&crate::interactions::RULES.lamp);
         for _ in 0..30 {
             visitor.focus_step(1. / 60.);
         }
         assert!((visitor.camera().translation - Vec3::new(1.982, 0.627, 0.147)).length() < 0.3);
         assert!(!visitor.lit);
-        visitor.interact();
+        visitor.interact(&crate::interactions::RULES.lamp);
         for _ in 0..30 {
             visitor.focus_step(1. / 60.);
         }
@@ -407,16 +405,16 @@ mod tests {
             yaw: 0.0,
             ..default()
         };
-        visitor.interact();
+        visitor.interact(&crate::interactions::RULES.lamp);
         assert!(!visitor.lit);
         visitor.walk(Vec2::NEG_Y, 0.8);
         visitor.look(Vec2::new(std::f32::consts::PI, 0.0));
-        visitor.interact();
+        visitor.interact(&crate::interactions::RULES.lamp);
         assert!(!visitor.lit);
         visitor.look(Vec2::new(std::f32::consts::PI, 0.15));
-        visitor.interact();
+        visitor.interact(&crate::interactions::RULES.lamp);
         assert!(visitor.lit);
-        visitor.interact();
+        visitor.interact(&crate::interactions::RULES.lamp);
         assert!(!visitor.lit);
     }
 

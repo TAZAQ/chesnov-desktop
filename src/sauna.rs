@@ -12,16 +12,14 @@ use bevy::{
 const STONES: Vec3 = Vec3::new(7.26, 1.14, -1.69);
 const COUNT: usize = 10;
 
-pub fn at_heater(w: &Walk) -> bool {
+pub fn at_heater(w: &Walk, rules: &crate::RoomRules) -> bool {
     if !garden::banya(w.position)
         || w.position.y < garden::STEAM.y
         || w.position.x > garden::SHOWER.x
     {
         return false;
     }
-    let eye = w.camera();
-    let delta = STONES - eye.translation;
-    delta.length() < 1.95 && eye.forward().dot(delta.normalize_or_zero()) > 0.91
+    (rules.heater)(w.camera(), STONES)
 }
 
 #[derive(Component)]
@@ -120,35 +118,40 @@ fn steam_needs_a_clear_view_from_the_hot_room() {
         pitch: -0.36,
         ..default()
     };
-    assert!(at_heater(&w));
+    assert!(at_heater(&w, &crate::interactions::RULES));
     w.yaw = 0.;
-    assert!(!at_heater(&w));
+    assert!(!at_heater(&w, &crate::interactions::RULES));
     w.position = Vec2::new(7.26, -2.96);
     w.yaw = std::f32::consts::PI;
-    assert!(!at_heater(&w));
+    assert!(!at_heater(&w, &crate::interactions::RULES));
 }
 
 #[test]
 #[ignore = "activate the heater through the interaction reticle"]
 fn check_steam() {
     let (mut app, handle) = crate::preview::loaded_offscreen();
-    app.world_mut().spawn(Window {
-        focused: true,
-        resolution: (5120, 2160).into(),
-        ..default()
-    });
+    app.world_mut().spawn(crate::preview::window());
     app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
         std::time::Duration::from_secs_f64(1. / 30.),
     ));
     {
         let mut walk = app.world_mut().resource_mut::<Walk>();
-        walk.position = Vec2::new(8.35, -1.72);
+        walk.position = Vec2::new(8.96, -1.69);
         walk.yaw = std::f32::consts::FRAC_PI_2;
         walk.pitch = -0.36;
     }
     for _ in 0..15 {
         app.update();
     }
+    assert_eq!(app.world().resource::<Hands>().focus, Some(Action::Steam));
+    app.world_mut().resource_mut::<crate::RoomRules>().heater = |eye, stones| {
+        let d = stones - eye.translation;
+        d.length() < 1.65 && eye.forward().dot(d.normalize_or_zero()) > 0.91
+    };
+    app.update();
+    assert_ne!(app.world().resource::<Hands>().focus, Some(Action::Steam));
+    app.world_mut().resource_mut::<Walk>().position = Vec2::new(8.35, -1.72);
+    app.update();
     assert_eq!(app.world().resource::<Hands>().focus, Some(Action::Steam));
     crate::preview::tap(&mut app, KeyCode::KeyE);
     for _ in 0..28 {

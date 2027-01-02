@@ -471,6 +471,7 @@ fn landing(
 pub(crate) struct DragInput<'w, 's> {
     objects: Query<'w, 's, &'static Object>,
     wheel: Res<'w, AccumulatedMouseScroll>,
+    rules: Res<'w, crate::RoomRules>,
     window: Single<'w, 's, &'static Window>,
     keys: Res<'w, ButtonInput<KeyCode>>,
     buttons: Res<'w, ButtonInput<MouseButton>>,
@@ -508,6 +509,7 @@ pub(crate) fn drag(
 ) {
     let DragInput {
         wheel,
+        rules,
         objects,
         window,
         keys,
@@ -534,7 +536,7 @@ pub(crate) fn drag(
         .then(|| pick(aim, &bodies, *ball_id, bt.translation))
         .flatten();
     let focus = active
-        .then(|| hands.resolve(&walk, aimed.as_ref(), &objects, &bodies, &books))
+        .then(|| hands.resolve(&walk, &rules, aimed.as_ref(), &objects, &bodies, &books))
         .flatten();
     let secondary = match focus {
         Some(Action::Leave) => walk.office_chair(),
@@ -543,7 +545,7 @@ pub(crate) fn drag(
     hands.focus = focus;
     hands.fired = hands
         .gesture
-        .poll(&keys, time.delta_secs(), focus, secondary);
+        .poll(&keys, &rules.lamp, time.delta_secs(), focus, secondary);
     if window.focused && keys.just_pressed(KeyCode::F5) || hands.fired == Some(Action::Recall) {
         **physics = default();
         **bt = ball::home_pose();
@@ -557,8 +559,8 @@ pub(crate) fn drag(
         }
         Some(Action::Leave) => walk.seated_input(Vec2::ZERO, true),
         Some(Action::Work) => walk.work_at_desk(),
-        Some(Action::Laptop) => walk.interact(),
-        Some(Action::Light) => walk.lit = !walk.lit,
+        Some(Action::Laptop) => walk.interact(&rules.lamp),
+        Some(Action::Light) => walk.lit = (rules.lamp.toggle)(walk.lit),
         _ => {}
     }
     let grab = hands.fired == Some(Action::Move);
@@ -959,6 +961,69 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "short press and hold on the lamp in the loaded house"]
+    fn check_desk_lamp() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let (mut app, _) = crate::preview::loaded_offscreen();
+        app.world_mut().spawn(crate::preview::window());
+        for _ in 0..5 {
+            app.update();
+        }
+        let w = app.world_mut();
+        let (lamp, _, pose) = w
+            .query::<(Entity, &Object, &GlobalTransform)>()
+            .iter(w)
+            .find(|(_, object, _)| object.0 == "lamp")
+            .unwrap();
+        let target = pose.transform_point(Vec3::Y * 0.055);
+        let mut walk = w.resource_mut::<Walk>();
+        walk.position = Vec2::new(-1.68, 1.30);
+        let dir = target - walk.camera().translation;
+        walk.yaw = (-dir.x).atan2(-dir.z);
+        walk.pitch = dir.y.atan2(dir.xz().length());
+        let press = |w: &mut World, ms| {
+            w.resource_mut::<ButtonInput<KeyCode>>()
+                .press(KeyCode::KeyE);
+            w.run_system_once(drag).unwrap();
+            assert_eq!(w.resource::<Hands>().focus, Some(Action::Light));
+            w.resource_mut::<ButtonInput<KeyCode>>().clear();
+            w.resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(ms));
+            w.run_system_once(drag).unwrap();
+        };
+        let release = |w: &mut World| {
+            w.resource_mut::<ButtonInput<KeyCode>>()
+                .release(KeyCode::KeyE);
+            w.run_system_once(drag).unwrap();
+            w.resource_mut::<ButtonInput<KeyCode>>().clear();
+            w.run_system_once(crate::scene::switch_light).unwrap();
+            w.query::<&SpotLight>().single(w).unwrap().intensity
+        };
+        let original = *w.resource::<crate::RoomRules>();
+        let mut alternate = original;
+        alternate.lamp.held = |seconds| seconds >= 0.28;
+        alternate.lamp.intensity = |lit| if lit { 5600. } else { 0. };
+        w.insert_resource(alternate);
+        press(w, 250);
+        assert!(!w.resource::<Hands>().busy());
+        assert_eq!(release(w), 5600.);
+        assert!(w.resource::<Walk>().lit);
+        press(w, 100);
+        assert_eq!(release(w), 0.);
+        w.insert_resource(original);
+        press(w, 100);
+        assert_eq!(release(w), 11200.);
+        press(w, 250);
+        assert_eq!(
+            w.resource::<Hands>().held.as_ref().map(|g| g.entity),
+            Some(lamp)
+        );
+        assert_eq!(release(w), 11200.);
+        assert!(!w.resource::<Hands>().busy());
+    }
+
+    #[test]
     #[ignore = "reticle, loaded sofa, pillows and scroll wheel in the cottage"]
     fn check_context() {
         use bevy::ecs::system::RunSystemOnce;
@@ -966,11 +1031,7 @@ mod tests {
         app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_secs_f64(1. / 30.),
         ));
-        app.world_mut().spawn(Window {
-            focused: true,
-            resolution: (5120, 2160).into(),
-            ..default()
-        });
+        app.world_mut().spawn(crate::preview::window());
         for _ in 0..5 {
             app.update();
         }
@@ -1096,11 +1157,7 @@ mod tests {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_secs_f64(1. / 30.),
         ));
-        app.world_mut().spawn(Window {
-            focused: true,
-            resolution: (5120, 2160).into(),
-            ..default()
-        });
+        app.world_mut().spawn(crate::preview::window());
         for _ in 0..8 {
             app.update();
         }
@@ -1210,14 +1267,7 @@ mod tests {
         app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_secs_f64(1. / 30.),
         ));
-        let win = app
-            .world_mut()
-            .spawn(Window {
-                focused: true,
-                resolution: (5120, 2160).into(),
-                ..default()
-            })
-            .id();
+        let win = app.world_mut().spawn(crate::preview::window()).id();
         *app.world_mut().resource_mut::<Walk>() = Walk {
             // Stand between the loungers so the open lid does not hide the phone.
             position: Vec2::new(3.08, -0.04),
@@ -1396,7 +1446,7 @@ mod tests {
                 .try_into_dynamic()
                 .unwrap()
                 .into_rgb8();
-            assert_eq!(im.dimensions(), (5120, 2160));
+            assert_eq!(im.dimensions(), crate::preview::SIZE.into());
             im.save(format!("target/preview/{name}.png")).unwrap();
         };
         // The small objects must intercept the ray before the tabletop.

@@ -613,14 +613,7 @@ mod tests {
         let (mut app, handle) = crate::preview::loaded_offscreen();
         let tick = Duration::from_secs_f64(1. / 64.);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(tick));
-        let win = app
-            .world_mut()
-            .spawn(Window {
-                focused: true,
-                resolution: (5120, 2160).into(),
-                ..default()
-            })
-            .id();
+        let win = app.world_mut().spawn(crate::preview::window()).id();
         let id = |w: &mut World, key: &str| {
             w.query::<(Entity, &Object)>()
                 .iter(w)
@@ -662,7 +655,7 @@ mod tests {
                 .try_into_dynamic()
                 .unwrap()
                 .into_rgb8();
-            assert_eq!(im.dimensions(), (5120, 2160));
+            assert_eq!(im.dimensions(), crate::preview::SIZE.into());
             im.save(format!("target/preview/{name}.png")).unwrap();
             app.insert_resource(TimeUpdateStrategy::ManualDuration(tick));
         };

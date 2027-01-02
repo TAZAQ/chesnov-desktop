@@ -39,10 +39,10 @@ Copy-Item -LiteralPath .\assets\world\layout.json -Destination .\my-layout.json
 ### Как повторить замеры
 
 ```powershell
-cargo test --locked --release --target x86_64-pc-windows-msvc --bin chesnov-desktop -- --include-ignored --test-threads=1 --nocapture measure_mod_stack measure_mod_frames check_hands check_live_profile check_contacts check_chairs check_seating check_standing check_chair_weave lift::tests
+cargo test --locked --release --target x86_64-pc-windows-msvc --lib -- --include-ignored --test-threads=1 --nocapture measure_mod_stack measure_mod_frames check_hands check_live_profile check_contacts check_chairs check_seating check_standing check_chair_weave lift::tests
 ```
 
-Первый замер читает манифесты с диска и разрешает зависимости и конфликты. Второй поочерёдно рендерит одинаковый ракурс при 5120 × 2160 для трёх профилей, сохраняет 1800 интервалов в `target/preview/mod-frames.csv` и выводит задержку F5 отдельно. Третий проверяет выбор мышью, перенос и вращение предметов, крепление лампы, точку обзора ноутбука, посадку на стол у лампы и перехват при падении. Четвёртый проверяет запуск с внешним GLB, сохранение сцены при ошибке в планировке и снятие модов. Пятый проверяет столкновения с ноутбуком, раскачивание светильника и размещение вещей на одеяле, скамье и полке.
+Первый замер читает манифесты с диска и разрешает зависимости и конфликты. Второй поочерёдно рендерит одинаковый ракурс при 3440 × 1440 для трёх профилей, сохраняет 1800 интервалов в `target/preview/mod-frames.csv` и выводит задержку F5 отдельно. Третий проверяет выбор мышью, перенос и вращение предметов, крепление лампы, точку обзора ноутбука, посадку на стол у лампы и перехват при падении. Четвёртый проверяет запуск с внешним GLB, сохранение сцены при ошибке в планировке и снятие модов. Пятый проверяет столкновения с ноутбуком, раскачивание светильника и размещение вещей на одеяле, скамье и полке.
 
 ### Как устроена посадка
 
